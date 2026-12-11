@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { requireAppleAuth, requireGoogleAuth } from '@/middleware/auth';
+import { requireAppleAuth, requireGoogleAuth, storeRefusedTokenResponse } from '@/middleware/auth';
+import { GOOGLE_REFUSED_TOKEN_MESSAGE } from '@/app/api/_lib/google-error';
 import { APP_MISMATCH, assertSubscriptionInApp } from '@/lib/apple-connect/ownership';
 import { getInAppProductRaw } from '@/lib/google-play/products';
 import { getSubscription as getGoogleSubscription } from '@/lib/google-play/subscriptions';
@@ -69,6 +70,8 @@ const querySchema = z
   });
 
 type ExportQuery = z.infer<typeof querySchema>;
+
+const APPLE_REFUSED_TOKEN_MESSAGE = 'App Store Connect refused the access token. Connect again if this keeps happening.';
 
 class ExportHttpError extends Error {
   constructor(public status: number, message: string) {
@@ -272,6 +275,13 @@ export async function GET(request: NextRequest) {
       },
     });
   } catch (error) {
+    // The store refused the token (also from the base territory lookup):
+    // STORE_REFUSED_TOKEN with a Date header, like every other store refusal
+    const status = error instanceof ExportHttpError ? error.status : errorStatus(error);
+    if (status === 401) {
+      if (!(error instanceof ExportHttpError)) console.error('Price export error:', error);
+      return storeRefusedTokenResponse(query.platform === 'google' ? GOOGLE_REFUSED_TOKEN_MESSAGE : APPLE_REFUSED_TOKEN_MESSAGE);
+    }
     if (error instanceof ExportHttpError) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }
@@ -284,9 +294,8 @@ export async function GET(request: NextRequest) {
     }
 
     console.error('Price export error:', error);
-    // Store errors keep their status (401/403/404/429/5xx) so the client can
-    // tell auth, missing-product and rate-limit failures apart.
-    const status = errorStatus(error) ?? 500;
-    return NextResponse.json({ error: 'Failed to export prices' }, { status });
+    // Other store errors keep their status (403/404/429/5xx) so the client can
+    // tell permission, missing-product and rate-limit failures apart.
+    return NextResponse.json({ error: 'Failed to export prices' }, { status: status ?? 500 });
   }
 }
