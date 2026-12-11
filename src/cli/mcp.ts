@@ -475,36 +475,48 @@ export async function serveMcp(options: McpServerOptions & { input: NodeJS.Reada
   let dropping = false; // inside an over-long line: skip to its end
   // Bytes are decoded with a StringDecoder, so a multibyte character split across two reads survives
   const decoder = new StringDecoder('utf8');
-  for await (const chunk of options.input) {
-    if (closed) break;
-    buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk as Buffer);
-    let newline: number;
-    while ((newline = buffer.indexOf('\n')) >= 0) {
-      const line = buffer.slice(0, newline).replace(/\r$/, '');
-      buffer = buffer.slice(newline + 1);
-      if (dropping) {
-        dropping = false;
-        continue;
+  // main() destroys stdin when stdout fails (EPIPE), and destroying a stream inside
+  // `for await` throws ERR_STREAM_PREMATURE_CLOSE: that is the end of input, not a crash
+  let inputClosedEarly = false;
+  try {
+    for await (const chunk of options.input) {
+      if (closed) break;
+      buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk as Buffer);
+      let newline: number;
+      while ((newline = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, newline).replace(/\r$/, '');
+        buffer = buffer.slice(newline + 1);
+        if (dropping) {
+          dropping = false;
+          continue;
+        }
+        if (line.trim() === '') continue;
+        if (Buffer.byteLength(line) > MAX_LINE_BYTES) {
+          send({ jsonrpc: '2.0', id: null, error: { code: -32600, message: `Request longer than ${MAX_LINE_BYTES} bytes` } });
+          continue;
+        }
+        const task: Promise<void> = handleLine(line).finally(() => inFlight.delete(task));
+        inFlight.add(task);
+        if (inFlight.size >= MAX_IN_FLIGHT) await Promise.race(inFlight);
       }
-      if (line.trim() === '') continue;
-      if (Buffer.byteLength(line) > MAX_LINE_BYTES) {
+      if (!dropping && Buffer.byteLength(buffer) > MAX_LINE_BYTES) {
         send({ jsonrpc: '2.0', id: null, error: { code: -32600, message: `Request longer than ${MAX_LINE_BYTES} bytes` } });
-        continue;
+        buffer = '';
+        dropping = true;
+      } else if (dropping) {
+        buffer = '';
       }
-      const task: Promise<void> = handleLine(line).finally(() => inFlight.delete(task));
-      inFlight.add(task);
-      if (inFlight.size >= MAX_IN_FLIGHT) await Promise.race(inFlight);
     }
-    if (!dropping && Buffer.byteLength(buffer) > MAX_LINE_BYTES) {
-      send({ jsonrpc: '2.0', id: null, error: { code: -32600, message: `Request longer than ${MAX_LINE_BYTES} bytes` } });
-      buffer = '';
-      dropping = true;
-    } else if (dropping) {
-      buffer = '';
+  } catch (error) {
+    if (!closed && (error as { code?: string }).code !== 'ERR_STREAM_PREMATURE_CLOSE') {
+      await Promise.allSettled(inFlight);
+      throw error;
     }
+    inputClosedEarly = true;
   }
   buffer += decoder.end();
-  if (!closed && !dropping && buffer.trim() !== '') {
+  // After an early close the last partial line is incomplete: don't run it
+  if (!closed && !inputClosedEarly && !dropping && buffer.trim() !== '') {
     const task = handleLine(buffer);
     inFlight.add(task);
   }
