@@ -12,6 +12,7 @@ export * from './concurrency';
 export * from './model';
 export * from './changeset';
 export * from './diff';
+export * from './currency-change';
 export * from './inverse';
 export * from './state';
 export * from './adapter';

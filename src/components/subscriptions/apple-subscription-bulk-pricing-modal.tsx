@@ -29,7 +29,17 @@ import {
 } from '@/components/ui/table';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { ReviewDialog } from '@/components/pricing/review-dialog';
-import { isReviewStale, selectedTierTargets, STALE_REVIEW_MESSAGE, takeReviewSnapshot, type ReviewSnapshot } from '@/components/pricing/review-snapshot';
+import {
+  describeResolvedMismatch,
+  isReviewStale,
+  RESOLVED_MISMATCH_MESSAGE,
+  resolvedMismatches,
+  selectedTierTargets,
+  STALE_REVIEW_MESSAGE,
+  takeReviewSnapshot,
+  type ReviewSnapshot,
+} from '@/components/pricing/review-snapshot';
+import { regionPriceCurrency } from '@/components/pricing/region-currency';
 import { Badge } from '@/components/ui/badge';
 import {
   Tooltip,
@@ -343,14 +353,19 @@ export function AppleSubscriptionBulkPricingModal({
     return allTerritories.map((t) => t.alpha2);
   }, [allTerritories]);
 
-  // Build actual currencies map from territories
+  // Each territory's currency: Apple's live one (from its current price),
+  // territories.ts only as a fallback (BGR, BIH, ISL, SRB differ from it)
   const actualCurrencies = useMemo(() => {
+    const live: Record<string, string> = {};
+    for (const [code, price] of Object.entries(subscription.prices ?? {})) {
+      if (price?.currency) live[code] = price.currency;
+    }
     const currencies: Record<string, string> = {};
     for (const territory of allTerritories) {
-      currencies[territory.alpha2] = territory.currency;
+      currencies[territory.alpha2] = regionPriceCurrency(territory.alpha2, live, territory.currency);
     }
     return currencies;
-  }, [allTerritories]);
+  }, [allTerritories, subscription.prices]);
 
   // Calculate preview prices with Apple tier matching
   const previewPrices = useMemo((): PreviewPrice[] => {
@@ -688,6 +703,18 @@ export function AppleSubscriptionBulkPricingModal({
         subscriptionId: subscription.id,
         territories,
       });
+
+      // Write only the reviewed prices: if Apple's live ladder resolved any
+      // territory to another price or currency, send nothing at all
+      const mismatches = resolvedMismatches(snapshot.prices, resolved);
+      if (mismatches.length > 0) {
+        toast.error(RESOLVED_MISMATCH_MESSAGE, {
+          description:
+            mismatches.slice(0, 3).map(describeResolvedMismatch).join('; ') +
+            (mismatches.length > 3 ? ` and ${mismatches.length - 3} more` : ''),
+        });
+        return;
+      }
 
       const skipCount = skipped.length;
       const skipDetails = skipped

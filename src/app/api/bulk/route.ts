@@ -11,9 +11,11 @@ import {
   updateBasePlanPrices,
 } from '@/lib/google-play/subscriptions';
 import type { Money, RegionalBasePlanConfig } from '@/lib/google-play/types';
+import { fetchLiveRegions, REGION_CURRENCY_CHANGED, type LiveRegions } from '@/lib/google-play/region-currencies';
 import { toApiError } from '@/lib/utils/api-error';
 import { RequestBudget } from '@/lib/utils/request-budget';
 import { rejectCrossSite, readJsonBody, LARGE_BODY_LIMIT } from '@/lib/request-guard';
+import { amountInCurrency } from '@/lib/pricing';
 import { currencyCodeSchema, googlePlayBasePlanIdSchema, googlePlaySkuSchema, regionCodeSchema } from '@/lib/validation';
 
 // POST /api/bulk: one operation (percentage, fixed price, round) on the
@@ -38,8 +40,31 @@ import { currencyCodeSchema, googlePlayBasePlanIdSchema, googlePlaySkuSchema, re
 // (PRICE_CHANGED). Items are deduplicated on product / base plan, so no base
 // plan is written twice in one request; what was dropped is listed in
 // `duplicates`.
+//
+// Play's live billing currency per region is read once per request (one
+// read-only price conversion). A region whose stored price is in a currency
+// Play no longer bills it in (AR: ARS -> USD) is flagged in the preview
+// (`currencyChanges`): a percentage or rounding of the old price would stay in
+// the old currency, so only a fixed price in the new currency prices it. An
+// item that keeps such a region in the old currency is refused up front
+// (REGION_CURRENCY_CHANGED), since Play refuses every write that sends it back.
 
-type SkippedRegion = { regionCode: string; reason: string; code?: 'NO_PRICE' | 'OTHER_CURRENCY' | 'PRICE_CHANGED' | 'NOT_PREVIEWED' };
+type SkippedRegion = {
+  regionCode: string;
+  reason: string;
+  code?: 'NO_PRICE' | 'OTHER_CURRENCY' | 'PRICE_CHANGED' | 'NOT_PREVIEWED' | 'CURRENCY_CHANGED';
+};
+
+/** A region Play now bills in another currency than its stored price's */
+type CurrencyChange = {
+  regionCode: string;
+  /** The currency Play bills the region in now */
+  billedIn: string;
+  /** The stored price, still in the old currency ("ARS 9999") */
+  storedPrice: string;
+  /** Whether this update gives it a price in the new currency */
+  priced: boolean;
+};
 
 const NO_EXISTING_PRICE = 'No existing price in this region (bulk update only changes existing prices)';
 const PRICE_CHANGED = 'The price changed since the preview; preview again';
@@ -57,6 +82,11 @@ const bulkOperationSchema = z
     if (op.type === 'fixed') {
       if (op.value === undefined || op.value < 0) ctx.addIssue({ code: 'custom', path: ['value'], message: 'A fixed price must be 0 or more' });
       if (!op.currency) ctx.addIssue({ code: 'custom', path: ['currency'], message: 'A fixed price needs its currency; only regions billed in it are changed' });
+      // More decimals than the currency has is refused, never rounded
+      else if (op.value !== undefined && op.value >= 0) {
+        const fixed = amountInCurrency(op.value, op.currency);
+        if ('error' in fixed) ctx.addIssue({ code: 'custom', path: ['value'], message: fixed.error });
+      }
     }
     if (op.type === 'percentage' && op.value === undefined) ctx.addIssue({ code: 'custom', path: ['value'], message: 'A percentage change needs a value' });
   });
@@ -97,13 +127,45 @@ interface RegionPlan {
   skippedRegions: SkippedRegion[];
 }
 
+/** The billing currency Play has moved the region to, if its stored price is in another one */
+function changedCurrency(regionCode: string, current: Money | undefined, live: LiveRegions | undefined): string | undefined {
+  const billedIn = live?.currencies[regionCode];
+  return current?.currencyCode && billedIn && billedIn !== current.currencyCode ? billedIn : undefined;
+}
+
+/** "AR: billing now in USD (was ARS 9999)" */
+const billingNowIn = (regionCode: string, billedIn: string, current: Money) =>
+  `${regionCode}: billing now in ${billedIn} (was ${formatMoney(current)})`;
+
 /** What the operation does to each target region of one product or base plan */
-function planRegions(prices: Record<string, Money | undefined>, targetRegions: string[], operation: BulkOperation): RegionPlan {
+function planRegions(
+  prices: Record<string, Money | undefined>,
+  targetRegions: string[],
+  operation: BulkOperation,
+  live: LiveRegions | undefined
+): RegionPlan {
   const plan: RegionPlan = { changes: [], skippedRegions: [] };
   for (const regionCode of targetRegions) {
     const current = prices[regionCode];
     if (!current) {
       plan.skippedRegions.push({ regionCode, reason: NO_EXISTING_PRICE, code: 'NO_PRICE' });
+      continue;
+    }
+    const billedIn = changedCurrency(regionCode, current, live);
+    if (billedIn) {
+      if (operation.type === 'fixed' && operation.currency === billedIn) {
+        // A fixed price in the currency Play bills the region in now replaces the old currency's price
+        const price = calculateNewPrice({ ...current, currencyCode: billedIn }, operation);
+        plan.changes.push({ regionCode, oldPrice: formatMoney(current), newPrice: formatMoney(price), price, current });
+      } else {
+        plan.skippedRegions.push({
+          regionCode,
+          reason: `${billingNowIn(regionCode, billedIn, current)}: ${
+            operation.type === 'fixed' ? `a fixed price in ${operation.currency} can't price it` : `a ${operation.type === 'round' ? 'rounding' : 'percentage'} of the old price would stay in ${current.currencyCode}`
+          }. Set its price in ${billedIn}.`,
+          code: 'CURRENCY_CHANGED',
+        });
+      }
       continue;
     }
     if (operation.type === 'fixed' && current.currencyCode !== operation.currency) {
@@ -141,7 +203,32 @@ type BulkResult = {
   changes?: Array<{ regionCode: string; oldPrice: string; newPrice: string }>;
   /** Target regions left unchanged, with the reason */
   skippedRegions?: SkippedRegion[];
+  /** Regions (targeted or not) whose stored price is in a currency Play no longer bills them in */
+  currencyChanges?: CurrencyChange[];
 };
+
+/**
+ * Regions Play moved to a new billing currency, and whether this update prices
+ * each in it. Any left in the old currency make Play refuse the whole write.
+ */
+function currencyChangesOf(prices: Record<string, Money | undefined>, plan: RegionPlan, live: LiveRegions | undefined): CurrencyChange[] {
+  const priced = new Set(plan.changes.map((c) => c.regionCode));
+  return Object.entries(prices)
+    .flatMap(([regionCode, current]) => {
+      const billedIn = changedCurrency(regionCode, current, live);
+      return billedIn && current ? [{ regionCode, billedIn, storedPrice: formatMoney(current), priced: priced.has(regionCode) }] : [];
+    })
+    .sort((a, b) => a.regionCode.localeCompare(b.regionCode));
+}
+
+/** The refusal for an item that would send a region back in a currency Play no longer bills it in */
+function currencyChangedError(changes: CurrencyChange[]): string {
+  const left = changes.filter((c) => !c.priced);
+  const regions = left.map((c) => c.regionCode).join(', ');
+  return `${REGION_CURRENCY_CHANGED}: Google Play changed the billing currency of ${regions} (${left
+    .map((c) => `${c.regionCode}: billing now in ${c.billedIn} (was ${c.storedPrice})`)
+    .join('; ')}). Google Play refuses any price edit here until ${left.length === 1 ? 'it has' : 'each has'} a price in the new currency: set it on the product or base plan page, or with a fixed price in that currency here. Nothing was written.`;
+}
 
 /** An item or base plan left out because the request already covers it */
 type DroppedDuplicate = {
@@ -181,6 +268,17 @@ export async function POST(request: NextRequest) {
     // One request budget for the whole bulk run
     const ctx = { budget: new RequestBudget() };
 
+    // Play's billing currency per region now, read once for every item. If
+    // the read fails the preview can't flag currency changes; the write
+    // helpers read it again and refuse a region in the old currency.
+    let live: LiveRegions | undefined;
+    try {
+      live = await fetchLiveRegions(tokens, auth.packageName, ctx);
+    } catch (error) {
+      console.error('Bulk update: could not read Google Play region currencies:', toApiError(error, 'google').message);
+    }
+    const liveOption = live?.version ? { liveRegions: live } : {};
+
     const results: BulkResult[] = [];
     let stopped = false;
     // Each product / base plan at most once per request (first occurrence wins)
@@ -195,13 +293,21 @@ export async function POST(request: NextRequest) {
       prices: Record<string, Money | undefined>,
       write: (plan: RegionPlan) => Promise<unknown>
     ) => {
-      const planned = planRegions(prices, targetRegions, operation);
+      const planned = planRegions(prices, targetRegions, operation, live);
       const plan = dryRun ? planned : confirmedAgainst(planned, expectedPrices?.[key]);
       const changes = plan.changes.map(({ regionCode, oldPrice, newPrice }) => ({ regionCode, oldPrice, newPrice }));
       const skipped = plan.skippedRegions.length > 0 ? { skippedRegions: plan.skippedRegions } : {};
       if (!firstTime(key)) {
         // already handled in this request (a subscription item and one of its base plans)
         duplicates.push({ type: head.basePlanId ? 'subscription' : 'product', ...head, reason: 'BASE_PLAN_COVERED' });
+        return;
+      }
+      const currencyChanges = currencyChangesOf(prices, plan, live);
+      const flagged = currencyChanges.length > 0 ? { currencyChanges } : {};
+      if (currencyChanges.some((c) => !c.priced)) {
+        // Play refuses a write that sends a region back in its old currency: say so now, send nothing
+        results.push({ ...head, success: false, committed: false, error: currencyChangedError(currencyChanges), changes, ...skipped, ...flagged });
+        if (stopOnFailure) stopped = true;
         return;
       }
       // Nothing to write is a failure, not a successful no-op
@@ -211,7 +317,7 @@ export async function POST(request: NextRequest) {
         return;
       }
       if (!dryRun) await write(plan);
-      results.push({ ...head, success: true, committed: !dryRun, changes, ...skipped });
+      results.push({ ...head, success: true, committed: !dryRun, changes, ...skipped, ...flagged });
     };
 
     const uniqueItems = items.filter((item) => {
@@ -242,7 +348,7 @@ export async function POST(request: NextRequest) {
               Object.fromEntries(plan.changes.map((c) => [c.regionCode, c.price])),
               undefined,
               ctx,
-              { expected: Object.fromEntries(plan.changes.map((c) => [c.regionCode, c.current])) }
+              { expected: Object.fromEntries(plan.changes.map((c) => [c.regionCode, c.current])), ...liveOption }
             )
           );
         } else {
@@ -285,6 +391,7 @@ export async function POST(request: NextRequest) {
                 const newConfigs: RegionalBasePlanConfig[] = plan.changes.map((c) => ({ ...configs.get(c.regionCode)!, price: c.price }));
                 return updateBasePlanPrices(tokens, auth.packageName, item.id, basePlan.basePlanId, newConfigs, ctx, {
                   expected: Object.fromEntries(plan.changes.map((c) => [c.regionCode, c.current])),
+                  ...liveOption,
                 });
               });
             } catch (error) {

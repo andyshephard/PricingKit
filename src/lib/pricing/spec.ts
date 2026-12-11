@@ -67,6 +67,7 @@ import { calculateRegionalPrice, MAX_MULTIPLIER, MIN_MULTIPLIER, type DynamicExc
 import type { TargetMeasure } from './adapter';
 import { DEFAULT_PPP_MAX_AGE_YEARS, pppStalenessAdjustment, REFERENCE_DATA, REFERENCE_DATA_IDS, type ReferenceDataId } from './freshness';
 import { getPricingIndexEntry } from './indexes/ppp';
+import { describeCurrencyChange, territoryCurrencyChange } from './currency-change';
 
 export const PRICING_SPEC_KIND = 'pricingkit.spec' as const;
 export const PRICING_SPEC_SCHEMA_VERSION = 1 as const;
@@ -397,6 +398,12 @@ export function specTargets(entry: PricingSpecProduct, state: ProductPriceState,
         skip(territory, 'INVALID_TARGET', 'territory has no price yet, so its currency is unknown; give { "amount", "currency" }');
         continue;
       }
+      const change = typeof price === 'string' ? territoryCurrencyChange(state.territories[territory]) : undefined;
+      if (change) {
+        // A bare amount was probably written for the old currency: make the new one explicit
+        skip(territory, 'CURRENCY_MISMATCH', `${describeCurrencyChange(change)}; give { "amount", "currency": "${change.to}" } to price it in the new currency`);
+        continue;
+      }
       targets[territory] = { currency, amount };
     }
     return { targets, skipped };
@@ -417,6 +424,12 @@ export function specTargets(entry: PricingSpecProduct, state: ProductPriceState,
     }
     if (!current?.current) {
       skip(territory, 'NOT_CONFIGURED', 'territory has no current price to scale');
+      continue;
+    }
+    const change = territoryCurrencyChange(current);
+    if (change) {
+      // A percentage of a price in the old currency is no price in the new one
+      skip(territory, 'CURRENCY_MISMATCH', `${describeCurrencyChange(change)}; percentOfCurrent can't scale it: give a fixed price in ${change.to} or use a strategy`);
       continue;
     }
     const scaled = multiplyDecimal(current.current.amount, percent);
@@ -443,7 +456,8 @@ function strategyTargets(
 ): SpecTargetResult {
   const platform = state.product.platform;
   const baseState = state.territories[t.base.territory];
-  const baseCurrency = t.base.currency ?? baseState?.current?.currency ?? (baseState?.currency || undefined);
+  // The base territory's billing currency now (it differs from its stored price's after a store currency change)
+  const baseCurrency = t.base.currency ?? (baseState?.currency || undefined) ?? baseState?.current?.currency;
   const custom = t.strategy === 'custom' ? (t.multipliers ?? {}) : undefined;
   // custom without a territory list prices the territories in its table
   const wanted =
