@@ -2,7 +2,7 @@ import { googlePlayFetch } from './client';
 import type { RequestContext } from '../utils/request-budget';
 import type { InAppProduct, Money } from './types';
 import type { TokenSource } from '../token-source';
-import { currencyScale, isZeroDecimalCurrency, roundDownToPriceEnding } from '../pricing/rounding';
+import { amountInCurrency, currencyScale, isZeroDecimalCurrency, roundDownToPriceEnding } from '../pricing/rounding';
 import { addDecimal, decimalFromNumber, decimalToMoney, divideDecimal, isNegativeDecimal, moneyToDecimal, multiplyDecimal } from '../pricing/decimal';
 import { assertExpectedPrices } from './expected-prices';
 import { assertRegionCurrencies, explainInvalidCurrency, fetchLiveRegions, type LiveRegions } from './region-currencies';
@@ -382,13 +382,14 @@ export function calculateNewPrice(
     throw new Error(`Invalid price units value: "${currentPrice.units}"`);
   }
   if (operation.type === 'percentage') return percentageOf(currentPrice, operation.value ?? 0);
+  if (operation.type === 'fixed' && operation.value !== undefined) return fixedPrice(currentPrice.currencyCode, operation.value);
   const currentAmount = parsedUnits + (currentPrice.nanos ? currentPrice.nanos / 1_000_000_000 : 0);
 
   let newAmount: number;
 
   switch (operation.type) {
     case 'fixed':
-      newAmount = operation.value ?? currentAmount;
+      newAmount = currentAmount;
       break;
     case 'round':
       // Rounds DOWN to the nearest x.<roundTo> at or below the current price
@@ -439,4 +440,16 @@ function percentageOf(currentPrice: Money, percent: number): Money {
   if (isNegativeDecimal(amount)) amount = '0';
   const { units, nanos } = decimalToMoney(amount);
   return { currencyCode: currentPrice.currencyCode, units, nanos };
+}
+
+/**
+ * A fixed price exactly as given, as Decimal (no float maths). More decimals
+ * than the currency has (USD 4.999, JPY 100.5) throws: /api/bulk refuses
+ * those with a 400 before anything is read, so this never rounds silently.
+ */
+function fixedPrice(currencyCode: string, value: number): Money {
+  const fixed = amountInCurrency(value, currencyCode);
+  if ('error' in fixed) throw new Error(fixed.error);
+  const { units, nanos } = decimalToMoney(fixed.amount);
+  return { currencyCode, units, nanos };
 }

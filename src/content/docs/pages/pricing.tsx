@@ -238,7 +238,8 @@ export const plans: DocPage = {
             previewed prices (<code>expectedPrices</code>). A region whose price changed in between is left alone and reported, and the write
             re-checks the previewed prices against a fresh read just before sending (<code>PRICE_CHANGED</code>). A percentage change is rounded half-up to the currency&apos;s decimals (USD 9.99 +10% is USD 10.99; whole
             numbers for JPY, KRW and other zero-decimal currencies). &quot;Set fixed price&quot; names its
-            currency and changes only regions billed in it: it is never converted. Items selected twice, or a subscription and one of its base plans,
+            currency and changes only regions billed in it: it is never converted. A fixed price with more decimals than its currency has (USD 4.999, JPY 100.5) is
+            refused, not rounded. Items selected twice, or a subscription and one of its base plans,
             write each base plan once, and the results list what was left out.
           </p>
           <p>

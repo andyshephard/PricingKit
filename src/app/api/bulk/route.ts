@@ -15,6 +15,7 @@ import { fetchLiveRegions, REGION_CURRENCY_CHANGED, type LiveRegions } from '@/l
 import { toApiError } from '@/lib/utils/api-error';
 import { RequestBudget } from '@/lib/utils/request-budget';
 import { rejectCrossSite, readJsonBody, LARGE_BODY_LIMIT } from '@/lib/request-guard';
+import { amountInCurrency } from '@/lib/pricing';
 import { currencyCodeSchema, googlePlayBasePlanIdSchema, googlePlaySkuSchema, regionCodeSchema } from '@/lib/validation';
 
 // POST /api/bulk: one operation (percentage, fixed price, round) on the
@@ -81,6 +82,11 @@ const bulkOperationSchema = z
     if (op.type === 'fixed') {
       if (op.value === undefined || op.value < 0) ctx.addIssue({ code: 'custom', path: ['value'], message: 'A fixed price must be 0 or more' });
       if (!op.currency) ctx.addIssue({ code: 'custom', path: ['currency'], message: 'A fixed price needs its currency; only regions billed in it are changed' });
+      // More decimals than the currency has is refused, never rounded
+      else if (op.value !== undefined && op.value >= 0) {
+        const fixed = amountInCurrency(op.value, op.currency);
+        if ('error' in fixed) ctx.addIssue({ code: 'custom', path: ['value'], message: fixed.error });
+      }
     }
     if (op.type === 'percentage' && op.value === undefined) ctx.addIssue({ code: 'custom', path: ['value'], message: 'A percentage change needs a value' });
   });
