@@ -416,7 +416,7 @@ export async function applyChangeSet(changeSet: ChangeSet, options: ApplyOptions
       // territories) says what it wrote, so a resume and an undo know exactly
       const partial = partialResponse(outcome.error);
       update(record, { status: 'failed', finishedAt: now(), error: opError, ...(partial ? { response: mergeResponses(record.response, partial) } : {}) });
-      narrowSentTerritories(op.id, partial);
+      narrowSentTerritories(op.id, partial, outcome.error);
       if (isBudgetError(opError)) stop(BUDGET_EXCEEDED);
     } else {
       const warning = typeof outcome.response?.warning === 'string' ? outcome.response.warning : undefined;
@@ -434,12 +434,12 @@ export async function applyChangeSet(changeSet: ChangeSet, options: ApplyOptions
   // sends, in order. All of them are saved before the send (a crash counts them all); after a
   // failure, this attempt's share shrinks to what it actually sent.
   const introSends = new Map<string, { earlier: string[]; sending: string[] }>();
-  const narrowSentTerritories = (opId: string, partial: OpResponse | undefined) => {
+  const narrowSentTerritories = (opId: string, partial: OpResponse | undefined, error: unknown) => {
     const send = introSends.get(opId);
     if (!send) return;
     introSends.delete(opId);
     const record = records.get(opId)!;
-    const attempted = attemptedTerritories(send.sending, partial);
+    const attempted = attemptedTerritories(send.sending, partial, error);
     const sentTerritories = [...new Set([...send.earlier, ...attempted])].sort();
     const { sentTerritories: _all, ...rest } = record.response ?? {};
     update(record, { response: sentTerritories.length > 0 ? { ...rest, sentTerritories } : rest });
@@ -620,16 +620,30 @@ function sentTerritoriesOf(record: OpRecord): string[] {
 }
 
 /**
+ * Whether a store request that failed with `error` may still have taken effect. Only a definite
+ * refusal says no: a 4xx other than 429 on the one and only client attempt, or a local budget
+ * refusal (BUDGET_EXCEEDED: nothing was sent). A 5xx, 429, timeout, network error, an error without
+ * a status, or a 4xx after client-side retries (an earlier request may have taken effect) may have.
+ */
+export function failedSendMayHaveTakenEffect(error: unknown): boolean {
+  const opError = toOpError(error);
+  if (isBudgetError(opError)) return false;
+  const status = opError.status;
+  const refused = status !== undefined && status >= 400 && status < 500 && status !== 429;
+  return !refused || (opError.clientAttempts ?? 1) > 1;
+}
+
+/**
  * The intro territories an attempt that failed actually sent. An adapter sends `pending` in order,
  * one request each, and stops at the first failure; it says what it sent in its partial response
  * (`sentTerritories`). Without that: the territories it wrote (`territories`, a count) and the one
- * that failed after them; with nothing written, only the first.
+ * that failed after them, unless the store definitely refused it (`failedSendMayHaveTakenEffect`).
  */
-function attemptedTerritories(sending: string[], partial: OpResponse | undefined): string[] {
+function attemptedTerritories(sending: string[], partial: OpResponse | undefined, error: unknown): string[] {
   const reported = partial?.sentTerritories;
   if (Array.isArray(reported)) return reported.filter((t): t is string => typeof t === 'string' && sending.includes(t));
   const written = typeof partial?.territories === 'number' && partial.territories > 0 ? Math.floor(partial.territories) : 0;
-  return sending.slice(0, written + 1);
+  return sending.slice(0, failedSendMayHaveTakenEffect(error) ? written + 1 : written);
 }
 
 /** A new response for a record, keeping resource IDs created, territories sent and IDs adopted on resume by earlier attempts */
