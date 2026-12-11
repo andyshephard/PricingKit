@@ -38,6 +38,7 @@ import {
   type ParityMappingReport,
   type ParityReport,
   type ProductPriceState,
+  type ProductRef,
   type ScheduledBasePolicy,
   type WorkspacePlan,
   type WorkspacePlanEntry,
@@ -45,28 +46,52 @@ import {
 import type { AppleAdapter } from '@/lib/adapters/apple';
 import type { PlayAdapter } from '@/lib/adapters/play';
 import { stringFlag } from '../args';
-import { adapterForApp, readInputFile, readOnly, writeOutputFile, writeOutputFileAtomic, type CommandContext, type CommandResult } from '../context';
+import { adapterForApp, readInputFile, readOnly, writeOutputFile, writeOutputFileAtomic, type CommandContext, type CommandResult, type PriceReader } from '../context';
 import { csvImportOutcomes, formatCsvOutcomes, offerImportStates, withCsvWarnings, type CsvRowOutcome } from '../csv-report';
 import { CliError, EXIT_CHANGES, EXIT_ERROR, EXIT_OK, UsageError } from '../errors';
 import { loadWorkspace, type LoadedWorkspace, type LoadedWorkspaceApp } from '../workspace';
 import { defaultRunFile } from './apply';
 import { formatPlanSummary, summarizeChangeSet, type PlanSummary } from './diff';
-import { assertSpecGuards, baseApplyNote, deviationNote, deviationSkips, formatOfferPlan, formatSyncPlan, planFromSpec } from './plan';
+import {
+  assertSpecGuards,
+  baseApplyNote,
+  deviationNote,
+  deviationSkips,
+  formatOfferPlan,
+  formatSyncPlan,
+  planFromSpec,
+  type OfferPlanner,
+  type OfferSyncPlanner,
+} from './plan';
 import { formatParityReport } from './parity';
 import { defaultUndoFile } from './undo';
 
 export const DEFAULT_WORKSPACE_PLAN_DIR = 'pricingkit-plans';
 export const WORKSPACE_PLAN_INDEX = 'workspace-plan.json';
 
-type AnyAdapter = AppleAdapter | PlayAdapter;
+/**
+ * What plan --workspace and parity --workspace hold for each app: the read side,
+ * the ownership check and the two planners. Like plain `plan`, no way to reach
+ * apply(), applyMany() or applyOffer().
+ */
+export type WorkspacePlanningView = PriceReader & OfferPlanner & OfferSyncPlanner & { verifyProduct(product: ProductRef): Promise<void> };
 
-/** Adapters built on first use, one per app, never shared between apps */
+export function planningView(adapter: AppleAdapter | PlayAdapter): WorkspacePlanningView {
+  return {
+    ...readOnly(adapter),
+    verifyProduct: (product) => adapter.verifyProduct(product),
+    planOffers: (input) => adapter.planOffers(input),
+    planOfferSync: (input) => adapter.planOfferSync(input),
+  };
+}
+
+/** Planning views built on first use, one per app, never shared between apps */
 class AdapterPool {
-  private readonly adapters = new Map<string, Promise<AnyAdapter>>();
+  private readonly adapters = new Map<string, Promise<WorkspacePlanningView>>();
   constructor(private readonly ctx: CommandContext) {}
-  get(app: AppRef): Promise<AnyAdapter> {
+  get(app: AppRef): Promise<WorkspacePlanningView> {
     const key = JSON.stringify(app);
-    if (!this.adapters.has(key)) this.adapters.set(key, adapterForApp(this.ctx, app));
+    if (!this.adapters.has(key)) this.adapters.set(key, adapterForApp(this.ctx, app).then(planningView));
     return this.adapters.get(key)!;
   }
 }
@@ -85,7 +110,7 @@ interface AppPlans {
   csv: CsvRowOutcome[];
 }
 
-async function planApp(loaded: LoadedWorkspaceApp, adapter: AnyAdapter, createdAt: string, scheduledBase: ScheduledBasePolicy): Promise<AppPlans> {
+async function planApp(loaded: LoadedWorkspaceApp, adapter: WorkspacePlanningView, createdAt: string, scheduledBase: ScheduledBasePolicy): Promise<AppPlans> {
   const out: AppPlans = { states: [], csv: [] };
   const baseImports = loaded.csvImports.filter((i) => !i.offer);
   const offerImports = loaded.csvImports.filter((i) => i.offer);
