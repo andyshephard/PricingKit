@@ -16,6 +16,7 @@ const SHORT: Record<ReferenceDataId, string> = {
   fallbackExchangeRates: 'FX (fallback)',
   exchangeRates: 'FX',
   appleTiers: 'Apple tiers',
+  priceIncreaseThresholds: 'Consent thresholds',
 };
 
 /** The data sets a strategy uses (exchange rates always; Apple tiers in Apple previews) */

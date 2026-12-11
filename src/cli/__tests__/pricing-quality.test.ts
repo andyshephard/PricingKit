@@ -261,4 +261,44 @@ describe('reference data freshness', () => {
     expect(ok.code).toBe(2);
     expect(readPlan().dataFreshness).toEqual([expect.objectContaining({ id: 'exchangeRates', asOf: '2029-12-30', ageDays: 2, stale: false })]);
   });
+
+  // The App Store threshold table (transcribed 2026-10-27, 180 days) decides consent once existing subscribers move
+  it('records the App Store threshold table when an increase moves existing subscribers', async () => {
+    const raise = { type: 'fixed', prices: { US: '34.99' } };
+    writeSpec([{ product, targets: raise, preserveCurrentPrice: false, consent: { billingPeriod: 'P1Y' } }]);
+    expect((await plan()).code).toBe(2);
+    const changeSet = readPlan();
+    expect(changeSet.dataFreshness).toEqual([
+      expect.objectContaining({ id: 'priceIncreaseThresholds', asOf: '2026-10-27', maxAgeDays: 180, stale: true }),
+    ]);
+    expect(changeSet.warnings?.map((w) => w.message)).toEqual(expect.arrayContaining([expect.stringMatching(/^Reference data: App Store price increase thresholds/)]));
+
+    writeSpec([{ product, targets: raise, preserveCurrentPrice: false, consent: { maxIncreaseWithoutConsent: true } }], { freshness: { refuseStale: true } });
+    const refused = await plan(appleEnv, ['--json']);
+    expect(refused.code).toBe(1);
+    expect(JSON.parse(refused.stdout).error.code).toBe('STALE_REFERENCE_DATA');
+
+    writeSpec([{ product, targets: raise, preserveCurrentPrice: false }], { freshness: { refuseStale: true, maxAgeDays: { priceIncreaseThresholds: 2000 } } });
+    expect((await plan()).code).toBe(2);
+    expect(readPlan().dataFreshness).toEqual([expect.objectContaining({ id: 'priceIncreaseThresholds', stale: false })]);
+
+    // Existing subscribers keep their price: the table isn't read
+    writeSpec([{ product, targets: raise }], { freshness: { refuseStale: true } });
+    expect((await plan()).code).toBe(2);
+    expect(readPlan().dataFreshness).toBeUndefined();
+  });
+
+  it('records the fallback rates when a Play migration check converted 17 US cents a day with them', async () => {
+    const sub = { platform: 'google', type: 'subscription', productId: 'pro', basePlanId: 'annual' };
+    writeSpec([{ product: sub, targets: { type: 'fixed', prices: { GB: '29.99' } }, consent: { billingPeriod: 'P1Y' } }], {}, { packageName: 'com.example.app' });
+    expect((await plan(googleEnv)).code).toBe(2);
+    const changeSet = readPlan();
+    expect(changeSet.priceChanges?.[0]).toMatchObject({ territory: 'GB', classification: 'increase-to-new-subscribers-only' });
+    expect(changeSet.dataFreshness).toEqual([expect.objectContaining({ id: 'fallbackExchangeRates', asOf: '2026-02-01', stale: true })]);
+
+    // USD needs no rate
+    writeSpec([{ product: sub, targets: { type: 'fixed', prices: { US: '34.99' } }, consent: { billingPeriod: 'P1Y' } }], {}, { packageName: 'com.example.app' });
+    expect((await plan(googleEnv)).code).toBe(2);
+    expect(readPlan().dataFreshness).toBeUndefined();
+  });
 });

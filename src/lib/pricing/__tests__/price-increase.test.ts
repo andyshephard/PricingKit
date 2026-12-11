@@ -125,6 +125,17 @@ describe('consent rules fail closed on bad price history', () => {
   });
 });
 
+describe('which built-in data a classification rests on', () => {
+  it('App Store: the threshold table, only when an increase moves existing subscribers', () => {
+    expect(classifyPriceChange(apple('9.99', '12.99')).referenceData).toEqual(['priceIncreaseThresholds']);
+    expect(classifyPriceChange(apple('9.99', '19.99')).referenceData).toEqual(['priceIncreaseThresholds']);
+    expect(classifyPriceChange(apple('9.99', '12.99', { territory: 'DE' })).referenceData).toEqual(['priceIncreaseThresholds']);
+    expect(classifyPriceChange(apple('9.99', '12.99', { preserveCurrentPrice: true })).referenceData).toBeUndefined();
+    expect(classifyPriceChange(apple('9.99', '7.99')).referenceData).toBeUndefined();
+    expect(classifyPriceChange(apple(null, '7.99')).referenceData).toBeUndefined();
+  });
+});
+
 describe('classifyPriceChange: Google Play', () => {
   const play = (current: string, after: string, context?: PriceChangeInput['context']): PriceChangeInput => ({ ...apple(current, after), platform: 'google', ...(context ? { context } : {}) });
 
@@ -147,6 +158,15 @@ describe('classifyPriceChange: Google Play', () => {
     expect(classifyPriceChange({ ...play('0', '0', { billingPeriod: 'P1M', exchangeRates: { GBP: '0.8' } }), ...gb, after: { currency: 'GBP', amount: '5.09' } }).ifMigrated).toBe('opt-in-required');
     // An increase within 365 days rules opt-out out
     expect(classifyPriceChange(play('9.99', '10.99', { lastIncreaseAt: '2030-01-01' })).ifMigrated).toBe('opt-in-required');
+  });
+
+  it('says when the 17 cents a day were converted with the built-in fallback rates', () => {
+    const gb = { territory: 'GB', current: { currency: 'GBP', amount: '1.00' }, after: { currency: 'GBP', amount: '2.00' } };
+    expect(classifyPriceChange({ ...play('0', '0', { billingPeriod: 'P1M' }), ...gb }).referenceData).toEqual(['fallbackExchangeRates']);
+    // A spec rate, USD, or no billing period (no conversion): no fallback
+    expect(classifyPriceChange({ ...play('0', '0', { billingPeriod: 'P1M', exchangeRates: { GBP: '0.8' } }), ...gb }).referenceData).toBeUndefined();
+    expect(classifyPriceChange(play('1.99', '2.99', { billingPeriod: 'P1M' })).referenceData).toBeUndefined();
+    expect(classifyPriceChange({ ...play('0', '0'), ...gb }).referenceData).toBeUndefined();
   });
 
   it('one-time products have no subscribers', () => {
