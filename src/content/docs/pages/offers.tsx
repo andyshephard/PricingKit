@@ -368,10 +368,29 @@ pricingkit plan --spec pricing.json --rules offer-rules.json --out plan.json # b
           <p>
             <code>plan --rules</code> re-derives every <code>syncWithBase</code> offer against the current base prices and plans{' '}
             <code>updateOfferPrices</code> for the ones out of step, for example right after base prices changed.{' '}
-            <strong>A plan with no ops and no manual actions means every synced offer is in step.</strong> A territory the rule can&apos;t price (no
-            readable base price, price points in another currency, no price point below the base) keeps its offer price and is listed as a
-            <code>RULE_NOT_APPLICABLE</code> manual action naming it, so the plan exits 2 rather than 0.
+            <strong>
+              Every synced offer is in step only when the plan has no ops, no manual actions and no skipped territories or regions other than{' '}
+              <code>ALREADY_AT_TARGET</code>.
+            </strong>{' '}
+            The exit code alone doesn&apos;t tell you:
           </p>
+          <ul>
+            <li>
+              An offer that needs new prices but can&apos;t be re-priced (an offer code, a win-back or introductory offer, or one held for a scheduled
+              base price) is a manual action, not an op: the plan can have no ops and <code>pricingkit plan</code> exits 2 (see{' '}
+              <DocLink to="offers-in-step#manual-actions">Needs manual action</DocLink>). So is an App Store territory the rule can&apos;t price (no
+              readable base price, price points in another currency, no price point below the base): it keeps its offer price and is listed as a{' '}
+              <code>RULE_NOT_APPLICABLE</code> manual action naming it.
+            </li>
+            <li>
+              A Google Play region whose price is further from the target than the rule&apos;s <code>deviationThreshold</code> is left out and{' '}
+              <code>pricingkit plan</code> exits 1.
+            </li>
+            <li>
+              Other Google Play regions the rule can&apos;t price keep their old offer price and are only listed as skipped (<code>skipped</code> in
+              the plan, with a reason such as <code>UNRESOLVED_PRICE_POINT</code> or <code>NOT_CONFIGURED</code>), so the plan can still exit 0.
+            </li>
+          </ul>
           <p>
             With a base-price spec, one plan holds the base-price ops, then offer ops re-derived against the prices that plan sets (not today&apos;s).
             Each offer op lists the base ops of its product it depends on:
