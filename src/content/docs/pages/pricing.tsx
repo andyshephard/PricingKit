@@ -182,7 +182,8 @@ export const plans: DocPage = {
           <li>
             <strong>Idempotent.</strong> Before writing, PricingKit reads each product and compares every territory with its op: one already at{' '}
             <code>after</code> is skipped, one at <code>before</code> is applied, anything else fails with <code>STATE_CHANGED</code> and nothing is
-            sent. Applying a plan twice changes nothing the second time.
+            sent. On Google Play the write checks again on its own read just before sending: a price changed in the meantime fails with{' '}
+            <code>PRICE_CHANGED</code> and nothing is sent. Applying a plan twice changes nothing the second time.
           </li>
           <li>
             <strong>Resumable.</strong> The run log is saved before every write (marking the op as attempted) and after it, so a log saved before a
