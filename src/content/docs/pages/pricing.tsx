@@ -483,6 +483,7 @@ export const referenceData: DocPage = {
             ['Fallback exchange rates', '2026-02-01', '45 days'],
             ['Live exchange rates', 'When fetched', '7 days'],
             ['App Store price tier table (web previews)', '2026-02-02', '180 days'],
+            ['App Store price increase thresholds (existing subscribers)', '2026-10-27', '180 days'],
           ]}
         />
       ),
@@ -494,7 +495,9 @@ export const referenceData: DocPage = {
         <>
           <p>
             Plans record the data their strategy targets came from and its age (<code>dataFreshness</code>). <code>pricingkit diff</code> lists it, and
-            stale data is a plan warning. Spec exchange rates can carry <code>exchangeRatesAsOf</code>.
+            stale data is a plan warning. The existing-subscriber notes count too: an App Store increase with{' '}
+            <code>preserveCurrentPrice: false</code> is judged against Apple&apos;s threshold table (<code>priceIncreaseThresholds</code>), and a Google
+            Play migration check that converted 17 US cents a day with the fallback rates records <code>fallbackExchangeRates</code>. Spec exchange rates can carry <code>exchangeRatesAsOf</code>.
           </p>
           <CodeBlock
             example

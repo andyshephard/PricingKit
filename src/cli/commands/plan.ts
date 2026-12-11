@@ -30,7 +30,8 @@ import {
   type ProductRef,
   checkFreshness,
   DEFAULT_MAX_AGE_DAYS,
-  priceChangeNotes,
+  priceChangeNotesWithData,
+  type PriceChangeReferenceData,
   REFERENCE_DATA,
   strategyReferenceData,
   type FreshnessEntry,
@@ -141,8 +142,8 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
       return op ? { opId: op.id, message: `${w.territory}: ${w.message}` } : { opId: '-', message: `${productKey(w.product)} ${w.territory} (no change): ${w.message}` };
     }),
   ];
-  const priceChanges = priceChangeNotes(basePriceOps(changeSet), noteInputs, createdAt);
-  const dataFreshness = specFreshness(spec, states, now);
+  const { notes: priceChanges, referenceData: noteData } = priceChangeNotesWithData(basePriceOps(changeSet), noteInputs, createdAt);
+  const dataFreshness = specFreshness(spec, states, now, noteData);
   for (const f of dataFreshness) if (f.stale) warnings.push({ opId: '-', message: `Reference data: ${f.message}` });
   return {
     changeSet: {
@@ -156,8 +157,12 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
   };
 }
 
-/** The reference data a spec's strategy targets read, with their ages */
-export function specFreshness(spec: PricingSpec, states: ProductPriceState[], now: Date): FreshnessEntry[] {
+/**
+ * The reference data a spec's strategy targets read, and the data the
+ * existing-subscriber notes rest on (`noteData`: the App Store threshold
+ * table, fallback rates for Play's migration check), with their ages
+ */
+export function specFreshness(spec: PricingSpec, states: ProductPriceState[], now: Date, noteData: PriceChangeReferenceData[] = []): FreshnessEntry[] {
   const maxAge = spec.freshness?.maxAgeDays ?? {};
   const entries = new Map<string, FreshnessEntry>();
   const add = (info: Parameters<typeof checkFreshness>[0]) => {
@@ -173,6 +178,7 @@ export function specFreshness(spec: PricingSpec, states: ProductPriceState[], no
     if (t.base.currency && t.base.currency !== 'USD') currencies.add(t.base.currency);
     if ([...currencies].some((c) => !t.exchangeRates?.[c])) add(REFERENCE_DATA.fallbackExchangeRates);
   });
+  for (const id of noteData) add(REFERENCE_DATA[id]);
   return [...entries.values()];
 }
 

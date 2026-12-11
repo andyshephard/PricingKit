@@ -179,7 +179,12 @@ export interface PriceChangeClassification {
   assumptions: string[];
   /** Google Play subscriptions: what migrating the legacy cohort would need */
   ifMigrated?: PlayMigrationClass;
+  /** Built-in data the answer rests on (freshness.ts ids): the App Store threshold table, the fallback exchange rates */
+  referenceData?: PriceChangeReferenceData[];
 }
+
+/** The built-in data sets a classification can read (ids in freshness.ts REFERENCE_DATA) */
+export type PriceChangeReferenceData = 'priceIncreaseThresholds' | 'fallbackExchangeRates';
 
 const DAY_MS = 86_400_000;
 
@@ -211,12 +216,12 @@ function lastIncreaseStatus(last: string, effective: string): LastIncrease {
   return b - a < 365 * DAY_MS ? 'recent' : 'old';
 }
 
-function usdRate(currency: string, context: ConsentContext | undefined): Decimal | undefined {
-  if (currency === 'USD') return '1';
+function usdRate(currency: string, context: ConsentContext | undefined): { rate: Decimal; fallback?: true } | undefined {
+  if (currency === 'USD') return { rate: '1' };
   const given = context?.exchangeRates?.[currency];
-  if (given) return given;
+  if (given) return { rate: given };
   const fallback = FALLBACK_EXCHANGE_RATES[currency];
-  return fallback && Number.isFinite(fallback) && fallback > 0 ? decimalFromNumber(fallback, 6) : undefined;
+  return fallback && Number.isFinite(fallback) && fallback > 0 ? { rate: decimalFromNumber(fallback, 6), fallback: true } : undefined;
 }
 
 /** Classify one territory's price change for existing subscribers. */
@@ -241,7 +246,9 @@ export function classifyPriceChange(input: PriceChangeInput): PriceChangeClassif
     reasons.push('Google Play: existing subscribers stay on their price in a legacy cohort until it is migrated (G1)');
     if (direction === 'none') return { ...base, classification: 'unchanged', reasons, assumptions, ifMigrated: 'no-consent' };
     if (direction === 'decrease') return { ...base, classification: 'decrease', reasons: [...reasons, 'migrating a decrease needs no approval (G2)'], assumptions, ifMigrated: 'no-consent' };
-    return { ...base, classification: 'increase-to-new-subscribers-only', reasons, assumptions, ifMigrated: playMigration(input, diff, reasons, assumptions) };
+    const referenceData: PriceChangeReferenceData[] = [];
+    const ifMigrated = playMigration(input, diff, reasons, assumptions, referenceData);
+    return { ...base, classification: 'increase-to-new-subscribers-only', reasons, assumptions, ifMigrated, ...(referenceData.length > 0 ? { referenceData } : {}) };
   }
 
   // App Store
@@ -254,7 +261,9 @@ export function classifyPriceChange(input: PriceChangeInput): PriceChangeClassif
   if (input.preserveCurrentPrice !== false) {
     return { ...base, classification: 'increase-to-new-subscribers-only', reasons: ['preserveCurrentPrice: existing subscribers keep their price (A4)'], assumptions };
   }
-  const needs = (why: string) => ({ ...base, classification: 'increase-needs-consent' as const, reasons: [...reasons, why], assumptions });
+  // From here on the answer rests on Apple's threshold table
+  const table = { referenceData: ['priceIncreaseThresholds' as const] };
+  const needs = (why: string) => ({ ...base, ...table, classification: 'increase-needs-consent' as const, reasons: [...reasons, why], assumptions });
   const alpha3 = alpha2ToAlpha3(territory) ?? territory;
   const rule = APPLE_PRICE_INCREASE_THRESHOLDS[alpha3];
   if (rule === 'consent') return needs(`${territory} requires consent for any price increase (A2)`);
@@ -286,7 +295,7 @@ export function classifyPriceChange(input: PriceChangeInput): PriceChangeClassif
   const overThreshold = compareDecimal(diff, threshold) > 0;
   const limits = `more than 50%: ${overHalf ? 'yes' : 'no'}; more than ${threshold} ${currency} ${isAnnual ? 'a year' : 'a period'}: ${overThreshold ? 'yes' : 'no'}`;
   if (overHalf && overThreshold) return needs(`the increase is over both limits (${limits}) (A1, A2)`);
-  return { ...base, classification: 'increase-within-no-consent-threshold', reasons: [`within Apple's no-consent limits (${limits}); subscribers are notified (A1, A2)`], assumptions };
+  return { ...base, ...table, classification: 'increase-within-no-consent-threshold', reasons: [`within Apple's no-consent limits (${limits}); subscribers are notified (A1, A2)`], assumptions };
 }
 
 /** Exactly two fraction digits: "100.1" -> "100.10" */
@@ -301,7 +310,7 @@ function directionOf(current: PriceValue, after: PriceValue): PriceChangeClassif
 }
 
 /** G3: could the legacy cohort be moved with an opt-out (notice only) increase? */
-function playMigration(input: PriceChangeInput, diff: Decimal, reasons: string[], assumptions: string[]): PlayMigrationClass {
+function playMigration(input: PriceChangeInput, diff: Decimal, reasons: string[], assumptions: string[], referenceData: PriceChangeReferenceData[]): PlayMigrationClass {
   const { current, context, territory } = input;
   const last = lastIncreaseFor(context, territory);
   const status = last === undefined ? undefined : lastIncreaseStatus(last, input.effectiveDate);
@@ -323,7 +332,8 @@ function playMigration(input: PriceChangeInput, diff: Decimal, reasons: string[]
   if (days === undefined) assumptions.push('billing period unknown: only the 50% limit is used; set consent.billingPeriod');
   else if (rate === undefined) assumptions.push(`no exchange rate for ${current!.currency}: only the 50% limit is used`);
   else {
-    const perDay = multiplyDecimal(multiplyDecimal('0.17', String(days)), rate);
+    if (rate.fallback) referenceData.push('fallbackExchangeRates');
+    const perDay = multiplyDecimal(multiplyDecimal('0.17', String(days)), rate.rate);
     if (compareDecimal(perDay, allowance) > 0) allowance = perDay;
   }
   if (compareDecimal(diff, allowance) <= 0) {
