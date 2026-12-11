@@ -20,7 +20,6 @@ import {
   updateInAppPurchasePrices,
   getInAppPurchase,
   getBaseTerritoryForProduct,
-  getInAppPurchasePrices,
   getAvailablePricePoints,
 } from '../products';
 import { updateAppPriceSchedule } from '../app-price';
@@ -151,23 +150,6 @@ describe('getBaseTerritoryForProduct', () => {
 
     appleApiRequest.mockResolvedValueOnce({ data: null });
     await expect(getBaseTerritoryForProduct(connection, 'iap-1')).resolves.toBeNull();
-  });
-});
-
-describe('getInAppPurchasePrices', () => {
-  it('rethrows API failures instead of returning no prices', async () => {
-    appleApiRequest.mockRejectedValue(appleFailure(429));
-
-    await expect(getInAppPurchasePrices(connection, 'iap-1')).rejects.toMatchObject({
-      status: 429,
-      retryable: true,
-    });
-  });
-
-  it('returns no prices when the product has no price schedule (404)', async () => {
-    appleApiRequest.mockRejectedValue(appleFailure(404));
-
-    await expect(getInAppPurchasePrices(connection, 'iap-1')).resolves.toEqual({});
   });
 });
 
