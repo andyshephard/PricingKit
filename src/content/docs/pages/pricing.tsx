@@ -122,7 +122,8 @@ export const pricingStrategies: DocPage = {
             <li>
               <code>&quot;multipliersFile&quot;: &quot;multipliers.csv&quot;</code> reads the table from a CSV next to the spec (inside the working
               directory) with <code>territory</code> and <code>multiplier</code> columns, so a price export with a <code>multiplier</code> column added
-              works. Rows with an empty multiplier are skipped.
+              works, including a prices CSV (<code>pricingkit export --format csv</code>): its <code>{'# pricingkit.prices v1'}</code> first line is
+              skipped and so are its offer rows. Rows with an empty multiplier are skipped. Errors name the file&apos;s line numbers.
             </li>
             <li>
               The web app&apos;s bulk pricing dialogs take the same table: one <code>GB=0.9</code> per line, or the CSV.
@@ -289,10 +290,11 @@ export const plans: DocPage = {
               Any other edit of that product or base plan (editor, bulk update, plan) is refused, by PricingKit or by Google Play, with{' '}
               <code>REGION_CURRENCY_CHANGED</code> (409) naming each region, until the region has a price in its new currency. Include it in the same
               edit and the edit goes through. PricingKit refuses before anything is sent when the edit is sent at Play&apos;s current regions version
-              (always for base plans). A one-time product that still has an older regions version of its own keeps it for an edit that doesn&apos;t
-              give the region its new currency; PricingKit can&apos;t judge currencies at that version, so the edit is sent and Google Play decides
-              (it may accept it at the old version). An edit that gives the region its new currency moves the product to Play&apos;s current regions
-              version.
+              (base plan edits in the web app always are). PricingKit can&apos;t judge currencies at an older version, so there the edit is sent and
+              Google Play decides (it may accept it). That happens in two cases: a one-time product that still has an older regions version of its
+              own keeps it for an edit that doesn&apos;t give the region its new currency (an edit that does moves the product to Play&apos;s current
+              regions version), and <code>apply</code> sends a base plan edit at the regions version its plan recorded, which is older once Play has
+              moved on since planning.
             </li>
             <li>
               Google Play offers follow the base plan. While the base plan still has the old currency&apos;s price, an offer plan can&apos;t price the
@@ -311,7 +313,8 @@ export const plans: DocPage = {
             The App Store subscription bulk pricing dialog prices each territory in the currency its current price is in (the built-in table only
             for a territory with no price yet). On Apply, a territory Apple now bills in another currency than the review is skipped with{' '}
             <code>CURRENCY_MISMATCH</code>, and if any territory&apos;s live price point isn&apos;t exactly the price the review showed (another
-            amount or currency), nothing is sent: deselect those territories or review again.
+            amount or currency), nothing is sent: deselect those territories and apply again. Reviewing again doesn&apos;t help, since the review
+            takes its prices from the built-in price table, not Apple&apos;s live price points.
           </p>
         </>
       ),

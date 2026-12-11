@@ -48,7 +48,8 @@ import {
   playSpecPhase,
   projectedPlayBases,
   ruleProducts,
-  samePlayOfferContent,
+  playOfferStateMatches,
+  storeOfferProblems,
   type AnyOfferOp,
   type AppRef,
   type ChangeSet,
@@ -698,11 +699,13 @@ export class PlayAdapter implements PlatformAdapter {
             record = { createSent: true, created: true };
           } catch (error) {
             // Creates retry 429 only, so a 409 means the offer existed before this request (an earlier
-            // attempt took effect). Use it only if it is exactly this one.
+            // attempt took effect, or someone else made it). Use it only if it is exactly what this create
+            // leaves: a fully readable DRAFT with the planned content. Anything else (an INACTIVE or ACTIVE
+            // offer, unreadable parts) is a real conflict and is never activated.
             if (getErrorStatus(error) === 409) {
               const existing = await getSubscriptionOffer(this.tokens, id, offerId, this.ctx).catch(() => null);
               const read = existing ? parsePlayOffer(existing, id) : undefined;
-              if (read?.play && (read.problems?.length ?? 0) === 0 && samePlayOfferContent(read.play.offer, after)) {
+              if (read?.play && storeOfferProblems(read).length === 0 && playOfferStateMatches(read.play.offer, { ...after, state: 'DRAFT' })) {
                 record = { createSent: true, created: true, foundAfterConflict: true };
               }
             }

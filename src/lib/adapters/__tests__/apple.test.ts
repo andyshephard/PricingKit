@@ -297,8 +297,10 @@ describe('AppleAdapter with the executor', () => {
     const adapter = new AppleAdapter(connection);
     const changeSet = await plan({ DE: { currency: 'EUR', amount: '31.99', startDate: '2099-07-01' } });
     server.failDelete = 403;
+    server.omitCreatedId = true;
     const run = await applyChangeSet(changeSet, { adapter });
-    run.ops[0] = { ...run.ops[0], response: { ...run.ops[0].response, createdPriceId: null } };
+    expect(run.ops[0]).toMatchObject({ status: 'failed', attempts: 1, error: { status: 403 } });
+    expect(run.ops[0].response).toMatchObject({ createdPriceId: null, replacedPriceId: expect.any(String) });
     const undo = buildUndoChangeSet(changeSet, run);
     expect(undo.ops).toHaveLength(1);
     expect(undo.notReversible?.[0].reason).toMatch(/^The new scheduled price was created but .* two scheduled prices in DE/);

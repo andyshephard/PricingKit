@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import {
   describeResolvedMismatch,
   isReviewStale,
+  RESOLVED_MISMATCH_MESSAGE,
   resolvedMismatches,
   selectedRegionPrices,
   selectedTierTargets,
@@ -118,6 +119,13 @@ describe('resolvedMismatches: Apply writes only the reviewed App Store prices', 
   it('falls back to tierPrice and the reviewed currency for a response without them', () => {
     expect(resolvedMismatches(reviewed, { US: { pricePointId: 'a', tierPrice: 9.99 } })).toEqual([]);
     expect(resolvedMismatches(reviewed, { US: { pricePointId: 'a', tierPrice: 9.98 } })).toHaveLength(1);
+  });
+
+  // The reviewed target comes from the built-in tier table, so a fresh review
+  // gives the same price and Apply refuses again: only deselecting helps
+  it('tells the user to deselect the territories, not to review again', () => {
+    expect(RESOLVED_MISMATCH_MESSAGE).toMatch(/deselect/i);
+    expect(RESOLVED_MISMATCH_MESSAGE).not.toMatch(/review again/i);
   });
 });
 
