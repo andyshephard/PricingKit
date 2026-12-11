@@ -24,6 +24,13 @@ vi.mock('@/lib/google-play/subscriptions', () => ({
   updateBasePlanPrices: (...args: unknown[]) => updateBasePlanPrices(...args),
 }));
 
+// Play's live billing currency per region (one price conversion per request)
+const fetchLiveRegions = vi.fn();
+vi.mock('@/lib/google-play/region-currencies', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/google-play/region-currencies')>();
+  return { ...actual, fetchLiveRegions: (...args: unknown[]) => fetchLiveRegions(...args) };
+});
+
 import { POST } from '../route';
 
 function bulkRequest(body: unknown) {
@@ -53,6 +60,8 @@ beforeEach(() => {
   updateInAppProductPrices.mockReset();
   getSubscription.mockReset();
   updateBasePlanPrices.mockReset();
+  fetchLiveRegions.mockReset();
+  fetchLiveRegions.mockResolvedValue({ currencies: {} });
 });
 
 describe('POST /api/bulk', () => {
@@ -438,3 +447,106 @@ describe('POST /api/bulk', () => {
   });
 });
 
+describe('POST /api/bulk: a region Play moved to a new billing currency', () => {
+  // Play bills AR in USD now; the stored price is still ARS
+  const live = { version: '2025/03', currencies: { US: 'USD', AR: 'USD', JP: 'JPY' } };
+  const arProduct: InAppProduct = {
+    ...product,
+    prices: { US: { currencyCode: 'USD', units: '12' }, AR: { currencyCode: 'ARS', units: '9999' } },
+  };
+
+  beforeEach(() => {
+    fetchLiveRegions.mockResolvedValue(live);
+  });
+
+  it('flags AR in the preview, never prices it in ARS, and refuses the item without writing', async () => {
+    getInAppProduct.mockResolvedValue(arProduct);
+    const request = { items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'percentage', value: 10 }, targetRegions: ['US', 'AR'] };
+
+    const preview = await (await POST(bulkRequest({ ...request, dryRun: true }))).json();
+    const result = preview.results[0];
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('REGION_CURRENCY_CHANGED');
+    expect(result.error).toContain('AR: billing now in USD (was ARS 9999)');
+    expect(result.currencyChanges).toEqual([{ regionCode: 'AR', billedIn: 'USD', storedPrice: 'ARS 9999', priced: false }]);
+    expect(result.skippedRegions).toEqual([expect.objectContaining({ regionCode: 'AR', code: 'CURRENCY_CHANGED', reason: expect.stringContaining('AR: billing now in USD (was ARS 9999)') })]);
+    expect(result.changes.map((c: { regionCode: string }) => c.regionCode)).toEqual(['US']);
+    expect(fetchLiveRegions).toHaveBeenCalledTimes(1);
+
+    const write = await (await POST(bulkRequest({ ...request, expectedPrices: { coins_100: { US: 'USD 12' } } }))).json();
+    expect(write.results[0]).toMatchObject({ success: false, committed: false });
+    expect(updateInAppProductPrices).not.toHaveBeenCalled();
+  });
+
+  it('refuses an item even when AR is not a target region (Play refuses sending it back)', async () => {
+    getInAppProduct.mockResolvedValue(arProduct);
+    const body = await (
+      await POST(bulkRequest({ items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'percentage', value: 10 }, targetRegions: ['US'], dryRun: true }))
+    ).json();
+    expect(body.results[0].success).toBe(false);
+    expect(body.results[0].currencyChanges).toEqual([{ regionCode: 'AR', billedIn: 'USD', storedPrice: 'ARS 9999', priced: false }]);
+  });
+
+  it('prices AR with a fixed price in the live currency, and writes it with the live regions passed on', async () => {
+    getInAppProduct.mockResolvedValue(arProduct);
+    updateInAppProductPrices.mockResolvedValue({});
+    const request = { items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'fixed', value: 4.99, currency: 'USD' }, targetRegions: ['US', 'AR'] };
+
+    const preview = await (await POST(bulkRequest({ ...request, dryRun: true }))).json();
+    expect(preview.results[0]).toMatchObject({
+      success: true,
+      changes: [
+        { regionCode: 'US', oldPrice: 'USD 12', newPrice: 'USD 4.99' },
+        { regionCode: 'AR', oldPrice: 'ARS 9999', newPrice: 'USD 4.99' },
+      ],
+      currencyChanges: [{ regionCode: 'AR', billedIn: 'USD', storedPrice: 'ARS 9999', priced: true }],
+    });
+
+    const write = await (await POST(bulkRequest({ ...request, expectedPrices: { coins_100: { US: 'USD 12', AR: 'ARS 9999' } } }))).json();
+    expect(write.results[0]).toMatchObject({ success: true, committed: true });
+    const [, , , prices, , , options] = updateInAppProductPrices.mock.calls[0];
+    expect(prices.AR).toEqual({ currencyCode: 'USD', units: '4', nanos: 990000000 });
+    expect(options.expected.AR).toEqual({ currencyCode: 'ARS', units: '9999' });
+    expect(options.liveRegions).toEqual(live);
+  });
+
+  it('a fixed price in the old currency does not price AR', async () => {
+    getInAppProduct.mockResolvedValue(arProduct);
+    const body = await (
+      await POST(bulkRequest({ items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'fixed', value: 5000, currency: 'ARS' }, targetRegions: ['AR'], dryRun: true }))
+    ).json();
+    expect(body.results[0].success).toBe(false);
+    expect(body.results[0].skippedRegions[0]).toMatchObject({ regionCode: 'AR', code: 'CURRENCY_CHANGED' });
+  });
+
+  it('flags a base plan the same way', async () => {
+    getSubscription.mockResolvedValue({
+      productId: 'premium',
+      basePlans: [
+        {
+          basePlanId: 'monthly',
+          regionalConfigs: [
+            { regionCode: 'US', price: { currencyCode: 'USD', units: '10' } },
+            { regionCode: 'AR', price: { currencyCode: 'ARS', units: '9999' } },
+          ],
+        },
+      ],
+    });
+    const body = await (
+      await POST(bulkRequest({ items: [{ type: 'subscription', id: 'premium' }], operation: { type: 'round', roundTo: 0.99 }, targetRegions: ['US', 'AR'], dryRun: true }))
+    ).json();
+    expect(body.results[0]).toMatchObject({ basePlanId: 'monthly', success: false, currencyChanges: [{ regionCode: 'AR', billedIn: 'USD', priced: false }] });
+    expect(updateBasePlanPrices).not.toHaveBeenCalled();
+  });
+
+  it('still previews when the live currency read fails (the write helpers check again)', async () => {
+    fetchLiveRegions.mockRejectedValue(new Error('boom'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    getInAppProduct.mockResolvedValue(arProduct);
+    const body = await (
+      await POST(bulkRequest({ items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'percentage', value: 10 }, targetRegions: ['US'], dryRun: true }))
+    ).json();
+    expect(body.results[0]).toMatchObject({ success: true });
+    expect(body.results[0].currencyChanges).toBeUndefined();
+  });
+});
