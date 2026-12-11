@@ -42,6 +42,9 @@ import {
 import { getSupportedAppleTerritories, getTerritoryByAlpha3 } from '@/lib/apple-connect/territories';
 import { useUpdateProductPrices, useDeleteRegionPrice } from '@/hooks/use-products';
 import { BulkPricingModal } from './bulk-pricing-modal';
+import { useRegionCurrencies } from '@/hooks/use-region-currencies';
+import { RegionCurrencyBadge, RegionCurrencyNotice } from '@/components/pricing/region-currency-notice';
+import { plainMoney, regionPriceCurrency } from '@/components/pricing/region-currency';
 
 interface PricingEditorProps {
   product: InAppProduct;
@@ -85,6 +88,13 @@ export function PricingEditor({ product, onSave }: PricingEditorProps) {
   const [addRegionOpen, setAddRegionOpen] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
   const [bulkPricingOpen, setBulkPricingOpen] = useState(false);
+
+  // Google Play: each region's billing currency now (live), so a region Play
+  // moved to a new currency is flagged and priced in it
+  const regionCurrencies = useRegionCurrencies(platform === 'google');
+  const liveCurrencies = platform === 'google' ? regionCurrencies.data?.currencies : undefined;
+  const priceCurrency = (regionCode: string, fallback: string) =>
+    platform === 'google' ? regionPriceCurrency(regionCode, liveCurrencies, fallback) : fallback;
 
   const updateMutation = useUpdateProductPrices(platform);
   const deleteMutation = useDeleteRegionPrice(platform);
@@ -142,7 +152,7 @@ export function PricingEditor({ product, onSave }: PricingEditorProps) {
     if (!region) return;
 
     const oldPrice = normalizedPrices[regionCode] || null;
-    const newPrice = parseMoney(numValue, region.currency);
+    const newPrice = parseMoney(numValue, priceCurrency(regionCode, region.currency));
 
     const changes = new Map(pendingChanges);
     changes.set(regionCode, {
@@ -162,7 +172,7 @@ export function PricingEditor({ product, onSave }: PricingEditorProps) {
     changes.set(regionCode, {
       regionCode,
       oldPrice: null,
-      newPrice: parseMoney(0, region.currency),
+      newPrice: parseMoney(0, priceCurrency(regionCode, region.currency)),
       isNew: true,
     });
     setPendingChanges(changes);
@@ -227,6 +237,7 @@ export function PricingEditor({ product, onSave }: PricingEditorProps) {
 
   return (
     <div className="space-y-6">
+      {platform === 'google' && <RegionCurrencyNotice prices={normalizedPrices} currencies={liveCurrencies} />}
       {pendingChanges.size > 0 && (
         <Card className="border-warn-border bg-warn">
           <CardHeader className="pb-2">
@@ -251,10 +262,15 @@ export function PricingEditor({ product, onSave }: PricingEditorProps) {
                       {region?.name}
                     </span>
                     <span>
+                      {change.oldPrice && change.oldPrice.currencyCode !== change.newPrice.currencyCode && (
+                        <Badge variant="outline" className="mr-2 border-warn-border bg-warn text-warn-foreground">
+                          Currency change: {change.oldPrice.currencyCode} to {change.newPrice.currencyCode}
+                        </Badge>
+                      )}
                       {change.oldPrice ? (
                         <>
                           <span className="text-muted-foreground line-through mr-2">
-                            {formatMoney(change.oldPrice)}
+                            {change.oldPrice.currencyCode !== change.newPrice.currencyCode ? plainMoney(change.oldPrice) : formatMoney(change.oldPrice)}
                           </span>
                           <span className="text-success-foreground">
                             {formatMoney(change.newPrice)}
@@ -341,7 +357,12 @@ export function PricingEditor({ product, onSave }: PricingEditorProps) {
                     <Badge variant="outline">{regionCode}</Badge>
                   </TableCell>
                   <TableCell>{region?.name || regionCode}</TableCell>
-                  <TableCell>{price.currencyCode || region?.currency}</TableCell>
+                  <TableCell>
+                    {displayPrice.currencyCode || region?.currency}
+                    {platform === 'google' && !pendingChange && liveCurrencies?.[regionCode] && price.currencyCode && liveCurrencies[regionCode] !== price.currencyCode && (
+                      <RegionCurrencyBadge to={liveCurrencies[regionCode]} />
+                    )}
+                  </TableCell>
                   <TableCell>
                     <div className="flex items-center gap-2">
                       <Input

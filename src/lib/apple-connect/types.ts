@@ -412,6 +412,10 @@ export interface NormalizedAppleProduct {
   state: AppleInAppPurchaseState;
   baseTerritory?: string; // Alpha-3 territory code of the base price (e.g., 'GBR', 'USA')
   prices: Record<string, AppleProductPrice>; // Territory code -> price info
+  /** Detail route only: future prices by alpha-3 territory, each with its startDate */
+  scheduledPrices?: Record<string, AppleProductPrice>;
+  /** Detail route only: prices that couldn't be read (left out of prices / scheduledPrices, never guessed) */
+  priceProblems?: string[];
   /**
    * Set when the list could not read this product's price. BASE_TERRITORY_UNKNOWN:
    * the price schedule names no base territory, so no territory is guessed.

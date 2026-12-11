@@ -17,7 +17,6 @@ import {
   type ApplyContext,
   type BasePriceOp,
   type OpResponse,
-  type PriceValue,
   type PlatformAdapter,
   type ProductPriceState,
   type ProductRef,
@@ -58,6 +57,7 @@ import {
   ruleProducts,
   type ChangeSet,
   type OfferRules,
+  failedSendMayHaveTakenEffect,
   type OfferSyncPlan,
   type OfferSyncProduct,
   type ScheduledBasePolicy,
@@ -92,7 +92,8 @@ import {
   type TerritoryPricePoint,
 } from '@/lib/apple-connect/price-points';
 import { alpha2ToAlpha3, alpha3ToAlpha2 } from '@/lib/apple-connect/territories';
-import { getBaseTerritoryForProduct, getInAppPurchase, listInAppPurchasePriceEntries, type InAppPurchasePriceEntry } from '@/lib/apple-connect/products';
+import { getBaseTerritoryForProduct, getInAppPurchase, listInAppPurchasePriceEntries } from '@/lib/apple-connect/products';
+import { inAppPurchaseTerritoryStates } from '@/lib/apple-connect/iap-price-state';
 import { ApiError, getErrorStatus, toApiError } from '@/lib/utils/api-error';
 import { isBudgetExceeded, type RequestBudget } from '@/lib/utils/request-budget';
 
@@ -245,53 +246,8 @@ export class AppleAdapter implements PlatformAdapter {
     const { entries, warnings: readWarnings } = await listInAppPurchasePriceEntries(this.connection, iap.id, this.ctx);
     const base = await getBaseTerritoryForProduct(this.connection, iap.id, this.ctx);
     const today = (this.now?.() ?? new Date()).toISOString().slice(0, 10);
-    const territories: Record<string, TerritoryPriceState> = {};
-    const warnings: string[] = [...readWarnings];
-    const byTerritory = new Map<string, InAppPurchasePriceEntry[]>();
-    for (const entry of entries) {
-      if (!entry.territory) {
-        warnings.push(entry.problem ?? `price ${entry.priceId} has no territory`);
-        continue;
-      }
-      byTerritory.set(entry.territory, [...(byTerritory.get(entry.territory) ?? []), entry]);
-    }
-    const value = (entry: InAppPurchasePriceEntry, scheduled: boolean): PriceValue | string => {
-      if (entry.problem || !entry.pricePoint || !entry.currency || !isDecimalString(entry.pricePoint.customerPrice)) return entry.problem ?? `unreadable price ${entry.priceId}`;
-      return {
-        currency: entry.currency,
-        amount: normalizeDecimal(entry.pricePoint.customerPrice),
-        pricePointId: entry.pricePoint.id,
-        ...(isDecimalString(entry.pricePoint.proceeds) ? { proceeds: normalizeDecimal(entry.pricePoint.proceeds) } : {}),
-        ...(scheduled && entry.startDate ? { startDate: normalizeStartDate(entry.startDate) } : {}),
-      };
-    };
-    for (const [territory, list] of [...byTerritory].sort(([a], [b]) => a.localeCompare(b))) {
-      const live = list.filter((e) => e.endDate === null || normalizeStartDate(e.endDate) > today);
-      const future = live.filter((e) => e.startDate !== null && normalizeStartDate(e.startDate) > today);
-      const active = live.filter((e) => !future.includes(e));
-      const state: TerritoryPriceState = { territory, currency: list.find((e) => e.currency)?.currency ?? '', current: null };
-      const problems: { current?: string; scheduled?: string } = {};
-      const key = (e: InAppPurchasePriceEntry) => (e.startDate ? normalizeStartDate(e.startDate) : '');
-      const latest = active.reduce<string | undefined>((max, e) => (max === undefined || key(e) > max ? key(e) : max), undefined);
-      const current = active.filter((e) => key(e) === latest);
-      if (current.length > 1) problems.current = `${current.length} prices share the latest start date`;
-      else if (current.length === 1) {
-        const v = value(current[0], false);
-        if (typeof v === 'string') problems.current = v;
-        else state.current = v;
-      }
-      if (future.length > 1) problems.scheduled = `${future.length} future prices (${future.map((e) => `${e.pricePoint?.customerPrice ?? '?'} from ${e.startDate}`).join(', ')})`;
-      else if (future.length === 1) {
-        const v = value(future[0], true);
-        if (typeof v === 'string') problems.scheduled = v;
-        else state.scheduled = v;
-      }
-      if (problems.current || problems.scheduled) {
-        state.problems = problems;
-        for (const [slot, message] of Object.entries(problems)) warnings.push(`${territory} ${slot}: ${message}`);
-      }
-      territories[territory] = state;
-    }
+    const { territories, warnings: stateWarnings } = inAppPurchaseTerritoryStates(entries, today);
+    const warnings: string[] = [...readWarnings, ...stateWarnings];
     const baseTerritory = base ? toAlpha2(base) : undefined;
     if (entries.length > 0 && !baseTerritory) warnings.push('the price schedule has no readable base territory');
     return {
@@ -429,19 +385,25 @@ export class AppleAdapter implements PlatformAdapter {
           return { createdPriceId: created.id ?? null, deletedPriceId: replacedId };
         } catch (error) {
           if (getErrorStatus(error) === 404) return { createdPriceId: created.id ?? null, deletedPriceId: replacedId };
-          if (isBudgetExceeded(error)) {
-            // Don't report this as done: the run must stop and say so. The
-            // territory now has two scheduled prices; a resume reports it as
-            // changed rather than guessing which to keep.
-            throw new ApiError(
-              `New scheduled price ${created.id ?? ''} created in ${territory}, but the request budget ran out before the one it replaces (${replacedId}) could be deleted. Delete one of the two scheduled prices.`,
-              { status: 429, code: 'BUDGET_EXCEEDED', platform: 'apple', retryable: false, cause: error }
-            );
-          }
-          return {
-            createdPriceId: created.id ?? null,
-            warning: `New scheduled price added, but the one it replaces (${replacedId}) could not be removed: ${(error as Error).message}`,
-          };
+          // Any other failure: don't report this as done. The territory now has
+          // two scheduled prices and the replaced one can still go live; the op
+          // fails (run incomplete), the run log records the created price, and a
+          // resume reports the two prices rather than guessing which to keep.
+          // replacedPriceId marks the half-done replacement, so undo lists the two scheduled prices
+          const partialResponse = { createdPriceId: created.id ?? null, replacedPriceId: replacedId };
+          const failure = isBudgetExceeded(error)
+            ? new ApiError(
+                `New scheduled price ${created.id ?? ''} created in ${territory}, but the request budget ran out before the one it replaces (${replacedId}) could be deleted. Delete one of the two scheduled prices.`,
+                { status: 429, code: 'BUDGET_EXCEEDED', platform: 'apple', retryable: false, cause: error }
+              )
+            : (() => {
+                const apiError = toApiError(error, 'apple');
+                return new ApiError(
+                  `New scheduled price ${created.id ?? ''} created in ${territory}, but the one it replaces (${replacedId}) could not be deleted: ${apiError.message}. The territory now has two scheduled prices; delete one of the two scheduled prices.`,
+                  { status: apiError.status, code: apiError.code, platform: 'apple', retryable: false, cause: error }
+                );
+              })();
+          throw Object.assign(failure, { partialResponse });
         }
       }
       case 'deleteScheduled': {
@@ -804,7 +766,17 @@ export class AppleAdapter implements PlatformAdapter {
           cause: error,
         });
         // The executor records this in the run log: a resume and an undo then know exactly which resources exist
-        Object.assign(partial, { partialResponse: { territories: done.length, ...(Object.keys(ids).length ? { createdIds: { ...ids } } : {}) } });
+        // A create also says which territories it sent (the written ones, and this one unless Apple
+        // definitely refused it or nothing was sent; the rest never were), so a resume adopts an
+        // identical offer only where this run could have made it
+        const sent = failedSendMayHaveTakenEffect(error) ? [...done, territory] : [...done];
+        Object.assign(partial, {
+          partialResponse: {
+            territories: done.length,
+            ...(Object.keys(ids).length ? { createdIds: { ...ids } } : {}),
+            ...(op.kind === 'createOffer' ? { sentTerritories: sent } : {}),
+          },
+        });
         throw partial;
       }
     };

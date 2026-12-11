@@ -28,6 +28,8 @@ import {
 } from '@/components/ui/table';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { ReviewDialog } from '@/components/pricing/review-dialog';
+import { priceWarnings } from '@/components/pricing/price-warnings';
+import { RegionPriceWarnings } from '@/components/pricing/region-price-warnings';
 import { isReviewStale, selectedRegionPrices, STALE_REVIEW_MESSAGE, takeReviewSnapshot, type ReviewSnapshot } from '@/components/pricing/review-snapshot';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -61,6 +63,9 @@ import {
 } from '@/lib/pricing';
 import { useUpdateBasePlanPrices } from '@/hooks/use-subscriptions';
 import { apiFetch } from '@/lib/web/client';
+import { useRegionCurrencies } from '@/hooks/use-region-currencies';
+import { RegionCurrencyBadge, RegionCurrencyNotice } from '@/components/pricing/region-currency-notice';
+import { billingCurrencies, describeStoredCurrencyChange, storedCurrencyChanges, unpricedCurrencyChanges } from '@/components/pricing/region-currency';
 
 interface PPPApiResponse {
   success: boolean;
@@ -225,30 +230,30 @@ export function SubscriptionBulkPricingModal({
     return allRegions.map((r) => r.code);
   }, [allRegions]);
 
-  // Extract actual currencies from normalized prices
-  const actualCurrencies = useMemo(() => {
-    const currencies: Record<string, string> = {};
-    for (const [regionCode, money] of Object.entries(normalizedPrices)) {
-      if (money.currencyCode) {
-        currencies[regionCode] = money.currencyCode;
-      }
-    }
-    return currencies;
-  }, [normalizedPrices]);
+  // Google Play's billing currency per region now (live, shared with the base
+  // plan page). A region Play moved to a new currency (AR: ARS -> USD) is
+  // flagged and priced in the new one, never the stored price's.
+  const liveCurrencies = useRegionCurrencies().data?.currencies;
+  const currencyChanges = useMemo(() => storedCurrencyChanges(normalizedPrices, liveCurrencies), [normalizedPrices, liveCurrencies]);
+  const changedTo = useMemo(() => new Map(currencyChanges.map((c) => [c.region, c.to])), [currencyChanges]);
+
+  // The currency each region is priced in: Play's live one, else the stored price's
+  const actualCurrencies = useMemo(() => billingCurrencies(normalizedPrices, liveCurrencies), [normalizedPrices, liveCurrencies]);
 
   // Currency derived from selected base region.
   const baseCurrency = useMemo(() => {
-    return GOOGLE_PLAY_REGIONS.find((r) => r.code === baseRegion)?.currency || 'USD';
-  }, [baseRegion]);
+    return liveCurrencies?.[baseRegion] || GOOGLE_PLAY_REGIONS.find((r) => r.code === baseRegion)?.currency || 'USD';
+  }, [baseRegion, liveCurrencies]);
 
   // When the base region changes, prefill basePrice from the base plan's existing
   // price for that region, if it has one.
   useEffect(() => {
     const config = basePlan.regionalConfigs?.find((rc) => rc.regionCode === baseRegion);
-    if (config?.price) {
+    // Not from a price in a currency Play no longer bills the region in
+    if (config?.price && config.price.currencyCode === baseCurrency) {
       setBasePrice(moneyToNumber(config.price).toString());
     }
-  }, [baseRegion, basePlan.regionalConfigs]);
+  }, [baseRegion, basePlan.regionalConfigs, baseCurrency]);
 
   // Calculate preview prices
   const previewPrices = useMemo(() => {
@@ -462,6 +467,16 @@ export function SubscriptionBulkPricingModal({
     // The review lists, and Apply sends, exactly this snapshot
     const snapshot = takeReviewSnapshot(selectedRegionPrices(previewPrices, selectedRegions));
 
+    // Google Play refuses the whole update while a region it moved to a new
+    // currency keeps its old currency's price
+    const unpriced = unpricedCurrencyChanges(currencyChanges, snapshot.prices);
+    if (unpriced.length > 0) {
+      toast.error(`Select ${unpriced.map((c) => c.region).join(', ')}: Google Play refuses this update until ${unpriced.length === 1 ? 'it has' : 'each has'} a price in the new currency`, {
+        description: unpriced.map(describeStoredCurrencyChange).join('; '),
+      });
+      return;
+    }
+
     allRegions.forEach(region => {
       const newPrice = snapshot.prices[region.code];
       const currentPrice = getCurrentPrice(region.code);
@@ -473,7 +488,8 @@ export function SubscriptionBulkPricingModal({
           regionCode: region.code,
           old: currentPriceFormatted,
           new: formatMoney(newPrice),
-          oldAmount: currentPrice ? moneyToNumber(currentPrice) : null,
+          // No percentage across currencies (ARS 9999 -> USD 4.99)
+          oldAmount: currentPrice && currentPrice.currencyCode === newPrice.currencyCode ? moneyToNumber(currentPrice) : null,
           newAmount: moneyToNumber(newPrice),
         });
       } else {
@@ -771,6 +787,13 @@ export function SubscriptionBulkPricingModal({
             </p>
           </div>
 
+          <RegionCurrencyNotice prices={normalizedPrices} currencies={liveCurrencies}>
+            <p className="mt-2">
+              The preview prices {currencyChanges.map((c) => c.region).join(', ')} in the new currency from the base price. Keep{' '}
+              {currencyChanges.length === 1 ? 'it' : 'them'} selected: Google Play refuses this update while any is still in the old currency.
+            </p>
+          </RegionCurrencyNotice>
+
           {/* Preview Table */}
           {previewPrices.length > 0 && (
             <div className="space-y-2">
@@ -889,6 +912,7 @@ export function SubscriptionBulkPricingModal({
                               <Badge variant="outline">
                                 {calculated.regionCode}
                               </Badge>
+                              {changedTo.has(calculated.regionCode) && <RegionCurrencyBadge to={changedTo.get(calculated.regionCode)!} />}
                             </TableCell>
                             <TableCell className="text-sm">
                               {calculated.countryName}
@@ -965,9 +989,12 @@ export function SubscriptionBulkPricingModal({
                                 </TooltipContent>
                               </Tooltip>
                               )}
+                              <RegionPriceWarnings warnings={priceWarnings(calculated)} />
                             </TableCell>
                             <TableCell className="text-right">
-                              {currentPrice ? (
+                              {currentPrice && currentPrice.currencyCode !== calculated.currencyCode ? (
+                                <span className="text-xs text-change">{currentPrice.currencyCode} → {calculated.currencyCode}</span>
+                              ) : currentPrice ? (
                                 <span
                                   className={
                                     calculated.change > 0
@@ -1027,6 +1054,7 @@ export function SubscriptionBulkPricingModal({
             after: item.new,
             beforeAmount: item.oldAmount,
             afterAmount: item.newAmount,
+            note: changedTo.has(item.regionCode) ? `Currency change: billing now in ${changedTo.get(item.regionCode)}` : undefined,
           }))}
           unchangedCount={updateSummary?.staying.length}
           note="Google Play keeps existing subscribers on their current price. New prices apply to new subscribers."

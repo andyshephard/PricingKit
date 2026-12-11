@@ -129,7 +129,10 @@ export const security: DocPage = {
             aren&apos;t secret.
           </li>
           <li>
-            The connect checks (<code>/api/apple/auth</code>, <code>/api/auth</code>) are rate limited per server instance.
+            The server adds no request limit of its own to the store routes, the connect checks included: the stores&apos; own rate limits are
+            the brake. A per-instance counter can&apos;t tell visitors apart, so anyone could use it up and lock everyone else out of Connect. An
+            operator who wants a per-visitor limit sets a Cloudflare rate-limiting rule (or the equivalent at a proxy that sets a trustworthy
+            client IP).
           </li>
           <li>
             Signing out deletes both store keys, that key, the selected apps and the list of recent apps. If the browser can&apos;t delete the keys, it says so instead of

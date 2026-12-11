@@ -145,6 +145,25 @@ describe('undoing Play offer ops', () => {
     expect(invertPlayOfferOp(op('deleteOffer', state({ state: 'DRAFT' }), null))).toMatchObject({ op: { kind: 'createOffer', after: { state: 'DRAFT' } } });
     expect(invertPlayOfferOp(op('deleteOffer', state({ state: 'DRAFT' }), null, { regionsVersion: undefined })).notReversible).toMatch(/no regionsVersion/);
   });
+
+  it('keeps regions the run log found in an old currency at their new config, also for a failed update', () => {
+    const priced = state({
+      phases: [{ duration: 'P1Y', recurrenceCount: 1, regions: { US: { type: 'price', currency: 'USD', amount: '39.99' }, GB: { type: 'price', currency: 'GBP', amount: '29.99' } } }],
+    });
+    const update = op('updateOfferPrices', priced, state());
+    for (const failed of [false, true]) {
+      const inverse = invertPlayOfferOp(update, { failed, response: { oldCurrencyRegions: ['GB'] } });
+      expect(inverse.op!.after!.phases[0].regions).toEqual({ US: { type: 'price', currency: 'USD', amount: '39.99' }, GB: { type: 'relativeDiscount', fraction: '0.5' } });
+      expect(inverse.caveat).toMatch(/GB keeps its new price/);
+    }
+    // Not recorded (older run logs, or not checked): everything goes back, as before
+    expect(invertPlayOfferOp(update).op!.after).toEqual(priced);
+    // Junk and regions without a currency before are ignored
+    expect(invertPlayOfferOp(update, { response: { oldCurrencyRegions: ['FR', 7] } }).op!.after).toEqual(priced);
+    expect(invertPlayOfferOp(op('updateOfferPrices', state(), priced), { response: { oldCurrencyRegions: ['GB'] } }).op!.after).toEqual(state());
+    // Every region recorded: nothing left to undo
+    expect(invertPlayOfferOp(update, { response: { oldCurrencyRegions: ['GB', 'US'] } })).toEqual({ notReversible: expect.stringMatching(/GB, US keep their new price.*Nothing else to undo/) });
+  });
 });
 
 describe('Play phase prices per region', () => {

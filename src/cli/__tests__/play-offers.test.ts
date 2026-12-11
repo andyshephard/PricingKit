@@ -247,6 +247,28 @@ describe('pricingkit plan --rules with Play offers', () => {
     expect((await run(['plan', '--rules', 'rules.json', '--out', 'after.json'], { env, cwd: tmp.dir })).code).toBe(0);
   });
 
+  it('plan --rules exits 1 with no ops and no manual actions when a region is left out beyond the deviation threshold', async () => {
+    store.seed('annual', {
+      offerId: 'annual-third',
+      state: 'ACTIVE',
+      phases: [{ duration: 'P1Y', recurrenceCount: 1, regionalConfigs: [{ regionCode: 'US', price: money('USD', '9.99') }] }],
+      regionalConfigs: [{ regionCode: 'US', newSubscriberAvailability: true }],
+    });
+    // 33% of 59.99 = 19.80; Play's price is 19.99 (1% off target), beyond a 0.5% threshold
+    writeJson(
+      'rules.json',
+      rulesFile([
+        { product: annual, kind: 'play.offer', key: 'annual-third', pricing: { type: 'percentOfCurrent', percent: '33', snap: 'nearest' }, territories: ['US'], syncWithBase: true, deviationThreshold: '0.005' },
+      ])
+    );
+    const r = await run(['plan', '--rules', 'rules.json', '--out', 'sync.json', '--json'], { env, cwd: tmp.dir });
+    expect(r.code).toBe(1);
+    const out = JSON.parse(r.stdout);
+    expect(out.changeSet.ops).toEqual([]);
+    expect(out.manualActions).toEqual([]);
+    expect(out.changeSet.skipped).toMatchObject([{ reason: 'DEVIATION_ABOVE_THRESHOLD', territory: 'US' }]);
+  });
+
   it('plan --rules: a region the rule can not price is a manual action, never "in step" (PRI-99)', async () => {
     // DE is in the offer but the base plan has no price there (US, GB, JP only)
     store.seed('annual', {
@@ -262,5 +284,4 @@ describe('pricingkit plan --rules with Play offers', () => {
     expect(r.stdout).not.toMatch(/in step with its rule/);
     expect(parseChangeSet(readFileSync(join(tmp.dir, 'x.json'), 'utf8')).manualActions).toMatchObject([{ code: 'RULE_NOT_APPLICABLE', territories: ['DE'] }]);
   });
-
 });
