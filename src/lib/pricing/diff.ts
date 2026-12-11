@@ -24,6 +24,7 @@ import {
   type PriceValue,
   type ProductPriceState,
 } from './model';
+import { describeCurrencyChange, territoryCurrencyChange } from './currency-change';
 
 export interface TargetPrice {
   currency: string;
@@ -124,6 +125,13 @@ export function diffPrices(
       ...(target.note ? { note: target.note } : {}),
     };
     ops.push({ ...op, idempotencyKey: computeIdempotencyKey(op) });
+    const currencyChange = territoryCurrencyChange(current);
+    if (!scheduling && currencyChange) {
+      warnings.push({
+        opIndex: ops.length - 1,
+        message: `${describeCurrencyChange(currencyChange)}. This op sets its first price in ${currencyChange.to}; review it before applying.`,
+      });
+    }
     if (!scheduling && current?.scheduled) {
       warnings.push({
         opIndex: ops.length - 1,

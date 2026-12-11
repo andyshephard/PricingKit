@@ -119,7 +119,13 @@ export interface PlatformAdapter {
 
   /** Every offer of a product, as the store reports it now */
   fetchOffers?(product: ProductRef): Promise<StoreOffer[]>;
-  /** Apply one offer op. The executor has already checked the offer is at op.before (or, for intro offers, which territories are pending). */
+  /**
+   * Apply one offer op. The executor has already checked the offer is at op.before (or, for intro offers, which territories are pending).
+   * An intro create sends `context.pending` in order, one request per territory, and stops at the first failure; an error after some
+   * territories were written carries `partialResponse` (`territories`, `createdIds`, `sentTerritories`: the written ones and the one that
+   * failed). The executor records only those as sent (an error without it: the first pending territory), so a resume never adopts an
+   * identical offer in a territory this run never sent.
+   */
   applyOffer?(op: AnyOfferOp, context: OfferApplyContext): Promise<OpResponse>;
   /** Most requests applying this offer op can send (default 1) */
   offerRequestsNeeded?(op: AnyOfferOp, context: OfferApplyContext): number;

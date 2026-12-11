@@ -1,9 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireAppleAuth } from '@/middleware/auth';
-import {
-  getSubscriptionPricePoints,
-} from '@/lib/apple-connect';
+import { listSubscriptionPricePointsByTerritory, type TerritoryPricePoint } from '@/lib/apple-connect/price-points';
 import { appleErrorResponse, getAppleErrorMessage } from '../../../../_lib/error-response';
 import { alpha2ToAlpha3 } from '@/lib/apple-connect/territories';
 import { assertSubscriptionInApp } from '@/lib/apple-connect/ownership';
@@ -25,7 +23,10 @@ const batchSchema = z.object({
 });
 
 // POST /api/apple/subscriptions/[id]/price-points/batch
-// Resolves the closest Apple price point for each territory server-side
+// Resolves the closest Apple price point for each territory server-side, in
+// the currency the review priced it in: a territory Apple now bills in another
+// currency (or whose currency Apple didn't report) is skipped, never snapped
+// across currencies. The client compares each `tierPrice` with its review.
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -75,14 +76,17 @@ export async function POST(
 
     (async () => {
       try {
-        const resolved: Record<string, { pricePointId: string; tierPrice: number }> = {};
+        const resolved: Record<string, { pricePointId: string; tierPrice: number; customerPrice: string; currency: string }> = {};
         const skipped: string[] = [];
         // Why each skipped territory couldn't be resolved
         const skippedReasons: Record<string, string> = {};
+        // Machine-readable reason, where there is one (CURRENCY_MISMATCH, CURRENCY_UNKNOWN)
+        const skippedCodes: Record<string, string> = {};
 
-        const skip = (territoryCode: string, reason: string) => {
+        const skip = (territoryCode: string, reason: string, code?: string) => {
           skipped.push(territoryCode);
           skippedReasons[territoryCode] = reason;
+          if (code) skippedCodes[territoryCode] = code;
         };
 
         // Build tasks — one per territory. A failed lookup skips that territory
@@ -93,12 +97,10 @@ export async function POST(
               const alpha3 = alpha2ToAlpha3(territoryCode) || territoryCode;
 
               try {
-                const pricePoints = await getSubscriptionPricePoints(
-                  connection,
-                  subscriptionId,
-                  alpha3,
-                  ctx
-                );
+                // One territory per read, so a failure skips only that territory;
+                // the territory relationship carries its live currency
+                const ladders = await listSubscriptionPricePointsByTerritory(connection, subscriptionId, [alpha3], ctx);
+                const pricePoints: TerritoryPricePoint[] = ladders.get(alpha3) ?? [];
                 return { territoryCode, targetPrice, currency, pricePoints, error: undefined };
               } catch (error) {
                 const status = getErrorStatus(error);
@@ -108,7 +110,7 @@ export async function POST(
                   territoryCode,
                   targetPrice,
                   currency,
-                  pricePoints: [],
+                  pricePoints: [] as TerritoryPricePoint[],
                   error: getAppleErrorMessage(error, 'Failed to fetch price points'),
                 };
               }
@@ -134,6 +136,19 @@ export async function POST(
             skip(territoryCode, `No Apple price points available for ${territoryCode} (${currency})`);
             continue;
           }
+          const liveCurrency = pricePoints[0].currency;
+          if (!liveCurrency || pricePoints.some((pp) => pp.currency !== liveCurrency)) {
+            skip(territoryCode, `Apple didn't report the currency of ${territoryCode}'s price points`, 'CURRENCY_UNKNOWN');
+            continue;
+          }
+          if (liveCurrency !== currency) {
+            skip(
+              territoryCode,
+              `${territoryCode} is billed in ${liveCurrency} now, but the review priced it in ${currency}`,
+              'CURRENCY_MISMATCH'
+            );
+            continue;
+          }
 
           const closest = pricePoints.reduce((best, pp) => {
             const ppPrice = parseFloat(pp.customerPrice);
@@ -146,10 +161,12 @@ export async function POST(
           resolved[territoryCode] = {
             pricePointId: closest.id,
             tierPrice: parseFloat(closest.customerPrice),
+            customerPrice: closest.customerPrice,
+            currency: liveCurrency,
           };
         }
 
-        writer.done({ resolved, skipped, skippedReasons });
+        writer.done({ resolved, skipped, skippedReasons, skippedCodes });
       } catch (error) {
         console.error('Error resolving subscription price points:', error);
 

@@ -30,6 +30,23 @@ describe('BrowserKeys staging', () => {
     expect(keys.getClockOffsetMs()).toBe(90_000);
   });
 
+  it('a staged key starts from local time when the stored correction is out of range', async () => {
+    const keys = new BrowserKeys({ store: new MemoryKeyStore() });
+    keys.setClockOffsetMs(-15 * 60_000); // learned from a precheck CLOCK_SKEW before the clock was fixed
+    const staged = await keys.stageApple({ privateKeyPem: applePem(), keyId: 'ABC123DEF4', issuerId: 'issuer-1' });
+    expect(staged.keys.getClockOffsetMs()).toBe(0);
+    await expect(staged.keys.getAppleToken()).resolves.toBeTruthy();
+    await staged.commit();
+    expect(keys.getClockOffsetMs()).toBe(0);
+  });
+
+  it('a staged key keeps an in-range correction', async () => {
+    const keys = new BrowserKeys({ store: new MemoryKeyStore() });
+    keys.setClockOffsetMs(90_000);
+    const staged = await keys.stageApple({ privateKeyPem: applePem(), keyId: 'ABC123DEF4', issuerId: 'issuer-1' });
+    expect(staged.keys.getClockOffsetMs()).toBe(90_000);
+  });
+
   it('an uncommitted stage leaves the stored key alone', async () => {
     const keys = new BrowserKeys({ store: new MemoryKeyStore() });
     await keys.importApple({ privateKeyPem: applePem(), keyId: 'OLDKEY1234', issuerId: 'issuer-1' });

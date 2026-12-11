@@ -234,6 +234,35 @@ describe('calculateRegionalPrice — custom strategy', () => {
     // 49.99 × 0.5 × 0.851 ≈ 21.27
     expect(result.rawPrice).toBeCloseTo(49.99 * 0.5 * 0.851, 1);
   });
+
+  it('the multiplier table is not silently overridden by the index minimum price', () => {
+    // PRICING_INDEX.TR.minPrice is 19 TRY; the table asks for 0.99 x 0.3 x 43.41 = 12.89 TRY
+    const r = calculateRegionalPrice(0.99, 'TR', 'custom', 'none', 0.3, undefined, { TR: 'TRY' });
+    expect(r.rawPrice).toBeCloseTo(0.99 * 0.3 * 43.41, 2);
+    expect(r.warnings).toBeUndefined();
+  });
+
+  it('ignores the minimum in another billing currency too (no "not enforced" warning)', () => {
+    // GB minPrice is 0.79 GBP; billed in USD the table gives 1.99 x 0.3 = 0.597 USD
+    const r = calculateRegionalPrice(1.99, 'GB', 'custom', 'none', 0.3, undefined, { GB: 'USD' });
+    expect(r.rawPrice).toBeCloseTo(1.99 * 0.3, 2); // 0.60, not 1.08
+    expect(r.warnings).toBeUndefined();
+  });
+});
+
+describe('calculateRegionalPrice — index minimum price', () => {
+  it('says so when the minimum raised an index-strategy price', () => {
+    // direct: 0.10 USD -> 4.34 TRY, below the 19 TRY minimum
+    const r = calculateRegionalPrice(0.1, 'TR', 'direct', 'none', undefined, undefined, { TR: 'TRY' });
+    expect(r.rawPrice).toBe(19);
+    expect(r.warnings).toEqual(['Raised to the minimum price 19.00 TRY (was 4.34 TRY)']);
+  });
+
+  it('no warning when the price is already at or above the minimum', () => {
+    const r = calculateRegionalPrice(9.99, 'TR', 'direct', 'none', undefined, undefined, { TR: 'TRY' });
+    expect(r.rawPrice).toBeGreaterThan(19);
+    expect(r.warnings).toBeUndefined();
+  });
 });
 
 describe('calculateRegionalPrice — free price', () => {
@@ -471,6 +500,17 @@ describe('calculateNewPrice', () => {
     expect(result.nanos).toBe(990_000_000);
   });
 
+  it('fixed: exact decimal, no float drift (0.29 stays 0.29, 1.15 stays 1.15)', () => {
+    expect(calculateNewPrice(baseMoney(50), { type: 'fixed', value: 0.29 })).toEqual({ currencyCode: 'USD', units: '0', nanos: 290_000_000 });
+    expect(calculateNewPrice(baseMoney(50), { type: 'fixed', value: 1.15 })).toEqual({ currencyCode: 'USD', units: '1', nanos: 150_000_000 });
+    expect(calculateNewPrice(baseMoney(1000, 'JPY'), { type: 'fixed', value: 480 })).toEqual({ currencyCode: 'JPY', units: '480', nanos: undefined });
+  });
+
+  it('fixed: refuses an amount with more decimals than the currency has, never rounds it', () => {
+    expect(() => calculateNewPrice(baseMoney(50), { type: 'fixed', value: 4.999 })).toThrow(/USD.*2 decimals/);
+    expect(() => calculateNewPrice(baseMoney(1000, 'JPY'), { type: 'fixed', value: 100.5 })).toThrow(/JPY.*no decimals/);
+  });
+
   it('percentage +10 on $50 → $55', () => {
     const result = calculateNewPrice(baseMoney(50), { type: 'percentage', value: 10 });
     expect(result.units).toBe('55');
@@ -479,6 +519,36 @@ describe('calculateNewPrice', () => {
   it('percentage -50 on $50 → $25', () => {
     const result = calculateNewPrice(baseMoney(50), { type: 'percentage', value: -50 });
     expect(result.units).toBe('25');
+  });
+
+  it('percentage +10 on $9.99 → $10.99, rounded half-up to the currency scale', () => {
+    const result = calculateNewPrice({ currencyCode: 'USD', units: '9', nanos: 990_000_000 }, { type: 'percentage', value: 10 });
+    expect(result).toEqual({ currencyCode: 'USD', units: '10', nanos: 990_000_000 });
+  });
+
+  it('percentage -15 on €4.99 → €4.24 (4.2415), never more than two decimals', () => {
+    const result = calculateNewPrice({ currencyCode: 'EUR', units: '4', nanos: 990_000_000 }, { type: 'percentage', value: -15 });
+    expect(result).toEqual({ currencyCode: 'EUR', units: '4', nanos: 240_000_000 });
+  });
+
+  it('percentage rounds half-up exactly, without float error (1.15 +10% = 1.265 → 1.27)', () => {
+    const result = calculateNewPrice({ currencyCode: 'USD', units: '1', nanos: 150_000_000 }, { type: 'percentage', value: 10 });
+    expect(result).toEqual({ currencyCode: 'USD', units: '1', nanos: 270_000_000 });
+  });
+
+  it('percentage keeps the result within scale for every cent amount', () => {
+    for (let cents = 1; cents <= 2000; cents += 7) {
+      for (const value of [-33.3, -15, 7.5, 10, 12.345]) {
+        const price = { currencyCode: 'GBP', units: String(Math.floor(cents / 100)), nanos: (cents % 100) * 10_000_000 || undefined };
+        const result = calculateNewPrice(price, { type: 'percentage', value });
+        expect((result.nanos ?? 0) % 10_000_000).toBe(0);
+      }
+    }
+  });
+
+  it('percentage on a zero-decimal currency gives a whole number (¥120 +10% → ¥132, ¥125 +10% = 137.5 → ¥138)', () => {
+    expect(calculateNewPrice({ currencyCode: 'JPY', units: '120' }, { type: 'percentage', value: 10 })).toEqual({ currencyCode: 'JPY', units: '132', nanos: undefined });
+    expect(calculateNewPrice({ currencyCode: 'JPY', units: '125' }, { type: 'percentage', value: 10 })).toEqual({ currencyCode: 'JPY', units: '138', nanos: undefined });
   });
 
   it('round 0.99 on 12.34 → 11.99 (rounds down, never raises)', () => {

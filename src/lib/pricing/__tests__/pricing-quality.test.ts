@@ -21,6 +21,7 @@ import {
   type ProductPriceState,
 } from '@/lib/pricing';
 import { PRICE_TIER_DATA_GENERATED_AT } from '@/lib/apple-connect/price-tier-data';
+import { serializePricesCsv, type PricesCsvEntry } from '@/lib/pricing/prices-csv';
 
 const appleSub = { platform: 'apple', type: 'subscription', id: '1234567890' } as const;
 const playPlan = { platform: 'google', type: 'subscription', productId: 'pro', basePlanId: 'annual' } as const;
@@ -113,6 +114,21 @@ describe('custom strategy', () => {
     expect(halved.targets.US).toEqual({ currency: 'USD', amount: '10' });
   });
 
+  it('the table is not raised to the index minimum price (PRI-43)', () => {
+    // 0.99 x 0.3 x 43.41 = 12.89 TRY, below PRICING_INDEX.TR.minPrice (19); 1.99 x 0.3 x 0.73 = 0.44 GBP, below 0.79
+    const tr = specTargets({ product: appleSub, targets: { type: 'strategy', strategy: 'custom', base: { territory: 'US', amount: '0.99' }, multipliers: { TR: '0.3' } } as PricingSpecProduct['targets'] }, state(appleSub));
+    expect(tr.targets.TR).toEqual({ currency: 'TRY', amount: '12.89' });
+    expect(tr.warnings).toBeUndefined();
+    const gb = specTargets({ product: appleSub, targets: { type: 'strategy', strategy: 'custom', base: { territory: 'US', amount: '1.99' }, multipliers: { GB: '0.3' } } as PricingSpecProduct['targets'] }, state(appleSub));
+    expect(Number(gb.targets.GB.amount)).toBeLessThan(0.79);
+  });
+
+  it('an index strategy raised to the minimum says so in the plan warnings', () => {
+    const result = specTargets({ product: appleSub, targets: { type: 'strategy', strategy: 'direct', base: { territory: 'US', amount: '0.1' }, territories: ['TR'] } as PricingSpecProduct['targets'] }, state(appleSub));
+    expect(result.targets.TR).toEqual({ currency: 'TRY', amount: '19' });
+    expect(result.warnings).toEqual([{ territory: 'TR', message: 'Raised to the minimum price 19.00 TRY (was 4.34 TRY)' }]);
+  });
+
   it('"all" or a list skips territories without a multiplier', () => {
     const result = specTargets(custom({ multipliers: { GB: '0.9' }, territories: 'all' }), state(appleSub));
     expect(Object.keys(result.targets).sort()).toEqual(['GB', 'US']);
@@ -161,8 +177,39 @@ describe('multiplier CSV', () => {
       'line 5: the territory is listed twice',
     ]);
     expect(fail('territory,multiplier\nGB,')).toEqual(['no row has a multiplier']);
-    expect(fail('territory,multiplier\n"GB,1')).toEqual(['a quoted field is not closed']);
+    expect(fail('territory,multiplier\n"GB,1')).toEqual(['line 2: a quoted field is not closed']);
     expect(fail('')).toEqual(['the file is empty']);
+  });
+});
+
+describe('multiplier CSV from a prices CSV export', () => {
+  const entry = (territory: string, currency: string, price: string, offer?: { offerKind: 'apple.promo'; offerKey: string }) =>
+    ({ app: 'com.example.app', platform: 'apple', productType: 'subscription', product: '123', territory, currency, price, ...offer }) as PricesCsvEntry;
+  const withMultipliers = (csv: string, multipliers: Record<number, string>) =>
+    csv
+      .trimEnd()
+      .split('\r\n')
+      .map((line, i) => (i === 0 ? line : i === 1 ? `${line},multiplier` : `${line},${multipliers[i] ?? ''}`))
+      .join('\r\n');
+
+  it('skips the format line and reads the export with a multiplier column added', () => {
+    const csv = serializePricesCsv([entry('GB', 'GBP', '4.99'), entry('IN', 'INR', '399'), entry('US', 'USD', '5.99')]);
+    expect(csv.startsWith('# pricingkit.prices v1')).toBe(true);
+    expect(parseMultiplierCsv(withMultipliers(csv, { 2: '0.9', 3: '0.4' }))).toEqual({ GB: '0.9', IN: '0.4' });
+    expect(parseMultiplierText(withMultipliers(csv, { 2: '0.9' }))).toEqual({ GB: '0.9' });
+  });
+
+  it('ignores offer rows, so filling the multiplier on every row of a territory is fine', () => {
+    const csv = serializePricesCsv([entry('GB', 'GBP', '4.99'), entry('GB', 'GBP', '2.99', { offerKind: 'apple.promo', offerKey: 'HALF' })]);
+    const lines = csv.trimEnd().split('\r\n');
+    expect(lines).toHaveLength(4);
+    expect(parseMultiplierCsv(withMultipliers(csv, { 2: '0.9', 3: '0.9' }))).toEqual({ GB: '0.9' });
+  });
+
+  it('names source lines, counting blank lines and quoted newlines', () => {
+    expect(() => parseMultiplierCsv('territory,multiplier\n\nGB,abc\n')).toThrow(/line 3: the multiplier/);
+    expect(() => parseMultiplierCsv('note,territory,multiplier\n"a\nb",GB,1\n"c",GB,2\n')).toThrow(/line 4: the territory is listed twice/);
+    expect(() => parseMultiplierCsv('# pricingkit.prices v1\nterritory,multiplier\nGB,x\n')).toThrow(/line 3: the multiplier/);
   });
 });
 
