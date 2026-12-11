@@ -14,7 +14,8 @@ const googlePlayFetch = vi.fn();
 vi.mock('@/lib/google-play/client', () => ({ googlePlayFetch: (...args: unknown[]) => googlePlayFetch(...args) }));
 
 import { FakeAppleServer, SUB_ID } from '@/lib/adapters/__tests__/fake-apple';
-import { canonicalJson, fnv1a64, parseChangeSet, PRICING_SPEC_KIND, type BasePriceOp } from '@/lib/pricing';
+import { canonicalJson, fnv1a64, parseChangeSet, PRICING_SPEC_KIND, type BasePriceOp, type ChangeSet } from '@/lib/pricing';
+import { formatPlanSummary, summarizeChangeSet } from '../commands/diff';
 import { fakeAppleEnv, FakePlay, run, tempDir, throwawayRsaPem } from './fixtures';
 
 const BUNDLE = 'com.example.app';
@@ -104,6 +105,54 @@ describe('existing subscribers in plans and diff', () => {
     const whitewashed = (await run(['diff', 'whitewashed.json'], { cwd: tmp.dir })).stdout;
     expect(whitewashed).toMatch(/DE\s+setPrice.*NEEDS CONSENT/);
     expect(whitewashed).toMatch(/WARNING: op-\d+ DE: the plan's note says decrease, but the op gives increase-needs-consent/);
+  });
+
+  it('diff marks classes that rest on the note inputs and prints those inputs (not covered by the hash)', async () => {
+    // US +40%, within the threshold on its own; a recent increase makes it need consent
+    writeSpec([{ product, targets: prices, preserveCurrentPrice: false, consent: { billingPeriod: 'P1Y', lastIncreaseAt: '2029-06-01' } }]);
+    expect((await plan()).code).toBe(2);
+    const changeSet = readPlan();
+    const usNote = changeSet.priceChanges!.find((n) => n.territory === 'US')!;
+    expect(usNote.classification).toBe('increase-needs-consent');
+    const honest = (await run(['diff', 'plan.json'], { cwd: tmp.dir })).stdout;
+    expect(honest).toMatch(/US\s+setPrice.*MOVES EXISTING SUBSCRIBERS: NEEDS CONSENT \(inputs from note\)/);
+    // DE needs consent whatever the inputs: no marker
+    expect(honest).toMatch(/DE\s+setPrice.*NEEDS CONSENT\n/);
+    expect(honest).toMatch(/dates, billing period and rates in its note \(not covered\)/);
+    expect(honest).toMatch(/Class inputs \(from the notes, used as given\):\n\s+3 ops: effective \d{4}-\d{2}-\d{2}, billing P1Y, last increase 2029-06-01/);
+    const json = JSON.parse((await run(['diff', 'plan.json', '--json'], { cwd: tmp.dir })).stdout);
+    const usRow = json.products[0].ops.find((o: { territory: string }) => o.territory === 'US');
+    expect(usRow).toMatchObject({ existingSubscribers: 'increase-needs-consent', existingSubscribersFromNoteInputs: true, existingSubscribersInputs: { billingPeriod: 'P1Y', lastIncreaseAt: '2029-06-01' } });
+    expect(json.products[0].ops.find((o: { territory: string }) => o.territory === 'DE').existingSubscribersFromNoteInputs).toBeUndefined();
+
+    // Editing the class and the inputs together gives no mismatch (nothing in the op disagrees),
+    // but the inputs diff used are printed, so the missing last increase is visible
+    usNote.classification = 'increase-within-no-consent-threshold';
+    delete usNote.inputs!.lastIncreaseAt;
+    writeFileSync(join(tmp.dir, 'edited.json'), JSON.stringify(changeSet));
+    const edited = (await run(['diff', 'edited.json'], { cwd: tmp.dir })).stdout;
+    expect(edited).not.toMatch(/the plan's note says/);
+    expect(edited).toMatch(/1 op: effective \d{4}-\d{2}-\d{2}, billing P1Y, last increase none given/);
+    expect(edited).toMatch(/2 ops: effective \d{4}-\d{2}-\d{2}, billing P1Y, last increase 2029-06-01/);
+  });
+
+  it('diff summarizes a Play one-time product setPrice that carries a planner note (no op-only class to compare)', () => {
+    const changeSet = {
+      kind: 'pricingkit.changeset', schemaVersion: 3, id: 'p1', createdAt: '2026-12-11T00:00:00.000Z',
+      app: { platform: 'google', packageName: 'com.example.app' },
+      ops: [{
+        id: 'op-1', kind: 'setPrice', platform: 'google',
+        target: { product: { platform: 'google', type: 'inapp', productId: 'coins' }, territory: 'US' },
+        before: { amount: '0.99', currency: 'USD' }, after: { amount: '1.99', currency: 'USD' }, idempotencyKey: 'x',
+      }],
+      priceChanges: [{ opId: 'op-1', territory: 'US', classification: 'one-time-product', direction: 'increase', reasons: [], inputs: { effectiveDate: '2026-12-11' } }],
+    } as unknown as ChangeSet;
+    const summary = summarizeChangeSet(changeSet);
+    const row = summary.products[0].ops[0];
+    expect(row).toMatchObject({ existingSubscribers: 'one-time-product', existingSubscribersVerified: true });
+    expect(row.existingSubscribersFromNoteInputs).toBeUndefined();
+    expect(summary.noteMismatches).toEqual([]);
+    expect(formatPlanSummary(summary)).toContain('1 op: effective 2026-12-11');
   });
 
   it('maxIncreaseWithoutConsent refuses the plan before writing it; preserving prices passes', async () => {
