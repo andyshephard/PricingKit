@@ -247,4 +247,20 @@ describe('pricingkit plan --rules with Play offers', () => {
     expect((await run(['plan', '--rules', 'rules.json', '--out', 'after.json'], { env, cwd: tmp.dir })).code).toBe(0);
   });
 
+  it('plan --rules: a region the rule can not price is a manual action, never "in step" (PRI-99)', async () => {
+    // DE is in the offer but the base plan has no price there (US, GB, JP only)
+    store.seed('annual', {
+      offerId: 'annual-fixed',
+      state: 'ACTIVE',
+      phases: [{ duration: 'P1Y', recurrenceCount: 1, regionalConfigs: [{ regionCode: 'US', price: money('USD', '29.99') }, { regionCode: 'DE', price: money('EUR', '24.99') }] }],
+      regionalConfigs: [{ regionCode: 'US', newSubscriberAvailability: true }, { regionCode: 'DE', newSubscriberAvailability: true }],
+    });
+    writeJson('rules.json', rulesFile([{ product: annual, kind: 'play.offer', key: 'annual-fixed', pricing: { type: 'fixed', prices: { US: '29.99', DE: '24.99' } }, syncWithBase: true }]));
+    const r = await run(['plan', '--rules', 'rules.json', '--out', 'x.json'], { env, cwd: tmp.dir });
+    expect(r.code).toBe(2);
+    expect(r.stdout).toMatch(/annual-fixed\s+needs manual action \(RULE_NOT_APPLICABLE\)/);
+    expect(r.stdout).not.toMatch(/in step with its rule/);
+    expect(parseChangeSet(readFileSync(join(tmp.dir, 'x.json'), 'utf8')).manualActions).toMatchObject([{ code: 'RULE_NOT_APPLICABLE', territories: ['DE'] }]);
+  });
+
 });

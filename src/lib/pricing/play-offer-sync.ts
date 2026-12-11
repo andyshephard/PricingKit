@@ -251,6 +251,7 @@ export function planPlayOfferSync(input: PlanPlayOfferSyncInput): OfferSyncPlan 
     });
     const derived: Record<string, PlayPhaseRegionPrice> = {};
     const tooLarge: string[] = [];
+    const unchecked: { region: string; detail: string }[] = [];
     for (const row of rows) {
       for (const f of row.flags) if (f.severity === 'warning') entry.warnings.push(`${row.region}: ${f.message}`);
       if (!row.ok || !row.config) {
@@ -268,6 +269,8 @@ export function planPlayOfferSync(input: PlanPlayOfferSyncInput): OfferSyncPlan 
               ? 'DEVIATION_ABOVE_THRESHOLD'
               : 'INVALID_TARGET';
         skipped.push({ product: rule.product, territory: row.region, offerKey: rule.key, reason, detail: `${detail} (the offer keeps its current price here)` });
+        // Deviation skips already fail the plan (exit 1, deviationNote); the others would pass silently
+        if (reason !== 'DEVIATION_ABOVE_THRESHOLD') unchecked.push({ region: row.region, detail });
         continue;
       }
       derived[row.region] = row.config;
@@ -277,6 +280,15 @@ export function planPlayOfferSync(input: PlanPlayOfferSyncInput): OfferSyncPlan 
         'RULE_NOT_APPLICABLE',
         `The amount off of the Play offer "${rule.key}" is no longer below the base price over the phase in ${listOf(tooLarge)}. Lower the discount for ${tooLarge.length === 1 ? 'that region' : 'those regions'} in the rules file (and the offer), or raise the base price; this plan leaves ${tooLarge.length === 1 ? 'it' : 'them'} as they are.`,
         tooLarge
+      );
+    }
+    // Regions the rule couldn't price were never compared with it: never "in step" (PRI-99, the Play side of PRI-48)
+    if (unchecked.length > 0) {
+      const regions = unchecked.map((u) => u.region).sort();
+      manual(
+        'RULE_NOT_APPLICABLE',
+        `The rule couldn't price ${regions.length} ${regions.length === 1 ? 'region' : 'regions'} of the Play offer "${rule.key}" (${listOf(unchecked.map((u) => u.detail), 3)}). They keep their current offer price and weren't checked against the rule, so they may be out of step. Fix them (or leave them out of the rule's territories) and sync again.`,
+        regions
       );
     }
     const after: PlayOfferState = {
