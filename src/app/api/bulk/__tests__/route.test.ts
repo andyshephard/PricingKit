@@ -100,6 +100,22 @@ describe('POST /api/bulk', () => {
     });
   });
 
+  it('previews and writes a percentage result rounded to the currency scale (USD 9.99 +10% -> USD 10.99)', async () => {
+    getInAppProduct.mockResolvedValue({ ...product, prices: { US: { currencyCode: 'USD', units: '9', nanos: 990000000 } } });
+    updateInAppProductPrices.mockResolvedValue({});
+    const request = {
+      items: [{ type: 'product', id: 'coins_100' }],
+      operation: { type: 'percentage', value: 10 },
+      targetRegions: ['US'],
+    };
+
+    const preview = await (await POST(bulkRequest({ ...request, dryRun: true }))).json();
+    expect(preview.results[0].changes).toEqual([{ regionCode: 'US', oldPrice: 'USD 9.99', newPrice: 'USD 10.99' }]);
+
+    await POST(bulkRequest({ ...request, expectedPrices: { coins_100: { US: 'USD 9.99' } } }));
+    expect(updateInAppProductPrices.mock.calls[0][3]).toEqual({ US: { currencyCode: 'USD', units: '10', nanos: 990000000 } });
+  });
+
   it('reports each expanded base plan separately when one fails', async () => {
     getSubscription.mockResolvedValue(twoPlanSubscription);
     updateBasePlanPrices
@@ -290,7 +306,7 @@ describe('POST /api/bulk', () => {
       expect(body).toMatchObject({ dryRun: true, success: true, committed: 0 });
       expect(body.results[0]).toMatchObject({ id: 'coins_100', success: true, committed: false });
       expect(body.results[0].changes).toEqual([
-        { regionCode: 'US', oldPrice: 'USD 9.99', newPrice: 'USD 10.989' },
+        { regionCode: 'US', oldPrice: 'USD 9.99', newPrice: 'USD 10.99' },
         { regionCode: 'JP', oldPrice: 'JPY 1234', newPrice: 'JPY 1357' },
       ]);
       expect(updateInAppProductPrices).not.toHaveBeenCalled();

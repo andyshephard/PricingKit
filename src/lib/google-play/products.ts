@@ -2,7 +2,8 @@ import { googlePlayFetch } from './client';
 import type { RequestContext } from '../utils/request-budget';
 import type { InAppProduct, Money } from './types';
 import type { TokenSource } from '../token-source';
-import { isZeroDecimalCurrency, roundDownToPriceEnding } from '../pricing/rounding';
+import { currencyScale, isZeroDecimalCurrency, roundDownToPriceEnding } from '../pricing/rounding';
+import { addDecimal, decimalFromNumber, decimalToMoney, divideDecimal, isNegativeDecimal, moneyToDecimal, multiplyDecimal } from '../pricing/decimal';
 import { assertExpectedPrices } from './expected-prices';
 import { assertRegionCurrencies, explainInvalidCurrency, fetchLiveRegions, type LiveRegions } from './region-currencies';
 import { ApiError } from '../utils/api-error';
@@ -380,6 +381,7 @@ export function calculateNewPrice(
   if (isNaN(parsedUnits) || !Number.isFinite(parsedUnits)) {
     throw new Error(`Invalid price units value: "${currentPrice.units}"`);
   }
+  if (operation.type === 'percentage') return percentageOf(currentPrice, operation.value ?? 0);
   const currentAmount = parsedUnits + (currentPrice.nanos ? currentPrice.nanos / 1_000_000_000 : 0);
 
   let newAmount: number;
@@ -387,9 +389,6 @@ export function calculateNewPrice(
   switch (operation.type) {
     case 'fixed':
       newAmount = operation.value ?? currentAmount;
-      break;
-    case 'percentage':
-      newAmount = currentAmount * (1 + (operation.value ?? 0) / 100);
       break;
     case 'round':
       // Rounds DOWN to the nearest x.<roundTo> at or below the current price
@@ -425,4 +424,19 @@ export function calculateNewPrice(
     units: units.toString(),
     nanos: nanos > 0 ? nanos : undefined,
   };
+}
+
+/**
+ * current x (100 + percent) / 100 in Decimal maths, rounded half-up to the
+ * currency's scale (2 decimals, 0 for JPY, KRW, ...): Play gets an amount it
+ * accepts and the preview shows exactly what is written (9.99 +10% -> 10.99).
+ * The percent itself is taken to 6 decimals.
+ */
+function percentageOf(currentPrice: Money, percent: number): Money {
+  const current = moneyToDecimal(currentPrice.units, currentPrice.nanos);
+  const factor = addDecimal('100', decimalFromNumber(percent, 6));
+  let amount = divideDecimal(multiplyDecimal(current, factor), '100', currencyScale(currentPrice.currencyCode), 'half-up');
+  if (isNegativeDecimal(amount)) amount = '0';
+  const { units, nanos } = decimalToMoney(amount);
+  return { currencyCode: currentPrice.currencyCode, units, nanos };
 }
