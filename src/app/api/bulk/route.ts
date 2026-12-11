@@ -70,10 +70,18 @@ const NO_EXISTING_PRICE = 'No existing price in this region (bulk update only ch
 const PRICE_CHANGED = 'The price changed since the preview; preview again';
 const NOT_PREVIEWED = 'Not in the preview this update was confirmed against';
 
+/**
+ * Sanity limit for a "fixed" amount, in the operation's own currency: far above
+ * any store price (IDR, VND and KRW prices run to millions) and well inside
+ * Play's int64 `units`.
+ */
+const MAX_FIXED_PRICE = 1_000_000_000;
+
 const bulkOperationSchema = z
   .object({
     type: z.enum(['fixed', 'percentage', 'round']),
-    value: z.number().finite().min(-99, 'Percentage cannot reduce price by more than 99%').max(10000, 'Value cannot exceed 10000').optional(),
+    /** A percentage for "percentage" (-99..10000), an amount in `currency` for "fixed" (0..MAX_FIXED_PRICE) */
+    value: z.number().finite().optional(),
     /** Required for "fixed": the currency of `value` */
     currency: currencyCodeSchema.optional(),
     roundTo: z.number().min(0, 'Round-to value must be non-negative').max(0.99, 'Round-to value must be at most 0.99').optional(),
@@ -81,6 +89,7 @@ const bulkOperationSchema = z
   .superRefine((op, ctx) => {
     if (op.type === 'fixed') {
       if (op.value === undefined || op.value < 0) ctx.addIssue({ code: 'custom', path: ['value'], message: 'A fixed price must be 0 or more' });
+      else if (op.value > MAX_FIXED_PRICE) ctx.addIssue({ code: 'custom', path: ['value'], message: `A fixed price cannot exceed ${MAX_FIXED_PRICE}` });
       if (!op.currency) ctx.addIssue({ code: 'custom', path: ['currency'], message: 'A fixed price needs its currency; only regions billed in it are changed' });
       // More decimals than the currency has is refused, never rounded
       else if (op.value !== undefined && op.value >= 0) {
@@ -88,7 +97,11 @@ const bulkOperationSchema = z
         if ('error' in fixed) ctx.addIssue({ code: 'custom', path: ['value'], message: fixed.error });
       }
     }
-    if (op.type === 'percentage' && op.value === undefined) ctx.addIssue({ code: 'custom', path: ['value'], message: 'A percentage change needs a value' });
+    if (op.type === 'percentage') {
+      if (op.value === undefined) ctx.addIssue({ code: 'custom', path: ['value'], message: 'A percentage change needs a value' });
+      else if (op.value < -99) ctx.addIssue({ code: 'custom', path: ['value'], message: 'Percentage cannot reduce price by more than 99%' });
+      else if (op.value > 10000) ctx.addIssue({ code: 'custom', path: ['value'], message: 'Percentage cannot exceed 10000' });
+    }
   });
 
 const bulkUpdateSchema = z.object({
