@@ -144,10 +144,15 @@ describe('one-time product edits after a region billing currency change', () => 
     expect(patches()).toHaveLength(0);
   });
 
-  it("keeps the product's own older version when no region adopts a new currency", async () => {
+  it("keeps the product's own older version when no region adopts a new currency, leaving AR's old currency for Google to judge", async () => {
     serve(product('2022/02'));
     await updateInAppProductPrices(tokens, PKG, 'coins', { US: { currencyCode: 'USD', units: '2' } });
-    expect(patches()[0].query!['regionsVersion.version']).toBe('2022/02');
+    const [patch] = patches();
+    expect(patch.query!['regionsVersion.version']).toBe('2022/02');
+    // Not refused by PricingKit: currencies at an older version can't be judged (docs: "by PricingKit or by Google Play")
+    const configs = (patch.body as { purchaseOptions: Array<{ regionalPricingAndAvailabilityConfigs: Array<{ regionCode: string; price: unknown }> }> })
+      .purchaseOptions[0].regionalPricingAndAvailabilityConfigs;
+    expect(configs.find((c) => c.regionCode === 'AR')!.price).toEqual({ currencyCode: 'ARS', units: '1999' });
   });
 
   it("moves to Play's current version when the edit gives AR its new currency", async () => {
