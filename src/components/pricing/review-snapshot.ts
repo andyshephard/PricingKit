@@ -6,6 +6,9 @@
  * preview no longer matches, the review is stale and must be reopened.
  */
 
+import { decimalEquals, decimalFromNumber, isDecimalString, normalizeDecimal } from '@/lib/pricing/decimal';
+import { currencyScale } from '@/lib/pricing/rounding';
+
 export interface ReviewSnapshot<P, M = undefined> {
   /** Region or territory code -> what Apply sends for it */
   prices: Readonly<Record<string, P>>;
@@ -92,3 +95,66 @@ export function selectedTierTargets(preview: readonly AppleTierPreview[], select
   }
   return out;
 }
+
+// ---------------------------------------------------------------------------
+// App Store subscriptions: what the batch route resolved vs what was reviewed
+
+export interface ResolvedTierPoint {
+  pricePointId: string;
+  tierPrice: number;
+  /** Apple's price point amount as text (absent from older responses: then `tierPrice` is used) */
+  customerPrice?: string;
+  /** The territory's live currency (absent from older responses) */
+  currency?: string;
+}
+
+export interface ResolvedMismatch {
+  territory: string;
+  reviewed: { targetPrice: number; currency: string };
+  /** What Apple's live ladder resolved to */
+  resolved: { price: string; currency: string };
+}
+
+/**
+ * Territories whose resolved price point isn't exactly the reviewed price
+ * (same currency, equal at the currency's scale), and resolved territories
+ * the review never showed. Apply sends nothing when this is non-empty: the
+ * review would otherwise not be what is written.
+ */
+export function resolvedMismatches(
+  reviewed: Readonly<Record<string, { targetPrice: number; currency: string }>>,
+  resolved: Readonly<Record<string, ResolvedTierPoint>>
+): ResolvedMismatch[] {
+  const out: ResolvedMismatch[] = [];
+  for (const [territory, point] of Object.entries(resolved)) {
+    const review = reviewed[territory];
+    const currency = point.currency ?? review?.currency ?? '';
+    let price: string;
+    try {
+      price = point.customerPrice !== undefined ? normalizeDecimal(point.customerPrice) : decimalFromNumber(point.tierPrice, 9);
+    } catch {
+      price = String(point.customerPrice ?? point.tierPrice);
+    }
+    const same =
+      review !== undefined &&
+      currency === review.currency &&
+      isDecimalString(price) &&
+      decimalEquals(price, decimalFromNumber(review.targetPrice, currencyScale(review.currency)));
+    if (!same) {
+      out.push({ territory, reviewed: review ?? { targetPrice: 0, currency: '' }, resolved: { price, currency } });
+    }
+  }
+  return out.sort((a, b) => a.territory.localeCompare(b.territory));
+}
+
+/** "BG: reviewed BGN 9.99, Apple's price point is EUR 9.99" */
+export function describeResolvedMismatch(m: ResolvedMismatch): string {
+  if (!m.reviewed.currency) return `${m.territory}: not in the review`;
+  const reviewed = `${m.reviewed.currency} ${m.reviewed.targetPrice}`;
+  return `${m.territory}: reviewed ${reviewed}, Apple's price point is ${m.resolved.currency} ${m.resolved.price}`;
+}
+
+// The reviewed price comes from the built-in tier table, not Apple's live
+// ladder, so reviewing again gives the same price: only deselecting helps
+export const RESOLVED_MISMATCH_MESSAGE =
+  "Apple's live prices don't match the review for some territories, so nothing was sent. Deselect them and apply again.";

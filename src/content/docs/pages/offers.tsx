@@ -114,7 +114,7 @@ pricingkit apply offers-plan.json --confirm <hash from diff>`}
               store resource per territory) resume territory by territory, and territories with an overlapping introductory offer are left out.
             </li>
             <li>
-              The planner refuses what App Store Connect would refuse: an 11th promotional offer, changing an existing offer&apos;s duration, mode or
+              The planner refuses what App Store Connect would refuse: an 11th promotional offer on a subscription (counting the ones the same plan creates), changing an existing offer&apos;s duration, mode or
               periods, or re-pricing an offer code or win-back offer.
             </li>
             <li>
@@ -378,15 +378,17 @@ pricingkit plan --spec pricing.json --rules offer-rules.json --out plan.json # b
             <li>
               An offer that needs new prices but can&apos;t be re-priced (an offer code, a win-back or introductory offer, or one held for a scheduled
               base price) is a manual action, not an op: the plan can have no ops and <code>pricingkit plan</code> exits 2 (see{' '}
-              <DocLink to="offers-in-step#manual-actions">Needs manual action</DocLink>).
+              <DocLink to="offers-in-step#manual-actions">Needs manual action</DocLink>). So is an App Store territory the rule can&apos;t price (no
+              readable base price, price points in another currency, no price point below the base): it keeps its offer price and is listed as a{' '}
+              <code>RULE_NOT_APPLICABLE</code> manual action naming it.
             </li>
             <li>
               A Google Play region whose price is further from the target than the rule&apos;s <code>deviationThreshold</code> is left out and{' '}
               <code>pricingkit plan</code> exits 1.
             </li>
             <li>
-              Other territories or regions the rule can&apos;t price keep their old offer price and are listed as skipped (<code>skipped</code> in the
-              plan, with a reason such as <code>UNRESOLVED_PRICE_POINT</code>), and the plan can still exit 0.
+              Other Google Play regions the rule can&apos;t price keep their old offer price and are only listed as skipped (<code>skipped</code> in
+              the plan, with a reason such as <code>UNRESOLVED_PRICE_POINT</code> or <code>NOT_CONFIGURED</code>), so the plan can still exit 0.
             </li>
           </ul>
           <p>

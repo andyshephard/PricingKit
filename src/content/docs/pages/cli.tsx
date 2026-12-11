@@ -463,7 +463,7 @@ parity:
           <p>
             <code>plan --workspace</code> writes an ordinary plan per app (<code>&lt;id&gt;.json</code>: its spec and rules) and one per offer plan spec
             (<code>&lt;id&gt;.offers.json</code>), plus <code>workspace-plan.json</code>, an index listing them in apply order with each plan&apos;s app
-            and hash and one workspace hash over them all.
+            and hash and one workspace hash over them all. So no app may have the id <code>workspace-plan</code>: the workspace is refused.
           </p>
           <p>
             Every safety check PricingKit has is per plan and per app: a plan&apos;s hash covers its app, <code>apply</code> builds the adapter for that
@@ -478,8 +478,10 @@ parity:
               next to it); <code>--force</code> replaces them. One request budget covers the whole run.
             </li>
             <li>
-              Planning again into the same <code>--out-dir</code> needs <code>--force</code>; earlier run logs and undo plans are moved aside to{' '}
-              <code>&lt;file&gt;.stale-&lt;timestamp&gt;</code>, never deleted.
+              Planning again into the same <code>--out-dir</code> needs <code>--force</code>; an earlier plan with a run log or undo plan is moved
+              aside together with them (and the earlier index), under one stamp: <code>&lt;id&gt;.stale-&lt;timestamp&gt;.json</code>,{' '}
+              <code>&lt;id&gt;.stale-&lt;timestamp&gt;.run.json</code>, never deleted. The output prints the <code>pricingkit undo</code> line for
+              each moved run.
             </li>
             <li>
               <code>undo --workspace-plan &lt;index&gt;</code> writes an undo plan per applied plan, newest first, and <code>&lt;index&gt;.undo.json</code>{' '}
