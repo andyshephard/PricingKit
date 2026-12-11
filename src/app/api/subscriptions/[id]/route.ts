@@ -15,6 +15,7 @@ import {
   googlePlayBasePlanIdSchema,
 } from '@/lib/validation';
 import { rejectCrossSite, readJsonBody, LARGE_BODY_LIMIT } from '@/lib/request-guard';
+import { googleWriteRefusalResponse } from '@/app/api/_lib/google-write-refusal';
 
 const regionalConfigSchema = z.object({
   regionCode: regionCodeSchema,
@@ -138,6 +139,8 @@ export async function PATCH(
   } catch (error: unknown) {
     console.error('Subscription update error:', error);
     const err = error as { code?: number; message?: string };
+    const refusal = googleWriteRefusalResponse(error);
+    if (refusal) return refusal;
 
     if (err.code === 403) {
       return NextResponse.json(GOOGLE_PRICING_WRITE_DENIED_ERROR, { status: 403 });
@@ -217,6 +220,8 @@ export async function DELETE(
   } catch (error: unknown) {
     console.error('Region price delete error:', error);
     const err = error as { code?: number; message?: string };
+    const refusal = googleWriteRefusalResponse(error);
+    if (refusal) return refusal;
 
     if (err.code === 401) {
       return NextResponse.json(

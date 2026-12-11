@@ -1,6 +1,8 @@
 // Rounding rules for regional prices (charm endings, zero-decimal and CFA
 // currencies, tier ladders). Framework-free; part of the pricing core.
 
+import { normalizeDecimal, type Decimal } from './decimal';
+
 export type RoundingMode = 'nearest-tier' | 'nearest-99' | 'round-up' | 'none';
 
 export interface RoundingTier {
@@ -138,4 +140,25 @@ export function applyRounding(
 /** Fraction digits the stores accept for a currency (0 for JPY, KRW, CFA francs, ...). */
 export function currencyScale(currencyCode: string): number {
   return isZeroDecimalCurrency(currencyCode) ? 0 : 2;
+}
+
+/**
+ * A typed amount (e.g. a bulk fixed price) as an exact Decimal in a currency,
+ * or why it can't be one: more decimals than `currencyScale` allows is refused,
+ * never rounded (USD 4.999, JPY 100.5). Reads the number's shortest decimal
+ * form, so 4.99 is 4.99 and 4.9999999999 is refused rather than becoming 5.
+ */
+export function amountInCurrency(value: number, currencyCode: string): { amount: Decimal } | { error: string } {
+  if (!Number.isFinite(value) || value < 0) return { error: 'A price must be 0 or more' };
+  const scale = currencyScale(currencyCode);
+  const text = String(value);
+  const decimals = /e/i.test(text) ? Infinity : (text.split('.')[1]?.length ?? 0);
+  if (decimals > scale) {
+    return {
+      error: scale === 0
+        ? `${currencyCode} has no decimals: enter a whole amount`
+        : `${currencyCode} has ${scale} decimals: enter at most ${scale} decimal places`,
+    };
+  }
+  return { amount: normalizeDecimal(text) };
 }

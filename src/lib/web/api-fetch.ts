@@ -70,7 +70,7 @@ interface RoutePlan {
   publicData: boolean;
 }
 
-const GOOGLE_PREFIXES = ['/api/products', '/api/subscriptions', '/api/bulk'];
+const GOOGLE_PREFIXES = ['/api/products', '/api/subscriptions', '/api/bulk', '/api/region-currencies'];
 /** Routes that take a store token but no app */
 const NO_APP = new Set(['/api/apple/apps', '/api/apple/active-app', '/api/apple/auth', '/api/active-app']);
 

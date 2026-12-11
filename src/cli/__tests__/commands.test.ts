@@ -211,6 +211,35 @@ describe('plan', () => {
     expect(play.writes()).toEqual([]);
   });
 
+  describe('a Play region whose billing currency changed (AR ARS -> USD)', () => {
+    const pro = { platform: 'google', type: 'subscription', productId: 'pro', basePlanId: 'annual' };
+    beforeEach(() => {
+      play.subscription.basePlans[0].regionalConfigs.push({ regionCode: 'AR', price: { currencyCode: 'ARS', units: '9999' }, newSubscriberAvailability: true } as never);
+    });
+
+    it('plans a USD price for AR when the spec gives one, and diff shows the currency change and a warning', async () => {
+      const spec = writeSpec({ kind: PRICING_SPEC_KIND, schemaVersion: 1, app: { packageName: PKG }, products: [{ product: pro, targets: { type: 'fixed', prices: { AR: { amount: '4.99', currency: 'USD' } } } }] });
+      const r = await run(['plan', '--spec', spec, '--out', 'plan.json'], { env: googleEnv, cwd: tmp.dir });
+      expect(r.code).toBe(2);
+      const plan = parseChangeSet(readFileSync(join(tmp.dir, 'plan.json'), 'utf8'));
+      const [op] = basePriceOps(plan);
+      expect(op).toMatchObject({ kind: 'setPrice', target: { territory: 'AR' }, before: { currency: 'ARS', amount: '9999' }, after: { currency: 'USD', amount: '4.99' } });
+      expect(play.writes()).toEqual([]);
+      const diff = await run(['diff', join(tmp.dir, 'plan.json')], { cwd: tmp.dir });
+      expect(diff.stdout).toMatch(/AR\s+setPrice\s+9999 ARS\s+4\.99 USD\s+currency ARS -> USD/);
+      expect(diff.stdout).toMatch(/AR: billing now in USD \(was ARS 9999\)/);
+    });
+
+    it('warns, naming AR, when a plan leaves it in the old currency', async () => {
+      const spec = writeSpec({ kind: PRICING_SPEC_KIND, schemaVersion: 1, app: { packageName: PKG }, products: [{ product: pro, targets: { type: 'fixed', prices: { GB: '27.99', AR: '4.99' } } }] });
+      const r = await run(['plan', '--spec', spec, '--json'], { env: googleEnv, cwd: tmp.dir });
+      const plan = parseChangeSet(r.stdout);
+      expect(basePriceOps(plan).map((o) => o.target.territory)).toEqual(['GB']);
+      expect(plan.skipped).toContainEqual(expect.objectContaining({ territory: 'AR', reason: 'CURRENCY_MISMATCH' }));
+      expect(plan.warnings).toContainEqual({ opId: '-', message: expect.stringMatching(/AR: billing now in USD \(was ARS 9999\)\. No price in USD is planned for it/) });
+    });
+  });
+
   it('refuses an invalid spec, naming the problem', async () => {
     const spec = writeSpec(appleSpec({ type: 'fixed', prices: { GBR: 4.99 } }));
     const r = await run(['plan', '--spec', spec, '--json'], { env: appleEnv, cwd: tmp.dir });
