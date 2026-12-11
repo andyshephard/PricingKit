@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireGoogleAuth } from '@/middleware/auth';
+import { googleRefusedTokenResponse } from '@/app/api/_lib/google-error';
 import {
   getSubscription,
   updateBasePlanPrices,
@@ -71,6 +72,8 @@ export async function GET(
     return NextResponse.json({ subscription });
   } catch (error: unknown) {
     console.error('Subscription get error:', error);
+    const refused = googleRefusedTokenResponse(error);
+    if (refused) return refused;
     const err = error as { code?: number };
 
     if (err.code === 404) {
@@ -137,6 +140,8 @@ export async function PATCH(
     return NextResponse.json({ basePlan: updatedBasePlan });
   } catch (error: unknown) {
     console.error('Subscription update error:', error);
+    const refused = googleRefusedTokenResponse(error);
+    if (refused) return refused;
     const err = error as { code?: number; message?: string };
 
     if (err.code === 403) {
@@ -216,14 +221,10 @@ export async function DELETE(
     return NextResponse.json({ basePlan: updatedBasePlan });
   } catch (error: unknown) {
     console.error('Region price delete error:', error);
+    const refused = googleRefusedTokenResponse(error);
+    if (refused) return refused;
     const err = error as { code?: number; message?: string };
 
-    if (err.code === 401) {
-      return NextResponse.json(
-        { error: 'Authentication expired. Please reconnect.' },
-        { status: 401 }
-      );
-    }
     if (err.code === 403) {
       return NextResponse.json(GOOGLE_PRICING_WRITE_DENIED_ERROR, { status: 403 });
     }
