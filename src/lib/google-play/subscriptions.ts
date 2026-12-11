@@ -31,8 +31,8 @@ interface SubscriptionUpdateRequestBody {
 export interface RegionsVersionOptions {
   /** The version to send (e.g. the one recorded in a reviewed plan) */
   regionsVersion?: string;
-  /** updateBasePlanPrices: write only if these regions still have exactly these prices (else PRICE_CHANGED) */
-  expected?: Record<string, Money>;
+  /** updateBasePlanPrices / deleteBasePlanRegionPrice: write only if these regions still have exactly these prices (null: no price), else PRICE_CHANGED */
+  expected?: Record<string, Money | null>;
   /** Play's current regions version and region currencies, if the caller already read them (else one price conversion) */
   liveRegions?: LiveRegions;
 }
@@ -275,6 +275,7 @@ export async function deleteBasePlanRegionPrice(
   }
 
   const existingConfigs = basePlan.regionalConfigs || [];
+  assertExpectedPrices(Object.fromEntries(existingConfigs.map((c) => [c.regionCode, c.price])), options.expected);
   if (!existingConfigs.some(config => config.regionCode === regionCode)) {
     throw Object.assign(
       new Error(`Region ${regionCode} is not configured on base plan ${basePlanId}`),

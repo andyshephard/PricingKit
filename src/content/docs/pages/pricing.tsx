@@ -91,7 +91,8 @@ export const pricingStrategies: DocPage = {
             <li>
               <code>ppp</code>, <code>bigmac</code>, <code>netflix</code> and <code>direct</code> never go below the built-in index&apos;s minimum
               price for a territory (in its local currency, converted when the territory bills in another). A price raised to it gets a plan warning
-              such as <code>Raised to the minimum price 19.00 TRY (was 4.34 TRY)</code>. <code>custom</code> has no minimum.
+              such as <code>Raised to the minimum price 19.00 TRY (was 4.34 TRY)</code>, also shown under the new price in the web bulk pricing
+              dialogs&apos; preview. <code>custom</code> has no minimum.
             </li>
           </ul>
         </>
@@ -181,7 +182,8 @@ export const plans: DocPage = {
           <li>
             <strong>Idempotent.</strong> Before writing, PricingKit reads each product and compares every territory with its op: one already at{' '}
             <code>after</code> is skipped, one at <code>before</code> is applied, anything else fails with <code>STATE_CHANGED</code> and nothing is
-            sent. Applying a plan twice changes nothing the second time.
+            sent. On Google Play the write checks again on its own read just before sending: a price changed in the meantime fails with{' '}
+            <code>PRICE_CHANGED</code> and nothing is sent. Applying a plan twice changes nothing the second time.
           </li>
           <li>
             <strong>Resumable.</strong> The run log is saved before every write (marking the op as attempted) and after it, so a log saved before a
