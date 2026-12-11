@@ -157,7 +157,9 @@ export type OfferRefusalCode =
   | 'UNSUPPORTED_PRICING'
   | 'NO_PRICES'
   /** Play: the spec leaves out a tag the offer has, without play.allowTagRemoval */
-  | 'TAG_REMOVAL';
+  | 'TAG_REMOVAL'
+  /** Play: the offer keeps a region priced in a currency Play no longer bills it in */
+  | 'REGION_CURRENCY_CHANGED';
 
 export interface OfferPlanEntry {
   product: ProductRef;

@@ -273,6 +273,16 @@ export const plans: DocPage = {
               <code>REGION_CURRENCY_CHANGED</code> (409) naming each region, until the region has a price in its new currency. Include it in the same
               edit and the edit goes through.
             </li>
+            <li>
+              Google Play offers follow the base plan. While the base plan still has the old currency&apos;s price, an offer plan can&apos;t price the
+              region with <code>fixed</code>, <code>play.absoluteDiscount</code> or <code>percentOfCurrent</code>: a new offer leaves it out (skipped
+              with <code>CURRENCY_MISMATCH</code>, naming the region), and a relative discount or free trial gets a warning. An existing offer that
+              still prices the region in the old currency can&apos;t be changed at all, because a change sends every region: the plan refuses it (
+              <code>REGION_CURRENCY_CHANGED</code>), and sync lists it as a <code>REGION_CURRENCY_CHANGED</code> manual action instead of an op.
+              Re-price the base plan in the new currency first (or in the same <code>plan --spec --rules</code> run, so the offer is derived from
+              it), then include the region in the offer. <code>apply</code> checks again before sending, and undo of an offer change that moved a
+              region to the new currency is listed as not reversible.
+            </li>
           </ul>
         </>
       ),

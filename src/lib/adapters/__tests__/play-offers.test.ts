@@ -466,3 +466,123 @@ describe('sync for each Play pricing type', () => {
     expect(sync.changeSet.ops).toEqual([]);
   });
 });
+
+// GitHub #14 / PRI-51: Play moved AR from ARS to USD. The base plan (and an
+// existing offer) still price AR in ARS; Play refuses the whole offer if AR
+// is sent in ARS at the current regions version.
+describe('a region Play moved to a new billing currency (AR ARS -> USD)', () => {
+  beforeEach(() => {
+    store.extraRegions = { AR: { currency: 'USD', perUsd: 1 } };
+    store.addBaseRegion('annual', 'AR', 'ARS', '49999');
+  });
+
+  const fixedSpec = (prices: Record<string, string>, territories: OfferSpec['territories'] = 'all'): OfferSpec => ({
+    id: 'annual-fixed',
+    kind: 'play.offer',
+    productRef: annual,
+    mode: 'PAY_UP_FRONT',
+    duration: 'P1Y',
+    pricing: { type: 'fixed', prices },
+    eligibility: { type: 'play.targeting', rule: { type: 'developerDetermined' } },
+    territories,
+    syncWithBase: false,
+  });
+
+  it.each([
+    ['fixed', { type: 'fixed', prices: { US: '29.99', AR: '24999' } }],
+    ['play.absoluteDiscount', { type: 'play.absoluteDiscount', amounts: { US: '10', AR: '10000' } }],
+    ['percentOfCurrent', { type: 'percentOfCurrent', percent: '50', snap: 'nearest' }],
+  ] as const)('%s: a create leaves AR out, names it, and Play accepts the rest', async (_name, pricing) => {
+    const spec: OfferSpec = { ...fixedSpec({}), pricing: pricing as OfferSpec['pricing'] };
+    const plan = await adapter().planOffers({ app, offers: [spec], createdAt: NOW });
+    const op = plan.changeSet.ops[0] as PlayOfferOp;
+    expect(op.kind).toBe('createOffer');
+    expect(Object.keys(op.after!.regions)).not.toContain('AR');
+    expect(plan.changeSet.skipped).toEqual(
+      expect.arrayContaining([expect.objectContaining({ territory: 'AR', reason: 'CURRENCY_MISMATCH', detail: expect.stringMatching(/AR: billing now in USD \(was ARS 49999\).*re-price the base plan in USD first/) })])
+    );
+    const run = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash });
+    expect(run.status).toBe('completed');
+  });
+
+  it('relative discounts carry no currency: AR stays in the create, with a warning naming it', async () => {
+    const plan = await adapter().planOffers({ app, offers: [retentionSpec], createdAt: NOW });
+    expect(Object.keys((plan.changeSet.ops[0] as PlayOfferOp).after!.regions)).toContain('AR');
+    expect(plan.entries[0].warnings.join('\n')).toMatch(/AR: billing now in USD \(was ARS 49999\)/);
+  });
+
+  it('refuses a spec update that would send an existing offer region back in its old currency, naming it', async () => {
+    store.seed('annual', pricedOffer('annual-fixed', { US: ['USD', '39.99'], AR: ['ARS', '24999'] }));
+    const plan = await adapter().planOffers({ app, offers: [fixedSpec({ US: '29.99' })], createdAt: NOW });
+    expect(plan.changeSet.ops).toEqual([]);
+    expect(plan.entries[0].refusals).toMatchObject([
+      { code: 'REGION_CURRENCY_CHANGED', message: expect.stringMatching(/AR: billing now in USD \(the offer has ARS 24999 in phase 1\).*Re-price the base plan/) },
+    ]);
+  });
+
+  it('a spec update goes through once the base plan bills AR in USD and the spec prices AR', async () => {
+    store.seed('annual', pricedOffer('annual-fixed', { US: ['USD', '39.99'], AR: ['ARS', '24999'] }));
+    // The base plan was re-priced in USD (PRI-14), the offer still has ARS
+    const plan0 = (store.subscription.basePlans as Array<{ basePlanId: string; regionalConfigs: Array<{ regionCode: string; price: unknown }> }>).find((bp) => bp.basePlanId === 'annual')!;
+    plan0.regionalConfigs.find((c) => c.regionCode === 'AR')!.price = money('USD', '49.99');
+    const plan = await adapter().planOffers({ app, offers: [fixedSpec({ US: '29.99', AR: '24.99' })], createdAt: NOW });
+    const op = plan.changeSet.ops[0] as PlayOfferOp;
+    expect(op.after!.phases[0].regions.AR).toEqual({ type: 'price', currency: 'USD', amount: '24.99' });
+    const run = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash });
+    expect(run.status).toBe('completed');
+    // Undo can't send ARS back: not reversible, named
+    const undo = buildUndoChangeSet(plan.changeSet, run);
+    expect(undo.ops).toEqual([]);
+    expect(JSON.stringify(undo.notReversible)).toMatch(/AR.*old-currency prices/);
+  });
+
+  it('sync: an offer still priced in ARS for AR becomes a manual action, not a doomed patch', async () => {
+    store.seed('annual', pricedOffer('annual-fixed', { US: ['USD', '39.99'], AR: ['ARS', '24999'] }));
+    const r = rules([{ product: annual, kind: 'play.offer', key: 'annual-fixed', pricing: { type: 'fixed', prices: { US: '29.99', AR: '24999' } }, syncWithBase: true }]);
+    const sync = await adapter().planOfferSync({ rules: r, createdAt: NOW });
+    expect(sync.changeSet.ops).toEqual([]);
+    expect(sync.manualActions).toMatchObject([{ code: 'REGION_CURRENCY_CHANGED', territories: ['AR'], message: expect.stringMatching(/AR: billing now in USD \(the offer has ARS 24999 in phase 1\)/) }]);
+    expect(parseChangeSet(JSON.parse(JSON.stringify(sync.changeSet))).manualActions).toHaveLength(1);
+  });
+
+  it('sync with a base plan that prices AR in USD: the offer is derived in USD and waits for it', async () => {
+    store.seed('annual', pricedOffer('annual-half-price', { US: ['USD', '29.99'], AR: ['ARS', '24999'] }));
+    const r = rules([{ product: annual, kind: 'play.offer', key: 'annual-half-price', pricing: { type: 'percentOfCurrent', percent: '50', snap: 'nearest' }, syncWithBase: true }]);
+    const a = adapter();
+    const state = await a.fetchState(annual);
+    const base = buildChangeSet({ app, products: [{ state, targets: { AR: { currency: 'USD', amount: '59.99' } } }], createdAt: NOW });
+    const sync = await a.planOfferSync({ rules: r, base, states: [state], createdAt: NOW });
+    expect(sync.manualActions).toEqual([]);
+    expect(sync.changeSet.ops.map((op) => op.kind)).toEqual(['setPrice', 'updateOfferPrices']);
+    expect((sync.changeSet.ops[1] as PlayOfferOp).after!.phases[0].regions.AR).toEqual({ type: 'price', currency: 'USD', amount: '29.99' });
+    expect(sync.changeSet.ops[1]).toMatchObject({ dependsOn: ['op-0001'] });
+  });
+
+  it('apply refuses, before sending, an op planned before Play moved the region', async () => {
+    store.extraRegions = { AR: { currency: 'ARS', perUsd: 1000 } };
+    const plan = await adapter().planOffers({ app, offers: [fixedSpec({ US: '29.99', AR: '24999' })], createdAt: NOW });
+    expect((plan.changeSet.ops[0] as PlayOfferOp).after!.phases[0].regions.AR).toMatchObject({ currency: 'ARS' });
+    store.extraRegions = { AR: { currency: 'USD', perUsd: 1 } };
+    const run = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash });
+    expect(run.ops[0]).toMatchObject({ status: 'failed', error: { code: 'REGION_CURRENCY_CHANGED', message: expect.stringMatching(/annual-fixed" was not sent.*AR is billed in USD now, but its new price is in ARS/) } });
+    expect(store.writes()).toEqual([]);
+  });
+
+  it("Google's own refusal names the region instead of pointing at the regions version", async () => {
+    store.extraRegions = { AR: { currency: 'ARS', perUsd: 1000 } };
+    const spec = { ...fixedSpec({ US: '29.99', AR: '24999' }), play: { regionsVersion: '2024/01' } };
+    const plan = await adapter().planOffers({ app, offers: [spec], createdAt: NOW });
+    store.extraRegions = { AR: { currency: 'USD', perUsd: 1 } };
+    const run = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash });
+    const error = run.ops[0].error!;
+    expect(error).toMatchObject({ code: 'REGION_CURRENCY_CHANGED', message: expect.stringMatching(/bills AR in USD.*price sent is in ARS/) });
+    expect(error.message).not.toMatch(/regions version is current/);
+  });
+
+  it('a pinned regions version other than the current one is planned against stored currencies, with a warning', async () => {
+    const spec = { ...fixedSpec({ US: '29.99', AR: '24999' }), play: { regionsVersion: '2022/02' } };
+    const plan = await adapter().planOffers({ app, offers: [spec], createdAt: NOW });
+    expect((plan.changeSet.ops[0] as PlayOfferOp).after!.phases[0].regions.AR).toEqual({ type: 'price', currency: 'ARS', amount: '24999' });
+    expect(plan.entries[0].warnings.join('\n')).toMatch(/2022\/02 is not Play's current regions version \(2025\/03\)/);
+  });
+});
