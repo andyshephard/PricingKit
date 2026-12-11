@@ -91,7 +91,8 @@ export const pricingStrategies: DocPage = {
             <li>
               <code>ppp</code>, <code>bigmac</code>, <code>netflix</code> and <code>direct</code> never go below the built-in index&apos;s minimum
               price for a territory (in its local currency, converted when the territory bills in another). A price raised to it gets a plan warning
-              such as <code>Raised to the minimum price 19.00 TRY (was 4.34 TRY)</code>. <code>custom</code> has no minimum.
+              such as <code>Raised to the minimum price 19.00 TRY (was 4.34 TRY)</code>, also shown under the new price in the web bulk pricing
+              dialogs&apos; preview. <code>custom</code> has no minimum.
             </li>
           </ul>
         </>
