@@ -80,8 +80,8 @@ CI (`.github/workflows/ci.yml`) runs `npm ci`, `npm test`, `npm run typecheck` a
   token-cache.ts        # LRU cache for Apple JWTs / Google access tokens signed in-process (CLI, MCP)
   token-source.ts       # TokenSource: what the store clients and adapters take instead of keys; HeaderTokenSource wraps a caller-supplied token; assertTokenPlatform
   key-token-source.ts   # AppleKeyTokenSource / GoogleKeyTokenSource: sign in-process from a key (CLI, MCP)
-  security-headers.ts   # Response headers and CSP for every route (next.config.ts): no 'unsafe-eval' outside next dev, base-uri 'none', form-action 'self'
-/src/instrumentation-client.ts  # Browser start-up: zod jitless, so zod 4's `new Function` probe never trips the CSP (keep it)
+  security-headers.ts   # Response headers and CSP for every route (next.config.ts): no 'unsafe-eval' outside next dev, base-uri 'none', form-action 'self' (wiring pinned by `src/lib/__tests__/csp-wiring.test.ts`)
+/src/instrumentation-client.ts  # Browser start-up: zod jitless, so zod 4's `new Function` probe never trips the CSP (keep it; `csp-wiring.test.ts`)
   request-guard.ts      # rejectCrossSite + readJsonBody for every non-GET route
 
 /src/cli/               # pricingkit CLI: args, commands/, credentials (env only), redact, spec-file (YAML), mcp (MCP server); `apply` is its only write
