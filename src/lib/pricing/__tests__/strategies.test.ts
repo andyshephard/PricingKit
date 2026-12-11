@@ -510,6 +510,36 @@ describe('calculateNewPrice', () => {
     expect(result.units).toBe('25');
   });
 
+  it('percentage +10 on $9.99 → $10.99, rounded half-up to the currency scale', () => {
+    const result = calculateNewPrice({ currencyCode: 'USD', units: '9', nanos: 990_000_000 }, { type: 'percentage', value: 10 });
+    expect(result).toEqual({ currencyCode: 'USD', units: '10', nanos: 990_000_000 });
+  });
+
+  it('percentage -15 on €4.99 → €4.24 (4.2415), never more than two decimals', () => {
+    const result = calculateNewPrice({ currencyCode: 'EUR', units: '4', nanos: 990_000_000 }, { type: 'percentage', value: -15 });
+    expect(result).toEqual({ currencyCode: 'EUR', units: '4', nanos: 240_000_000 });
+  });
+
+  it('percentage rounds half-up exactly, without float error (1.15 +10% = 1.265 → 1.27)', () => {
+    const result = calculateNewPrice({ currencyCode: 'USD', units: '1', nanos: 150_000_000 }, { type: 'percentage', value: 10 });
+    expect(result).toEqual({ currencyCode: 'USD', units: '1', nanos: 270_000_000 });
+  });
+
+  it('percentage keeps the result within scale for every cent amount', () => {
+    for (let cents = 1; cents <= 2000; cents += 7) {
+      for (const value of [-33.3, -15, 7.5, 10, 12.345]) {
+        const price = { currencyCode: 'GBP', units: String(Math.floor(cents / 100)), nanos: (cents % 100) * 10_000_000 || undefined };
+        const result = calculateNewPrice(price, { type: 'percentage', value });
+        expect((result.nanos ?? 0) % 10_000_000).toBe(0);
+      }
+    }
+  });
+
+  it('percentage on a zero-decimal currency gives a whole number (¥120 +10% → ¥132, ¥125 +10% = 137.5 → ¥138)', () => {
+    expect(calculateNewPrice({ currencyCode: 'JPY', units: '120' }, { type: 'percentage', value: 10 })).toEqual({ currencyCode: 'JPY', units: '132', nanos: undefined });
+    expect(calculateNewPrice({ currencyCode: 'JPY', units: '125' }, { type: 'percentage', value: 10 })).toEqual({ currencyCode: 'JPY', units: '138', nanos: undefined });
+  });
+
   it('round 0.99 on 12.34 → 11.99 (rounds down, never raises)', () => {
     const result = calculateNewPrice(baseMoney(12.34), { type: 'round', roundTo: 0.99 });
     expect(result.units).toBe('11');

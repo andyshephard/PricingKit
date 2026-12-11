@@ -35,6 +35,8 @@ import {
   strategyReferenceData,
   type FreshnessEntry,
   type PriceNoteProductInput,
+  currencyChanges,
+  describeCurrencyChange,
 } from '@/lib/pricing';
 import { appSelection, sameApp, stringFlag } from '../args';
 import { appleAdapter, playAdapter, readOnly, writeOutputFile, type CommandContext, type CommandResult, type PriceReader } from '../context';
@@ -141,6 +143,18 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
       return op ? { opId: op.id, message: `${w.territory}: ${w.message}` } : { opId: '-', message: `${productKey(w.product)} ${w.territory} (no change): ${w.message}` };
     }),
   ];
+  // Territories the store moved to a new billing currency: the op (if any) already says so; name the others
+  for (const state of states) {
+    for (const change of currencyChanges(state)) {
+      const covered = basePriceOps(changeSet).some((o) => o.kind === 'setPrice' && o.target.territory === change.territory && productKey(o.target.product) === productKey(state.product));
+      if (!covered) {
+        warnings.push({
+          opId: '-',
+          message: `${productKey(state.product)} ${describeCurrencyChange(change)}. No price in ${change.to} is planned for it, and the store refuses other edits to this product until it has one: add a target for ${change.territory} (fixed with "currency": "${change.to}", or a strategy).`,
+        });
+      }
+    }
+  }
   const priceChanges = priceChangeNotes(basePriceOps(changeSet), noteInputs, createdAt);
   const dataFreshness = specFreshness(spec, states, now);
   for (const f of dataFreshness) if (f.stale) warnings.push({ opId: '-', message: `Reference data: ${f.message}` });

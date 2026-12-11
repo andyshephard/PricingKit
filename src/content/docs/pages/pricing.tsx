@@ -197,7 +197,9 @@ export const plans: DocPage = {
             planner skips it and the executor refuses ops on it.
           </li>
           <li>
-            <strong>Safe with scheduled prices.</strong> An App Store scheduled price is deleted only after its replacement exists.
+            <strong>Safe with scheduled prices.</strong> An App Store scheduled price is deleted only after its replacement exists. If that
+            delete fails, the op fails and the run stops incomplete (exit 1): the territory then has two scheduled prices, and
+            you delete one of them before resuming.
           </li>
         </ul>
       ),
@@ -232,7 +234,8 @@ export const plans: DocPage = {
           <p>
             Google Play bulk updates are two requests: a preview (<code>dryRun: true</code>) that writes nothing, then the update carrying the
             previewed prices (<code>expectedPrices</code>). A region whose price changed in between is left alone and reported, and the write
-            re-checks the previewed prices against a fresh read just before sending (<code>PRICE_CHANGED</code>). &quot;Set fixed price&quot; names its
+            re-checks the previewed prices against a fresh read just before sending (<code>PRICE_CHANGED</code>). A percentage change is rounded half-up to the currency&apos;s decimals (USD 9.99 +10% is USD 10.99; whole
+            numbers for JPY, KRW and other zero-decimal currencies). &quot;Set fixed price&quot; names its
             currency and changes only regions billed in it: it is never converted. Items selected twice, or a subscription and one of its base plans,
             write each base plan once, and the results list what was left out.
           </p>
@@ -240,6 +243,42 @@ export const plans: DocPage = {
             The web app keeps nothing server-side and can&apos;t resume or undo a run. The offer dialog offers its plan and run log for download so the
             command line can; for everything else, use plans and the command line when you need resume and undo.
           </p>
+        </>
+      ),
+    },
+    {
+      id: 'billing-currency-changes',
+      title: 'When a store changes a region\'s currency',
+      body: (
+        <>
+          <p>
+            Stores sometimes move a region to a new billing currency (Google Play moved Argentina from ARS to USD). PricingKit reads each
+            region&apos;s currency from the store&apos;s live data every time, so nothing needs updating when that happens: on Google Play from a
+            read-only price conversion, on the App Store from each territory&apos;s price points. Its built-in region tables are only a fallback.
+          </p>
+          <p>
+            A Google Play price still stored in the old currency can&apos;t be sent back, and Play refuses every edit that includes it. PricingKit
+            never converts it for you:
+          </p>
+          <ul>
+            <li>
+              The product and base plan pages flag the region, e.g. <code>AR: billing now in USD (was ARS 9999)</code>. A new price you type for it is
+              in the new currency, and the pending change says <em>Currency change: ARS to USD</em> until you save it.
+            </li>
+            <li>
+              <code>pricingkit plan</code> prices it in the new currency from a strategy, or from a fixed price that names the currency (
+              <code>{'{ "amount": "4.99", "currency": "USD" }'}</code>; a bare amount or <code>percentOfCurrent</code> is skipped with{' '}
+              <code>CURRENCY_MISMATCH</code>, since either would mean the old currency). The op goes from <code>9999 ARS</code> to{' '}
+              <code>4.99 USD</code>, <code>diff</code> shows <code>currency ARS -&gt; USD</code> and a warning naming the region, and{' '}
+              <code>apply</code> writes it only with the plan&apos;s hash. A plan that leaves the region out warns that it still needs a price.
+              Undo can&apos;t restore the old currency&apos;s price: the undo plan lists it as not reversible.
+            </li>
+            <li>
+              Any other edit of that product or base plan (editor, bulk update, plan) is refused before anything is sent, with{' '}
+              <code>REGION_CURRENCY_CHANGED</code> (409) naming each region, until the region has a price in its new currency. Include it in the same
+              edit and the edit goes through.
+            </li>
+          </ul>
         </>
       ),
     },

@@ -322,6 +322,7 @@ describe('introductory offers', () => {
     const first = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash });
     expect(first.ops[0]).toMatchObject({ status: 'failed', error: { message: expect.stringMatching(/after 1 of 4 territories were written \(DE\).*Resume/) } });
     expect(store.intros.map((i) => i.alpha3)).toEqual(['DEU']);
+    expect(first.ops[0].response).toMatchObject({ sentTerritories: ['DE', 'GB'] }); // JP and US were never sent
 
     appleApiRequest.mockImplementation(store.handle);
     const resumed = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash, run: first });

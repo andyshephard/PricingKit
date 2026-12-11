@@ -10,6 +10,8 @@ import {
   applyChangeSet,
   buildChangeSet,
   buildUndoChangeSet,
+  currencyChanges,
+  describeCurrencyChange,
   type ProductRef,
 } from '@/lib/pricing';
 import { RequestBudget } from '@/lib/utils/request-budget';
@@ -28,6 +30,8 @@ const REGIONS: Record<string, { currency: string; tax: number; perUsd: number }>
   US: { currency: 'USD', tax: 0, perUsd: 1 },
   GB: { currency: 'GBP', tax: 0.2, perUsd: 0.8 },
   JP: { currency: 'JPY', tax: 0.1, perUsd: 150 },
+  // Play bills Argentina in USD now (it was ARS before regions version 2025/03)
+  AR: { currency: 'USD', tax: 0.21, perUsd: 1 },
 };
 
 function money(currency: string, amount: number) {
@@ -79,7 +83,7 @@ beforeEach(() => {
         const gross = r.currency === 'JPY' ? Math.round((net * (1 + r.tax)) / 10) * 10 : Math.ceil(net * (1 + r.tax)) - 0.01;
         converted[region] = { regionCode: region, price: money(r.currency, gross), taxAmount: money(r.currency, gross - gross / (1 + r.tax)) };
       }
-      return { convertedRegionPrices: converted } as never;
+      return { convertedRegionPrices: converted, regionVersion: { version: '2025/03' } } as never;
     }
     if (path.endsWith('/subscriptions/pro')) {
       if (method === 'PATCH') {
@@ -230,5 +234,41 @@ describe('PlayAdapter', () => {
     expect(calls.length).toBeGreaterThan(3);
     expect(calls.every((c) => c.budget === budget)).toBe(true);
     expect(budget.used).toBe(calls.length);
+  });
+
+  describe('a region whose billing currency changed (AR ARS -> USD)', () => {
+    beforeEach(() => {
+      subscription.basePlans[0].regionalConfigs.push({ regionCode: 'AR', price: { currencyCode: 'ARS', units: '9999' }, newSubscriberAvailability: true });
+    });
+
+    it("reports Play's live currency next to the stored price", async () => {
+      const state = await adapter().fetchState(plan);
+      expect(state.territories.AR).toMatchObject({ currency: 'USD', current: { currency: 'ARS', amount: '9999' } });
+      expect(currencyChanges(state).map(describeCurrencyChange)).toEqual(['AR: billing now in USD (was ARS 9999)']);
+    });
+
+    it('plans a USD price for AR with a warning, and applies it on confirm', async () => {
+      const a = adapter();
+      const state = await a.fetchState(plan);
+      const changeSet = buildChangeSet({ app, products: [{ state, targets: { AR: { currency: 'USD', amount: '4.99' }, US: { currency: 'USD', amount: '19.99' } } }] });
+      const arOp = basePriceOps(changeSet).find((o) => o.target.territory === 'AR')!;
+      expect(arOp.before).toEqual({ currency: 'ARS', amount: '9999' });
+      expect(arOp.after).toEqual({ currency: 'USD', amount: '4.99' });
+      expect(changeSet.warnings?.find((w) => w.opId === arOp.id)?.message).toMatch(/AR: billing now in USD \(was ARS 9999\)/);
+      const run = await applyChangeSet(changeSet, { adapter: a });
+      expect(run.status).toBe('completed');
+      const ar = subscription.basePlans[0].regionalConfigs.find((c) => c.regionCode === 'AR')!;
+      expect(ar.price).toEqual({ currencyCode: 'USD', units: '4', nanos: 990000000 });
+    });
+
+    it('refuses an edit of another region alone, naming AR, without sending a PATCH', async () => {
+      const a = adapter();
+      const state = await a.fetchState(plan);
+      const run = await applyChangeSet(buildChangeSet({ app, products: [{ state, targets: { US: { currency: 'USD', amount: '19.99' } } }] }), { adapter: a });
+      expect(run.status).not.toBe('completed');
+      expect(JSON.stringify(run.ops)).toMatch(/REGION_CURRENCY_CHANGED/);
+      expect(JSON.stringify(run.ops)).toMatch(/AR: billing now in USD/);
+      expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+    });
   });
 });

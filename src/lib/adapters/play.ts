@@ -80,6 +80,7 @@ import {
 import { deleteBasePlanRegionPrice, getSubscription, updateBasePlanPrices } from '@/lib/google-play/subscriptions';
 import { deleteRegionPrice, getInAppProductRaw, updateInAppProductPrices } from '@/lib/google-play/products';
 import { convertRegionPrices, type ConvertRegionPricesResponse } from '@/lib/google-play/pricing';
+import { fetchLiveRegions, type LiveRegions } from '@/lib/google-play/region-currencies';
 import { ApiError, getErrorStatus } from '@/lib/utils/api-error';
 import { isBudgetExceeded, type RequestBudget } from '@/lib/utils/request-budget';
 
@@ -128,7 +129,8 @@ export class PlayAdapter implements PlatformAdapter {
 
   /** Subscriptions verified to belong to this app (productId -> base plan IDs) */
   private readonly verified = new Map<string, Set<string>>();
-  private regionsVersionRead?: Promise<string | undefined>;
+  /** Play's current regions version and region billing currencies: one price conversion per adapter */
+  private liveRegionsRead?: Promise<LiveRegions>;
 
   constructor(options: PlayAdapterOptions) {
     assertTokenPlatform(options.tokens, 'google');
@@ -177,6 +179,10 @@ export class PlayAdapter implements PlatformAdapter {
     if (product.platform !== 'google') throw new ApiError('Not a Google Play product', { status: 400, platform: 'google', retryable: false });
     const territories: Record<string, TerritoryPriceState> = {};
     const warnings: string[] = [];
+    // Each region's billing currency now, from Play's live data. A stored price
+    // in another currency means Play moved the region to a new currency: the
+    // state says so (currency != current.currency) and plans price it anew.
+    const live = await this.liveRegions();
     const add = (region: string, price: { currencyCode?: string; units?: string; nanos?: number } | undefined, availability?: string) => {
       const amount = moneyDecimal(price);
       if (!price?.currencyCode || amount === undefined) {
@@ -185,7 +191,7 @@ export class PlayAdapter implements PlatformAdapter {
       }
       territories[region] = {
         territory: region,
-        currency: price.currencyCode,
+        currency: live.currencies[region] ?? price.currencyCode,
         current: { currency: price.currencyCode, amount },
         ...(availability ? { availability } : {}),
       };
@@ -311,15 +317,20 @@ export class PlayAdapter implements PlatformAdapter {
    */
   requestsNeeded(ops: BasePriceOp[]): number {
     const sets = ops.some((op) => op.kind === 'setPrice') ? 2 : 0;
-    const version = ops.some((op) => op.options?.regionsVersion) || this.regionsVersionRead ? 0 : 1;
+    const version = this.liveRegionsRead ? 0 : 1;
     return sets + 2 * ops.filter((op) => op.kind === 'removePrice').length + version;
   }
 
-  /** The regions version a batch sends: the plan's (reviewed), else Play's current one */
-  private async baseRegionsVersion(ops: BasePriceOp[]): Promise<{ regionsVersion?: string }> {
+  /**
+   * The regions version a batch sends: the plan's (reviewed), else Play's
+   * current one; plus Play's live region currencies, so the write helpers
+   * check them without another request.
+   */
+  private async baseRegionsVersion(ops: BasePriceOp[]): Promise<{ regionsVersion?: string; liveRegions: LiveRegions }> {
+    const liveRegions = await this.liveRegions();
     const recorded = ops.find((op) => op.options?.regionsVersion)?.options?.regionsVersion;
-    const regionsVersion = recorded ?? (await this.fetchRegionsVersion());
-    return regionsVersion ? { regionsVersion } : {};
+    const regionsVersion = recorded ?? liveRegions.version;
+    return { ...(regionsVersion ? { regionsVersion } : {}), liveRegions };
   }
 
   batchKey(op: BasePriceOp): string {
@@ -354,7 +365,7 @@ export class PlayAdapter implements PlatformAdapter {
         } else {
           const prices: Record<string, Money> = {};
           for (const { op } of sets) prices[op.target.territory] = toMoney(op.after!.currency, op.after!.amount);
-          await updateInAppProductPrices(this.tokens, this.packageName, product.productId, prices, undefined, this.ctx);
+          await updateInAppProductPrices(this.tokens, this.packageName, product.productId, prices, undefined, this.ctx, { liveRegions: await this.liveRegions() });
         }
         for (const { i } of sets) outcomes[i] = { response: { patchedRegions: sets.length } };
       } catch (error) {
@@ -367,7 +378,7 @@ export class PlayAdapter implements PlatformAdapter {
         if (product.type === 'subscription') {
           await deleteBasePlanRegionPrice(this.tokens, this.packageName, product.productId, product.basePlanId, op.target.territory, this.ctx, await this.baseRegionsVersion([op]));
         } else {
-          await deleteRegionPrice(this.tokens, this.packageName, product.productId, op.target.territory, this.ctx);
+          await deleteRegionPrice(this.tokens, this.packageName, product.productId, op.target.territory, this.ctx, { liveRegions: await this.liveRegions() });
         }
         outcomes[i] = { response: { removedRegion: op.target.territory } };
       } catch (error) {
@@ -428,13 +439,16 @@ export class PlayAdapter implements PlatformAdapter {
    * request, once per adapter). Undefined when Play doesn't report one.
    */
   async fetchRegionsVersion(): Promise<string | undefined> {
-    this.regionsVersionRead ??= convertRegionPrices(this.tokens, this.packageName, { currencyCode: 'USD', units: '1' }, this.ctx).then(
-      (r) => (typeof r?.regionVersion?.version === 'string' && r.regionVersion.version ? r.regionVersion.version : undefined)
-    );
+    return (await this.liveRegions()).version;
+  }
+
+  /** Play's current regions version and each region's billing currency (one price conversion, once per adapter) */
+  async liveRegions(): Promise<LiveRegions> {
+    this.liveRegionsRead ??= fetchLiveRegions(this.tokens, this.packageName, this.ctx);
     try {
-      return await this.regionsVersionRead;
+      return await this.liveRegionsRead;
     } catch (error) {
-      this.regionsVersionRead = undefined;
+      this.liveRegionsRead = undefined;
       throw error;
     }
   }

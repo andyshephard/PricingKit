@@ -58,6 +58,8 @@ export interface PlanSummary {
       before: PriceValue | null;
       after: PriceValue | null;
       change?: string;
+      /** Google Play: the store moved the region to a new billing currency; this op sets its first price in it */
+      currencyChange?: { from: string; to: string };
       note?: string;
       /** Offer ops: the base-price ops it waits for (sync plans) */
       dependsOn?: string[];
@@ -133,6 +135,7 @@ export function summarizeChangeSet(changeSet: ChangeSet): PlanSummary {
       continue;
     }
     const change = percentChange(op.before, op.after);
+    const currencyChange = op.before && op.after && op.before.currency !== op.after.currency ? { from: op.before.currency, to: op.after.currency } : undefined;
     const note = notes.get(op.id);
     // Without a note the class comes from the op alone: what applies, not what a note claims
     const checked = note ? recheckNote(op, note, changeSet.createdAt) : classifyFromOp(op, changeSet.createdAt);
@@ -149,6 +152,7 @@ export function summarizeChangeSet(changeSet: ChangeSet): PlanSummary {
       before: op.before,
       after: op.after,
       ...(change ? { change } : {}),
+      ...(currencyChange ? { currencyChange } : {}),
       ...(op.note ? { note: op.note } : {}),
       ...(checked ? { existingSubscribers: checked.classification, existingSubscribersVerified: checked.verified } : {}),
       ...(moves ? { movesExistingSubscribers: true } : {}),
@@ -297,7 +301,7 @@ export function formatPlanSummary(summary: PlanSummary): string {
             op.offer ? `${op.kind} ${op.offer.kind} ${op.offer.key}` : op.kind,
             priceCell(op.before),
             priceCell(op.after),
-            op.change ?? (op.territory === '-' || op.offer?.kind === 'play.offer' ? op.note ?? '' : ''),
+            op.change ?? (op.currencyChange ? `currency ${op.currencyChange.from} -> ${op.currencyChange.to}` : undefined) ?? (op.territory === '-' || op.offer?.kind === 'play.offer' ? op.note ?? '' : ''),
             ...(withProceeds ? [proceedsCell(op)] : []),
             ...(withTax ? [op.tax ?? ''] : []),
             ...(withSubscribers ? [subscribersCell(op)] : []),

@@ -75,12 +75,13 @@ function fakeStore(op: OfferOp, behaviour: { refuseFirst?: string; tookEffectThe
       sent.push(pending);
       sends++;
       if (sends === 1 && behaviour.refuseFirst) throw Object.assign(new Error('Apple refused (409)'), { status: 409 });
+      // Like AppleAdapter.applyIntro: one request per territory, in order, stopping at the first failure
       const created: Record<string, string> = {};
       for (const t of pending) {
         store.push(resource(t, `NEW-${t}`));
+        if (sends === 1 && behaviour.tookEffectThenFailed === t) throw Object.assign(new Error('timed out'), { status: 504 });
         created[t] = `NEW-${t}`;
       }
-      if (sends === 1 && behaviour.tookEffectThenFailed) throw Object.assign(new Error('timed out'), { status: 504 });
       return { territories: pending.length, createdIds: created };
     },
   } as unknown as PlatformAdapter;
@@ -117,17 +118,20 @@ describe('resuming an introductory offer create', () => {
   it('still adopts a territory it sent that took effect before the request failed', async () => {
     const { changeSet, hash } = introPlan();
     const op = changeSet.ops[0] as OfferOp;
-    const { adapter, sent } = fakeStore(op, { tookEffectThenFailed: 'all' });
+    // GB's create took effect but its request timed out, so US was never sent
+    const { adapter, sent } = fakeStore(op, { tookEffectThenFailed: 'GB' });
 
     const pass1 = await applyChangeSet(changeSet, { adapter, confirm: hash, now: () => NOW });
     expect(pass1.ops[0].status).toBe('failed');
     expect(sent).toEqual([['GB', 'US']]);
     expect(pass1.ops[0].response?.createdIds).toBeUndefined();
+    expect(pass1.ops[0].response?.sentTerritories).toEqual(['GB']);
 
     const pass2 = await applyChangeSet(changeSet, { adapter, confirm: hash, run: pass1 as ApplyRun, now: () => NOW });
     expect(pass2.ops[0].status).toBe('ok');
+    expect(sent).toEqual([['GB', 'US'], ['US']]);
     expect(pass2.ops[0].response?.createdIds).toEqual({ GB: 'NEW-GB', US: 'NEW-US' });
-    expect(pass2.ops[0].response?.foundOnResume).toEqual(['GB', 'US']);
+    expect(pass2.ops[0].response?.foundOnResume).toEqual(['GB']);
     const undo = buildUndoChangeSet(changeSet, pass2, { createdAt: '2030-01-02T00:00:00Z' });
     expect(undo.ops.map((o) => (o as OfferOp).before?.storeRefs)).toEqual([{ GB: 'NEW-GB', US: 'NEW-US' }]);
   });

@@ -21,12 +21,14 @@ import {
   applyChangeSet,
   buildChangeSet,
   buildUndoChangeSet,
+  currencyChanges,
   parseChangeSet,
   serializeChangeSet,
   type ProductPriceState,
   type ProductRef,
 } from '@/lib/pricing';
 import { RequestBudget } from '@/lib/utils/request-budget';
+import { getCurrencyForTerritory } from '@/lib/apple-connect/territories';
 
 const credentials: AppleConnectCredentials = {
   privateKey: 'unused',
@@ -69,6 +71,21 @@ describe('AppleAdapter.fetchState', () => {
     await expect(new AppleAdapter(connection).fetchState({ platform: 'apple', type: 'inapp', id: '1' })).rejects.toMatchObject({
       code: 'UNSUPPORTED_OPERATION',
     });
+  });
+});
+
+describe("AppleAdapter: a territory's currency comes from the store's live data (BGR BGN -> EUR)", () => {
+  it('reads and prices Bulgaria in EUR, the live currency, not the built-in table', async () => {
+    expect(getCurrencyForTerritory('BG')).toBe('BGN'); // the built-in table is a fallback only
+    server.seed('BG', '9.99');
+    const adapter = new AppleAdapter(connection);
+    const state = await adapter.fetchState(product);
+    expect(state.territories.BG).toMatchObject({ currency: 'EUR', current: { currency: 'EUR', amount: '9.99' } });
+    expect(currencyChanges(state)).toEqual([]);
+    const resolved = await adapter.resolvePricePoints(product, { BG: { currency: 'EUR', amount: '10.99' } });
+    expect(resolved.resolved.BG).toMatchObject({ currency: 'EUR', amount: '10.99', pricePointId: server.point('BG', '10.99') });
+    const stale = await adapter.resolvePricePoints(product, { BG: { currency: 'BGN', amount: '21.99' } });
+    expect(stale.unresolved.BG).toMatch(/BG is priced in EUR, target is BGN/);
   });
 });
 
@@ -229,13 +246,48 @@ describe('AppleAdapter with the executor', () => {
     expect(run.stoppedReason).toBe('BUDGET_EXCEEDED');
   });
 
-  it('records a warning when the replaced scheduled price cannot be deleted', async () => {
+  it.each([500, 403])('fails the op, rather than reporting success, when the replaced scheduled price cannot be deleted (%i)', async (status) => {
     const adapter = new AppleAdapter(connection);
     const changeSet = await plan({ DE: { currency: 'EUR', amount: '31.99', startDate: '2099-07-01' } });
-    server.failDelete = 500;
+    server.failDelete = status;
+    server.calls = [];
     const run = await applyChangeSet(changeSet, { adapter });
-    expect(run.ops[0].status).toBe('ok');
-    expect(run.ops[0].warning).toMatch(/could not be removed/);
+    expect(server.writes()).toEqual(['POST /subscriptionPrices', expect.stringMatching(/^DELETE \/subscriptionPrices\//)]);
+    expect(run.ops[0]).toMatchObject({ status: 'failed', error: { status, retryable: false } });
+    expect(run.ops[0].warning).toBeUndefined();
+    expect(run.ops[0].error?.message).toMatch(/two scheduled prices|Delete one of the two/);
+    // The run log records the price that was created
+    expect(run.ops[0].response?.createdPriceId).toEqual(expect.any(String));
+    expect(run.status).toBe('incomplete');
+
+    // A resume reports the two future prices and sends nothing
+    server.failDelete = undefined;
+    server.calls = [];
+    const resumed = await applyChangeSet(changeSet, { adapter, run });
+    expect(resumed.ops[0]).toMatchObject({ status: 'failed', error: { code: 'STATE_CHANGED' } });
+    expect(resumed.ops[0].error?.message).toMatch(/2 future prices/);
+    expect(server.writes()).toEqual([]);
+  });
+
+  it.each([500, 403, 409])('undo covers the created price after a failed delete (%i)', async (status) => {
+    const adapter = new AppleAdapter(connection);
+    const changeSet = await plan({ DE: { currency: 'EUR', amount: '31.99', startDate: '2099-07-01' } });
+    server.failDelete = status;
+    const run = await applyChangeSet(changeSet, { adapter });
+    expect(run.ops[0]).toMatchObject({ status: 'failed', attempts: 1, error: { status } });
+    const undo = buildUndoChangeSet(changeSet, run);
+    // The new scheduled price exists, so undo must not treat the op as refused
+    expect(undo.ops).toHaveLength(1);
+    expect(undo.ops[0]).toMatchObject({ kind: 'schedulePrice', target: { territory: 'DE' } });
+  });
+
+  it('records the created price on a budget refusal of the delete', async () => {
+    const budget = new RequestBudget({ limit: 5 });
+    const adapter = new AppleAdapter({ ...connection, budget });
+    const changeSet = await plan({ DE: { currency: 'EUR', amount: '31.99', startDate: '2099-07-01' } });
+    const run = await applyChangeSet(changeSet, { adapter });
+    expect(run.ops[0]).toMatchObject({ status: 'failed', error: { code: 'BUDGET_EXCEEDED' } });
+    expect(run.ops[0].response?.createdPriceId).toEqual(expect.any(String));
   });
 
   it('on resume after a create that took effect but errored, reports two scheduled prices and sends nothing', async () => {

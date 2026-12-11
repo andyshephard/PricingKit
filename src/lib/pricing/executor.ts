@@ -416,6 +416,7 @@ export async function applyChangeSet(changeSet: ChangeSet, options: ApplyOptions
       // territories) says what it wrote, so a resume and an undo know exactly
       const partial = partialResponse(outcome.error);
       update(record, { status: 'failed', finishedAt: now(), error: opError, ...(partial ? { response: mergeResponses(record.response, partial) } : {}) });
+      narrowSentTerritories(op.id, partial);
       if (isBudgetError(opError)) stop(BUDGET_EXCEEDED);
     } else {
       const warning = typeof outcome.response?.warning === 'string' ? outcome.response.warning : undefined;
@@ -425,7 +426,23 @@ export async function applyChangeSet(changeSet: ChangeSet, options: ApplyOptions
         ...(outcome.response ? { response: mergeResponses(record.response, outcome.response) } : {}),
         ...(warning ? { warning } : {}),
       });
+      introSends.delete(op.id);
     }
+  };
+
+  // Intro creates in flight: the territories recorded by earlier attempts and the ones this attempt
+  // sends, in order. All of them are saved before the send (a crash counts them all); after a
+  // failure, this attempt's share shrinks to what it actually sent.
+  const introSends = new Map<string, { earlier: string[]; sending: string[] }>();
+  const narrowSentTerritories = (opId: string, partial: OpResponse | undefined) => {
+    const send = introSends.get(opId);
+    if (!send) return;
+    introSends.delete(opId);
+    const record = records.get(opId)!;
+    const attempted = attemptedTerritories(send.sending, partial);
+    const sentTerritories = [...new Set([...send.earlier, ...attempted])].sort();
+    const { sentTerritories: _all, ...rest } = record.response ?? {};
+    update(record, { response: sentTerritories.length > 0 ? { ...rest, sentTerritories } : rest });
   };
 
   // Requests held back for units in flight, so two units can't both count on
@@ -513,6 +530,7 @@ export async function applyChangeSet(changeSet: ChangeSet, options: ApplyOptions
       // An intro create sends one request per territory: record which, across attempts, before sending
       if (item.offer && isAppleOfferOp(item.op) && item.op.kind === 'createOffer' && item.op.target.offer.kind === 'apple.intro') {
         const sending = item.context.pending ?? Object.keys(item.op.after?.prices ?? {});
+        introSends.set(item.op.id, { earlier: sentTerritoriesOf(record), sending });
         const sentTerritories = [...new Set([...sentTerritoriesOf(record), ...sending])].sort();
         update(record, { response: { ...(record.response ?? {}), sentTerritories } });
       }
@@ -522,7 +540,10 @@ export async function applyChangeSet(changeSet: ChangeSet, options: ApplyOptions
     // reservation; another unit stopping for budget doesn't affect this one.
     if (!(await publish()) || stopReason === PERSIST_FAILED) {
       // Nothing was sent: undo the in-memory attempt so the log stays truthful
-      unit.forEach(({ op }, i) => Object.assign(records.get(op.id)!, previous[i]));
+      unit.forEach(({ op }, i) => {
+        Object.assign(records.get(op.id)!, previous[i]);
+        introSends.delete(op.id);
+      });
       return;
     }
     const first = unit[0];
@@ -598,7 +619,20 @@ function sentTerritoriesOf(record: OpRecord): string[] {
   return Array.isArray(sent) ? sent.filter((t): t is string => typeof t === 'string') : [];
 }
 
-/** A new response for a record, keeping resource IDs created and territories sent by earlier attempts */
+/**
+ * The intro territories an attempt that failed actually sent. An adapter sends `pending` in order,
+ * one request each, and stops at the first failure; it says what it sent in its partial response
+ * (`sentTerritories`). Without that: the territories it wrote (`territories`, a count) and the one
+ * that failed after them; with nothing written, only the first.
+ */
+function attemptedTerritories(sending: string[], partial: OpResponse | undefined): string[] {
+  const reported = partial?.sentTerritories;
+  if (Array.isArray(reported)) return reported.filter((t): t is string => typeof t === 'string' && sending.includes(t));
+  const written = typeof partial?.territories === 'number' && partial.territories > 0 ? Math.floor(partial.territories) : 0;
+  return sending.slice(0, written + 1);
+}
+
+/** A new response for a record, keeping resource IDs created, territories sent and IDs adopted on resume by earlier attempts */
 function mergeResponses(previous: OpResponse | undefined, next: OpResponse): OpResponse {
   const merged: OpResponse = { ...next };
   const prevIds = previous?.createdIds;
@@ -607,6 +641,8 @@ function mergeResponses(previous: OpResponse | undefined, next: OpResponse): OpR
   }
   const sent = [...(Array.isArray(previous?.sentTerritories) ? (previous!.sentTerritories as string[]) : []), ...(Array.isArray(next.sentTerritories) ? (next.sentTerritories as string[]) : [])];
   if (sent.length > 0) merged.sentTerritories = [...new Set(sent)].sort();
+  const found = [...(Array.isArray(previous?.foundOnResume) ? (previous!.foundOnResume as string[]) : []), ...(Array.isArray(next.foundOnResume) ? (next.foundOnResume as string[]) : [])];
+  if (found.length > 0) merged.foundOnResume = [...new Set(found)].sort();
   return merged;
 }
 
