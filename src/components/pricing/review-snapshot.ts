@@ -154,5 +154,7 @@ export function describeResolvedMismatch(m: ResolvedMismatch): string {
   return `${m.territory}: reviewed ${reviewed}, Apple's price point is ${m.resolved.currency} ${m.resolved.price}`;
 }
 
+// The reviewed price comes from the built-in tier table, not Apple's live
+// ladder, so reviewing again gives the same price: only deselecting helps
 export const RESOLVED_MISMATCH_MESSAGE =
-  "Apple's live prices don't match the review for some territories, so nothing was sent. Deselect them or review again.";
+  "Apple's live prices don't match the review for some territories, so nothing was sent. Deselect them and apply again.";
