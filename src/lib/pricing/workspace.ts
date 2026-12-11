@@ -46,6 +46,8 @@ export const WORKSPACE_PLAN_SCHEMA_VERSION = 2 as const;
 /** A path inside the workspace: relative, no ".." or "." segments, nothing under .git */
 export const WORKSPACE_PATH_PATTERN = /^[A-Za-z0-9._/-]+$/;
 export const WORKSPACE_APP_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,39}$/;
+/** The workspace plan index's file name without ".json"; never an app id (its plan would be `<id>.json`) */
+export const WORKSPACE_PLAN_INDEX_BASENAME = 'workspace-plan' as const;
 
 export interface WorkspaceApp {
   /** Short local name, used for plan file names: lower-case letters, digits, hyphens */
@@ -96,7 +98,12 @@ const playIdSchema = z.string().regex(/^[A-Za-z0-9._-]{1,150}$/, 'must be a Goog
 
 const appSchema = z
   .object({
-    id: z.string().regex(WORKSPACE_APP_ID_PATTERN, 'id: lower-case letters, digits and hyphens, at most 40, starting with a letter or digit'),
+    id: z
+      .string()
+      .regex(WORKSPACE_APP_ID_PATTERN, 'id: lower-case letters, digits and hyphens, at most 40, starting with a letter or digit')
+      .refine((id) => id !== WORKSPACE_PLAN_INDEX_BASENAME, {
+        message: `"${WORKSPACE_PLAN_INDEX_BASENAME}" is reserved for the workspace plan index (${WORKSPACE_PLAN_INDEX_BASENAME}.json); choose another id`,
+      }),
     app: appRefSchema,
     description: z.string().optional(),
     spec: pathSchema.optional(),

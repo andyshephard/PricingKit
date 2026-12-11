@@ -32,6 +32,7 @@ import {
   serializeChangeSet,
   serializeWorkspacePlan,
   WorkspaceError,
+  WORKSPACE_PLAN_INDEX_BASENAME,
   type ApplyRun,
   type AppRef,
   type ChangeSet,
@@ -56,7 +57,7 @@ import { formatParityReport } from './parity';
 import { defaultUndoFile } from './undo';
 
 export const DEFAULT_WORKSPACE_PLAN_DIR = 'pricingkit-plans';
-export const WORKSPACE_PLAN_INDEX = 'workspace-plan.json';
+export const WORKSPACE_PLAN_INDEX = `${WORKSPACE_PLAN_INDEX_BASENAME}.json`;
 
 type AnyAdapter = AppleAdapter | PlayAdapter;
 

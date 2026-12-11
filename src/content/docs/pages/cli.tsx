@@ -463,7 +463,7 @@ parity:
           <p>
             <code>plan --workspace</code> writes an ordinary plan per app (<code>&lt;id&gt;.json</code>: its spec and rules) and one per offer plan spec
             (<code>&lt;id&gt;.offers.json</code>), plus <code>workspace-plan.json</code>, an index listing them in apply order with each plan&apos;s app
-            and hash and one workspace hash over them all.
+            and hash and one workspace hash over them all. So no app may have the id <code>workspace-plan</code>: the workspace is refused.
           </p>
           <p>
             Every safety check PricingKit has is per plan and per app: a plan&apos;s hash covers its app, <code>apply</code> builds the adapter for that
