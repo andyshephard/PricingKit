@@ -67,6 +67,7 @@ import { calculateRegionalPrice, MAX_MULTIPLIER, MIN_MULTIPLIER, type DynamicExc
 import type { TargetMeasure } from './adapter';
 import { DEFAULT_PPP_MAX_AGE_YEARS, pppStalenessAdjustment, REFERENCE_DATA, REFERENCE_DATA_IDS, type ReferenceDataId } from './freshness';
 import { getPricingIndexEntry } from './indexes/ppp';
+import { isLongerThanAYear } from './price-increase';
 import { describeCurrencyChange, territoryCurrencyChange } from './currency-change';
 
 export const PRICING_SPEC_KIND = 'pricingkit.spec' as const;
@@ -338,6 +339,7 @@ function checkSpecRules(spec: PricingSpec): string[] {
       problems.push(`${where}: commission is Google Play only (App Store price points report their own proceeds)`);
     }
     if (entry.consent?.billingPeriod === 'P') problems.push(`${where}: consent.billingPeriod is empty`);
+    if (isLongerThanAYear(entry.consent?.billingPeriod)) problems.push(`${where}: consent.billingPeriod is longer than a year; neither store bills such a period (annual is "P1Y")`);
   });
   return problems;
 }

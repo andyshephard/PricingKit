@@ -426,7 +426,8 @@ export const existingSubscribers: DocPage = {
               change takes effect, counts as needing consent.
             </li>
             <li>
-              Give <code>&quot;billingPeriod&quot;: &quot;P1Y&quot;</code> for annual subscriptions; otherwise the lower non-annual threshold is used.
+              Give <code>&quot;billingPeriod&quot;: &quot;P1Y&quot;</code> for annual subscriptions (<code>P12M</code>, <code>P52W</code> and <code>P365D</code> count as
+              annual too); otherwise the lower non-annual threshold is used. A period longer than a year is refused, since neither store bills one.
             </li>
             <li>
               An op with <code>preserveCurrentPrice: false</code> moves existing subscribers to the new price. <code>diff</code> always marks it MOVES
