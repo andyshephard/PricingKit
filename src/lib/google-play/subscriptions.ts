@@ -1,7 +1,7 @@
 import { googlePlayFetch } from './client';
-import { convertRegionPrices } from './pricing';
 import { ApiError } from '../utils/api-error';
 import { assertExpectedPrices } from './expected-prices';
+import { assertRegionCurrencies, explainInvalidCurrency, fetchLiveRegions, type LiveRegions } from './region-currencies';
 import type { RequestContext } from '../utils/request-budget';
 import type { TokenSource } from '../token-source';
 import type {
@@ -31,8 +31,10 @@ interface SubscriptionUpdateRequestBody {
 export interface RegionsVersionOptions {
   /** The version to send (e.g. the one recorded in a reviewed plan) */
   regionsVersion?: string;
-  /** updateBasePlanPrices: write only if these regions still have exactly these prices (else PRICE_CHANGED) */
-  expected?: Record<string, Money>;
+  /** updateBasePlanPrices / deleteBasePlanRegionPrice: write only if these regions still have exactly these prices (null: no price), else PRICE_CHANGED */
+  expected?: Record<string, Money | null>;
+  /** Play's current regions version and region currencies, if the caller already read them (else one price conversion) */
+  liveRegions?: LiveRegions;
 }
 
 /**
@@ -46,9 +48,7 @@ export async function fetchCurrentRegionsVersion(
   packageName: string,
   ctx: RequestContext = {}
 ): Promise<string | undefined> {
-  const response = await convertRegionPrices(tokens, packageName, { currencyCode: 'USD', units: '1' }, ctx);
-  const version = response?.regionVersion?.version;
-  return typeof version === 'string' && version ? version : undefined;
+  return (await fetchLiveRegions(tokens, packageName, ctx)).version;
 }
 
 /**
@@ -57,14 +57,8 @@ export async function fetchCurrentRegionsVersion(
  * (none does today), else Play's current one from a price conversion. Never a
  * hard-coded guess: if Play reports none, the edit is refused.
  */
-async function resolveRegionsVersion(
-  tokens: TokenSource,
-  packageName: string,
-  subscription: GoogleApiSubscription,
-  options: RegionsVersionOptions,
-  ctx: RequestContext
-): Promise<string> {
-  const version = options.regionsVersion ?? subscription.regionsVersion?.version ?? (await fetchCurrentRegionsVersion(tokens, packageName, ctx));
+function resolveRegionsVersion(subscription: GoogleApiSubscription, options: RegionsVersionOptions, live: LiveRegions): string {
+  const version = options.regionsVersion ?? subscription.regionsVersion?.version ?? live.version;
   if (!version) {
     throw new ApiError('Google Play reported no regions version, which a base plan price edit needs; nothing was changed', {
       status: 422,
@@ -83,10 +77,18 @@ async function patchBasePlanRegionalConfigs(
   subscription: GoogleApiSubscription,
   basePlanId: string,
   regionalConfigs: RegionalBasePlanConfig[],
+  changed: ReadonlySet<string>,
   ctx: RequestContext = {},
   options: RegionsVersionOptions = {}
 ): Promise<GoogleApiSubscription> {
-  const regionsVersion = await resolveRegionsVersion(tokens, packageName, subscription, options, ctx);
+  // One price conversion gives Play's current version and every region's
+  // billing currency (skipped when the caller passes them in)
+  const live = options.liveRegions ?? (await fetchLiveRegions(tokens, packageName, ctx));
+  const regionsVersion = resolveRegionsVersion(subscription, options, live);
+  // At Play's current version, a region whose billing currency changed must be
+  // sent in the new one: refuse naming it rather than let Google refuse with
+  // its raw "Invalid currency for region code". Other versions can't be judged.
+  if (live.version && regionsVersion === live.version) assertRegionCurrencies(regionalConfigs, live, changed);
   // Only the target base plan's regionalConfigs change. Every other field
   // (including otherRegionsConfig) and every other base plan is sent back
   // exactly as fetched, because updateMask=basePlans replaces the whole list.
@@ -100,19 +102,23 @@ async function patchBasePlanRegionalConfigs(
     basePlans: updatedBasePlans,
   };
 
-  return googlePlayFetch<GoogleApiSubscription>(
-    tokens,
-    `/androidpublisher/v3/applications/${encodeURIComponent(packageName)}/subscriptions/${encodeURIComponent(productId)}`,
-    {
-      budget: ctx.budget,
-      method: 'PATCH',
-      query: {
-        'regionsVersion.version': regionsVersion,
-        updateMask: 'basePlans',
-      },
-      body: requestBody,
-    }
-  );
+  try {
+    return await googlePlayFetch<GoogleApiSubscription>(
+      tokens,
+      `/androidpublisher/v3/applications/${encodeURIComponent(packageName)}/subscriptions/${encodeURIComponent(productId)}`,
+      {
+        budget: ctx.budget,
+        method: 'PATCH',
+        query: {
+          'regionsVersion.version': regionsVersion,
+          updateMask: 'basePlans',
+        },
+        body: requestBody,
+      }
+    );
+  } catch (error) {
+    throw explainInvalidCurrency(error);
+  }
 }
 
 export async function listSubscriptions(
@@ -241,6 +247,7 @@ export async function updateBasePlanPrices(
     subscription,
     basePlanId,
     updatedConfigs,
+    new Set(regionalConfigs.map((c) => c.regionCode)),
     ctx,
     options
   );
@@ -268,6 +275,7 @@ export async function deleteBasePlanRegionPrice(
   }
 
   const existingConfigs = basePlan.regionalConfigs || [];
+  assertExpectedPrices(Object.fromEntries(existingConfigs.map((c) => [c.regionCode, c.price])), options.expected);
   if (!existingConfigs.some(config => config.regionCode === regionCode)) {
     throw Object.assign(
       new Error(`Region ${regionCode} is not configured on base plan ${basePlanId}`),
@@ -288,6 +296,7 @@ export async function deleteBasePlanRegionPrice(
     subscription,
     basePlanId,
     filteredConfigs,
+    new Set<string>(),
     ctx,
     options
   );

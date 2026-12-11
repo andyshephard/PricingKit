@@ -345,7 +345,8 @@ export class McpServer {
       throw new ToolInputError(`Unknown tool "${name}".${hint}`);
     }
     await checkArgs(tool, args, this.options.cwd);
-    if (!tool.argv) return commandForPlan(args, this.options.cwd);
+    // Masked here, not per message: no apply_command result carries a hash, whatever it quotes
+    if (!tool.argv) return stripHashes(await commandForPlan(args, this.options.cwd)) as ToolResult;
 
     const argv = [...tool.argv(args), '--json'];
     if (argv[0] === 'apply') throw new Error('Internal error: the MCP server never runs apply');
@@ -355,7 +356,7 @@ export class McpServer {
       stdout: (t) => (stdout += t),
       stderr: (t) => {
         stderr += t;
-        this.options.log?.(t);
+        this.options.log?.(withoutHashes(t));
       },
       env: this.options.env,
       cwd: this.options.cwd,
@@ -422,7 +423,8 @@ export class McpServer {
         try {
           return reply({ result: await run });
         } catch (error) {
-          if (error instanceof ToolInputError) return reply({ result: { content: [{ type: 'text', text: error.message }], isError: true } });
+          // Refusals can quote what they read (a run log's and a plan's hash): masked like any tool result
+          if (error instanceof ToolInputError) return reply({ result: { content: [{ type: 'text', text: withoutHashes(error.message) }], isError: true } });
           return reply({ error: { code: -32603, message: internalErrorMessage(error, this.options.env) } });
         }
       }

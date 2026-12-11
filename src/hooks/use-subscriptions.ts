@@ -301,10 +301,13 @@ export class AppleSubscriptionUpdateError extends Error {
 
 // Hook to resolve Apple subscription price points in batch (server-side)
 export interface BatchResolvedPricePoints {
-  resolved: Record<string, { pricePointId: string; tierPrice: number }>;
+  /** Closest live price point per territory, with its exact amount and the territory's live currency */
+  resolved: Record<string, { pricePointId: string; tierPrice: number; customerPrice?: string; currency?: string }>;
   skipped: string[];
   /** Why each skipped territory couldn't be resolved */
   skippedReasons?: Record<string, string>;
+  /** CURRENCY_MISMATCH (Apple bills it in another currency than the review), CURRENCY_UNKNOWN */
+  skippedCodes?: Record<string, string>;
 }
 
 export function useResolveAppleSubscriptionPricePoints() {
