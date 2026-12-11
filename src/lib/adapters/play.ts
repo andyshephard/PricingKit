@@ -59,6 +59,7 @@ import {
   type OfferSyncPlan,
   type PlayOfferOp,
   type PlayOfferPlanInput,
+  type PlayOfferState,
   type PlayPhasePricing,
   type PlayRuleProduct,
   type PlayRuleSnaps,
@@ -80,7 +81,7 @@ import {
 import { deleteBasePlanRegionPrice, getSubscription, updateBasePlanPrices } from '@/lib/google-play/subscriptions';
 import { deleteRegionPrice, getInAppProductRaw, updateInAppProductPrices } from '@/lib/google-play/products';
 import { convertRegionPrices, type ConvertRegionPricesResponse } from '@/lib/google-play/pricing';
-import { assertRegionCurrencies, explainInvalidCurrency, fetchLiveRegions, REGION_CURRENCY_CHANGED, type LiveRegions } from '@/lib/google-play/region-currencies';
+import { assertRegionCurrencies, explainInvalidCurrency, fetchLiveRegions, regionCurrencyMismatches, REGION_CURRENCY_CHANGED, type LiveRegions } from '@/lib/google-play/region-currencies';
 import { ApiError, getErrorStatus } from '@/lib/utils/api-error';
 import { isBudgetExceeded, type RequestBudget } from '@/lib/utils/request-budget';
 
@@ -619,10 +620,17 @@ export class PlayAdapter implements PlatformAdapter {
   async applyOffer(op: AnyOfferOp, context: OfferApplyContext): Promise<OpResponse> {
     if (!isPlayOfferOp(op)) throw unsupported('The Play adapter applies Google Play offer ops only');
     const sendsRegions = op.kind === 'updateOffer' || op.kind === 'updateOfferPrices' || (op.kind === 'createOffer' && !context.pending?.includes('activate'));
-    if (sendsRegions) await this.assertOfferCurrencies(op);
+    const oldCurrencyRegions = sendsRegions ? await this.assertOfferCurrencies(op) : undefined;
+    // Recorded for undo: an update's regions whose earlier price Play would refuse now (old currency)
+    const record = oldCurrencyRegions && (op.kind === 'updateOffer' || op.kind === 'updateOfferPrices') ? { oldCurrencyRegions } : undefined;
     try {
-      return await this.applyPlayOffer(op, context);
+      const response = await this.applyPlayOffer(op, context);
+      return record ? { ...response, ...record } : response;
     } catch (error) {
+      if (record && error && typeof error === 'object') {
+        const partial = (error as { partialResponse?: Record<string, unknown> }).partialResponse;
+        Object.assign(error, { partialResponse: { ...partial, ...record } });
+      }
       // Google's raw "Invalid currency for region code AR ..." names the region instead, keeping what was
       // sent and the client's attempt count (toOpError reads attempts one cause deep: a retried write is never "refused")
       const explained = explainInvalidCurrency(error);
@@ -640,17 +648,22 @@ export class PlayAdapter implements PlatformAdapter {
    * in a currency Play no longer bills it in at the regions version sent
    * (Play would refuse the whole offer). Checked only when the op sends Play's
    * current regions version: the live currencies are for that version.
+   * Returns the regions whose `before` price or amount off is in a currency
+   * Play no longer bills them in (an undo can't send it back), or undefined
+   * when it wasn't checked.
    */
-  private async assertOfferCurrencies(op: PlayOfferOp): Promise<void> {
+  private async assertOfferCurrencies(op: PlayOfferOp): Promise<string[] | undefined> {
     const after = op.after;
-    if (!after) return;
+    if (!after) return undefined;
     const live = await this.liveRegions();
-    if (!live.version || op.regionsVersion !== live.version) return;
-    const configs = after.phases.flatMap((phase) =>
-      Object.entries(phase.regions).flatMap(([regionCode, config]) =>
-        config.type === 'price' || config.type === 'absoluteDiscount' ? [{ regionCode, price: toMoney(config.currency, config.amount) }] : []
-      )
-    );
+    if (!live.version || op.regionsVersion !== live.version) return undefined;
+    const pricedRegions = (state: PlayOfferState) =>
+      state.phases.flatMap((phase) =>
+        Object.entries(phase.regions).flatMap(([regionCode, config]) =>
+          config.type === 'price' || config.type === 'absoluteDiscount' ? [{ regionCode, price: toMoney(config.currency, config.amount) }] : []
+        )
+      );
+    const configs = pricedRegions(after);
     const changed = new Set(op.before ? changedPlayRegions(op.before, after) : Object.keys(after.regions));
     try {
       assertRegionCurrencies(configs, live, changed);
@@ -664,6 +677,7 @@ export class PlayAdapter implements PlatformAdapter {
         details: error.details,
       });
     }
+    return op.before ? [...new Set(regionCurrencyMismatches(pricedRegions(op.before), live).map((m) => m.region))].sort() : [];
   }
 
   private async applyPlayOffer(op: PlayOfferOp, context: OfferApplyContext): Promise<OpResponse> {

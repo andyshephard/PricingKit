@@ -631,6 +631,24 @@ function currencyMovedRegions(before: PlayOfferState, after: PlayOfferState): st
   return [...out].sort();
 }
 
+/**
+ * Regions the apply found priced in `before` in a currency Play no longer
+ * bills them in (`oldCurrencyRegions` in the run log), limited to regions
+ * that had a currency before and are still in the offer after
+ */
+function oldCurrencyRegions(op: PlayOfferOp, response: Record<string, unknown> | undefined): string[] {
+  const recorded = response?.oldCurrencyRegions;
+  if (!Array.isArray(recorded)) return [];
+  return recorded.filter(
+    (region): region is string =>
+      typeof region === 'string' &&
+      op.before!.phases.some((phase, i) => {
+        const was = phase.regions[region];
+        return was !== undefined && 'currency' in was && op.after!.phases[i]?.regions[region] !== undefined;
+      })
+  );
+}
+
 /** `before`, with `regions` priced as in `after` in every phase */
 function keepRegionPrices(before: PlayOfferState, after: PlayOfferState, regions: string[]): PlayOfferState {
   return {
@@ -673,11 +691,12 @@ export function invertPlayOfferOp(op: PlayOfferOp, history: { failed?: boolean; 
     }
     case 'updateOffer':
     case 'updateOfferPrices': {
-      // Regions the op moved to a new billing currency (Play changed it): their old-currency price can't be sent
-      // back, so undo keeps them at the new price and restores everything else
-      const moved = currencyMovedRegions(op.before!, op.after!);
+      // Regions whose earlier price is in a currency Play no longer bills them in can't be sent back, so undo
+      // keeps them at the new config and restores everything else: the op moved them to another currency, or
+      // the apply found them in the old one (recorded in the run log, e.g. a price -> relative discount move)
+      const moved = [...new Set([...currencyMovedRegions(op.before!, op.after!), ...oldCurrencyRegions(op, history.response)])].sort();
       const movedNote = moved.length
-        ? `${moved.join(', ')} ${moved.length > 1 ? 'keep their' : 'keeps its'} new price: the update priced ${moved.length > 1 ? 'them' : 'it'} in the currency Google Play bills ${moved.length > 1 ? 'them' : 'it'} in now, and Play refuses the old-currency price${moved.length > 1 ? 's' : ''}.`
+        ? `${moved.join(', ')} ${moved.length > 1 ? 'keep their' : 'keeps its'} new price: Google Play bills ${moved.length > 1 ? 'them' : 'it'} in a new currency now and refuses the old-currency price${moved.length > 1 ? 's' : ''}.`
         : undefined;
       const target = moved.length ? keepRegionPrices(op.before!, op.after!, moved) : op.before!;
       if (samePlayOfferContent(target, op.after!) && target.state === op.after!.state) return { notReversible: `${movedNote} Nothing else to undo.` };
