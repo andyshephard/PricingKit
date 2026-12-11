@@ -389,13 +389,16 @@ export async function applyChangeSet(changeSet: ChangeSet, options: ApplyOptions
     await publish();
   }
 
-  // 3. Apply, in batches the adapter can write together (offer ops, and ops with
-  //    dependencies, one at a time), in rounds that respect dependsOn.
+  // 3. Apply, in batches the adapter can write together (offer ops one at a time),
+  //    in rounds that respect dependsOn. Ops with dependencies are batched only with
+  //    ops depending on exactly the same ops, so a batch is held back or released as one.
   const depsOf = (op: ChangeOp): string[] => op.dependsOn ?? [];
+  const writeKeyOf = (item: ReadyItem): string | undefined => (item.offer ? undefined : adapter.batchKey?.(item.op));
   const units: ReadyItem[][] = [];
   const batches = new Map<string, ReadyItem[]>();
   for (const item of ready) {
-    const key = !item.offer && adapter.applyMany && depsOf(item.op).length === 0 ? adapter.batchKey?.(item.op) : undefined;
+    const writeKey = adapter.applyMany ? writeKeyOf(item) : undefined;
+    const key = writeKey === undefined ? undefined : JSON.stringify([writeKey, [...depsOf(item.op)].sort()]);
     if (key === undefined) {
       units.push([item]);
     } else {
@@ -468,7 +471,20 @@ export async function applyChangeSet(changeSet: ChangeSet, options: ApplyOptions
     return deps.every((id) => ['ok', 'skipped'].includes(records.get(id)?.status ?? '')) ? 'ok' : 'wait';
   };
 
+  // A batchKey names one store resource written read-modify-write (a Google PATCH sends
+  // back every region as fetched). Two units on one resource (e.g. undo reverts that
+  // depend on different offer ops) must never be in flight at once, or the later
+  // write puts back what the earlier one changed.
+  const writeLocks = new Map<string, Promise<void>>();
   const runGuarded = async (unit: ReadyItem[]) => {
+    const writeKey = writeKeyOf(unit[0]);
+    if (writeKey === undefined) return runChecked(unit);
+    const previous = writeLocks.get(writeKey) ?? Promise.resolve();
+    const current = previous.then(() => runChecked(unit), () => runChecked(unit));
+    writeLocks.set(writeKey, current);
+    return current;
+  };
+  const runChecked = async (unit: ReadyItem[]) => {
     const first = unit[0];
     if (depsOf(first.op).length > 0) {
       const deps = dependencyState(first.op);
