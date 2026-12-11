@@ -117,6 +117,7 @@ PricingKit has no tagged releases yet; everything below is on its way to `main`.
 
 ### Fixed
 
+- Google Play bulk "percentage" updates wrote amounts with more decimals than the currency allows (USD 9.99 +10% previewed and sent `USD 10.989`; EUR 4.99 -15% `EUR 4.2415`). The result is now computed exactly and rounded half-up to the currency's decimals (two, none for JPY, KRW and other zero-decimal currencies): `USD 10.99`, `EUR 4.24`. The preview shows exactly the amount written.
 - `pricingkit apply` wrote its default run log (`<plan>.run.json`) to the current working directory instead of next to the plan file, so `apply plans/x.json` run from elsewhere left `x.run.json` in the wrong place (and a second apply from another directory didn't see it). It is now written next to the plan. `pricingkit undo`'s default `<plan>.undo.json` had the same problem and is fixed too. `--run-out` and `--out` still resolve against the working directory.
 - A failed Google access-token request is now thrown as a `GooglePlayApiError` (a real `Error`, still `code: 401` with reason `invalidCredentials`, not retried) instead of a plain object, so anything that prints it shows Google's message instead of `[object Object]`.
 - Plan, state and run files that aren't valid JSON are refused with "not valid JSON" only. The parser's message, which can quote the file's contents, is no longer passed on.

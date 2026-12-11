@@ -227,7 +227,8 @@ export const plans: DocPage = {
           <p>
             Google Play bulk updates are two requests: a preview (<code>dryRun: true</code>) that writes nothing, then the update carrying the
             previewed prices (<code>expectedPrices</code>). A region whose price changed in between is left alone and reported, and the write
-            re-checks the previewed prices against a fresh read just before sending (<code>PRICE_CHANGED</code>). &quot;Set fixed price&quot; names its
+            re-checks the previewed prices against a fresh read just before sending (<code>PRICE_CHANGED</code>). A percentage change is rounded half-up to the currency&apos;s decimals (USD 9.99 +10% is USD 10.99; whole
+            numbers for JPY, KRW and other zero-decimal currencies). &quot;Set fixed price&quot; names its
             currency and changes only regions billed in it: it is never converted. Items selected twice, or a subscription and one of its base plans,
             write each base plan once, and the results list what was left out.
           </p>
