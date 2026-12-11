@@ -530,10 +530,50 @@ describe('a region Play moved to a new billing currency (AR ARS -> USD)', () => 
     expect(op.after!.phases[0].regions.AR).toEqual({ type: 'price', currency: 'USD', amount: '24.99' });
     const run = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash });
     expect(run.status).toBe('completed');
-    // Undo can't send ARS back: not reversible, named
+    // Undo can't send ARS back: AR keeps its USD price (named), US goes back to 39.99
+    const undo = buildUndoChangeSet(plan.changeSet, run);
+    expect(undo.ops).toHaveLength(1);
+    expect((undo.ops[0] as PlayOfferOp).after!.phases[0].regions).toEqual({
+      AR: { type: 'price', currency: 'USD', amount: '24.99' },
+      US: { type: 'price', currency: 'USD', amount: '39.99' },
+    });
+    expect(JSON.stringify(undo.notReversible)).toMatch(/AR keeps its new price.*old-currency price/);
+    const undone = await applyChangeSet(undo, { adapter: adapter(), confirm: changeSetHash(undo) });
+    expect(undone.status).toBe('completed');
+    expect(store.offer('annual', 'annual-fixed')!.phases).toMatchObject([{ regionalConfigs: expect.arrayContaining([{ regionCode: 'US', price: money('USD', '39.99') }]) }]);
+  });
+
+  it('undo of an update that only moved a region to its new currency is not reversible', async () => {
+    store.seed('annual', pricedOffer('annual-fixed', { US: ['USD', '29.99'], AR: ['ARS', '24999'] }));
+    const plan0 = (store.subscription.basePlans as Array<{ basePlanId: string; regionalConfigs: Array<{ regionCode: string; price: unknown }> }>).find((bp) => bp.basePlanId === 'annual')!;
+    plan0.regionalConfigs.find((c) => c.regionCode === 'AR')!.price = money('USD', '49.99');
+    const plan = await adapter().planOffers({ app, offers: [fixedSpec({ US: '29.99', AR: '24.99' })], createdAt: NOW });
+    const run = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash });
     const undo = buildUndoChangeSet(plan.changeSet, run);
     expect(undo.ops).toEqual([]);
-    expect(JSON.stringify(undo.notReversible)).toMatch(/AR.*old-currency prices/);
+    expect(JSON.stringify(undo.notReversible)).toMatch(/AR keeps its new price.*Nothing else to undo/);
+  });
+
+  it("a write the client retried and Play then refused for its currency keeps the attempt count, so undo still covers it", async () => {
+    store.seed('annual', pricedOffer('annual-fixed', { US: ['USD', '39.99'], AR: ['ARS', '24999'] }));
+    store.extraRegions = { AR: { currency: 'ARS', perUsd: 1000 } };
+    const plan = await adapter().planOffers({ app, offers: [fixedSpec({ US: '29.99' })], createdAt: NOW });
+    expect(plan.changeSet.ops).toMatchObject([{ kind: 'updateOfferPrices', regionsVersion: '2025/03' }]);
+    // Play moves AR to USD under a new regions version (the op's version is no longer current, so only Play judges it)
+    store.extraRegions = { AR: { currency: 'USD', perUsd: 1 } };
+    store.regionsVersion = '2025/04';
+    // googlePlayFetch retried the PATCH (a 5xx first), then Play refused it
+    fetchMock.mockImplementation((async (...args: Parameters<typeof store.handle>) => {
+      try {
+        return await store.handle(...args);
+      } catch (error) {
+        throw Object.assign(error as object, { attempts: 2 });
+      }
+    }) as never);
+    const run = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash });
+    expect(run.ops[0]).toMatchObject({ status: 'failed', error: { code: 'REGION_CURRENCY_CHANGED', clientAttempts: 2 } });
+    // Not counted as refused: it may have taken effect, so undo keeps its revert
+    expect(buildUndoChangeSet(plan.changeSet, run).ops).toHaveLength(1);
   });
 
   it('sync: an offer still priced in ARS for AR becomes a manual action, not a doomed patch', async () => {

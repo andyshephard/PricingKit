@@ -604,10 +604,14 @@ export class PlayAdapter implements PlatformAdapter {
     try {
       return await this.applyPlayOffer(op, context);
     } catch (error) {
-      // Google's raw "Invalid currency for region code AR ..." names the region instead (keeping what was sent)
+      // Google's raw "Invalid currency for region code AR ..." names the region instead, keeping what was
+      // sent and the client's attempt count (toOpError reads attempts one cause deep: a retried write is never "refused")
       const explained = explainInvalidCurrency(error);
-      const partial = (error as { partialResponse?: unknown } | null)?.partialResponse;
-      if (explained !== error && partial) Object.assign(explained as object, { partialResponse: partial });
+      if (explained !== error) {
+        const { partialResponse, attempts } = (error ?? {}) as { partialResponse?: unknown; attempts?: unknown };
+        if (partialResponse) Object.assign(explained as object, { partialResponse });
+        if (typeof attempts === 'number') Object.assign(explained as object, { attempts });
+      }
       throw explainPlayOfferRefusal(explained, op);
     }
   }

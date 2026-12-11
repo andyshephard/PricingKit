@@ -285,8 +285,9 @@ export const plans: DocPage = {
               still prices the region in the old currency can&apos;t be changed at all, because a change sends every region: the plan refuses it (
               <code>REGION_CURRENCY_CHANGED</code>), and sync lists it as a <code>REGION_CURRENCY_CHANGED</code> manual action instead of an op.
               Re-price the base plan in the new currency first (or in the same <code>plan --spec --rules</code> run, so the offer is derived from
-              it), then include the region in the offer. <code>apply</code> checks again before sending, and undo of an offer change that moved a
-              region to the new currency is listed as not reversible.
+              it), then include the region in the offer. <code>apply</code> checks again before sending. Undo of an offer change that moved a region
+              to the new currency restores the other regions and keeps that region at its new price (listed in the undo plan), since Play refuses the
+              old currency.
             </li>
           </ul>
           <p>
