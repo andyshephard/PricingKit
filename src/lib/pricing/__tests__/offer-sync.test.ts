@@ -218,6 +218,28 @@ describe('planOfferSync', () => {
     const op = result.changeSet.ops[0] as OfferOp;
     expect(op.after!.prices.GB).toEqual(price('GBP', '24.99', 'gb-2499'));
     expect(result.changeSet.skipped).toEqual([expect.objectContaining({ territory: 'GB', reason: 'AMBIGUOUS_STATE', offerKey: 'example_half' })]);
+    expect(result.entries[0].action).toBe('updatePrices');
+    expect(result.manualActions).toEqual([expect.objectContaining({ code: 'RULE_NOT_APPLICABLE', territories: ['GB'] })]);
+  });
+
+  it('an offer with a territory it could not price is not reported in step (PRI-48)', () => {
+    const base = baseState({ GB: { territory: 'GB', currency: 'GBP', current: price('GBP', '49.99', 'gb-4999'), problems: { current: 'two prices' } } });
+    const result = planOfferSync({
+      app,
+      rules: [rule()],
+      products: [productData([offer('apple.promo', 'example_half', { US: ['USD', '29.99', 'us-2999'], GB: ['GBP', '19.99', 'gb-1999'] })], base)],
+      createdAt: '2030-01-01T00:00:00Z',
+    });
+    expect(result.changeSet.ops).toEqual([]);
+    expect(result.changeSet.skipped).toEqual([
+      expect.objectContaining({ territory: 'GB', reason: 'AMBIGUOUS_STATE' }),
+      expect.objectContaining({ territory: 'US', reason: 'ALREADY_AT_TARGET' }),
+    ]);
+    expect(result.entries[0]).toMatchObject({ action: 'manual', manual: { code: 'RULE_NOT_APPLICABLE', territories: ['GB'] } });
+    expect(result.manualActions).toEqual([
+      expect.objectContaining({ code: 'RULE_NOT_APPLICABLE', territories: ['GB'], message: expect.stringMatching(/GB current price can't be read: two prices.*may be out of step/) }),
+    ]);
+    expect(result.changeSet.manualActions).toEqual(result.manualActions);
   });
 
   describe('scheduled base prices', () => {
