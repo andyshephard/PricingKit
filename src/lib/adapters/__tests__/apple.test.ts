@@ -229,13 +229,36 @@ describe('AppleAdapter with the executor', () => {
     expect(run.stoppedReason).toBe('BUDGET_EXCEEDED');
   });
 
-  it('records a warning when the replaced scheduled price cannot be deleted', async () => {
+  it.each([500, 403])('fails the op, rather than reporting success, when the replaced scheduled price cannot be deleted (%i)', async (status) => {
     const adapter = new AppleAdapter(connection);
     const changeSet = await plan({ DE: { currency: 'EUR', amount: '31.99', startDate: '2099-07-01' } });
-    server.failDelete = 500;
+    server.failDelete = status;
+    server.calls = [];
     const run = await applyChangeSet(changeSet, { adapter });
-    expect(run.ops[0].status).toBe('ok');
-    expect(run.ops[0].warning).toMatch(/could not be removed/);
+    expect(server.writes()).toEqual(['POST /subscriptionPrices', expect.stringMatching(/^DELETE \/subscriptionPrices\//)]);
+    expect(run.ops[0]).toMatchObject({ status: 'failed', error: { status, retryable: false } });
+    expect(run.ops[0].warning).toBeUndefined();
+    expect(run.ops[0].error?.message).toMatch(/two scheduled prices|Delete one of the two/);
+    // The run log records the price that was created
+    expect(run.ops[0].response?.createdPriceId).toEqual(expect.any(String));
+    expect(run.status).toBe('incomplete');
+
+    // A resume reports the two future prices and sends nothing
+    server.failDelete = undefined;
+    server.calls = [];
+    const resumed = await applyChangeSet(changeSet, { adapter, run });
+    expect(resumed.ops[0]).toMatchObject({ status: 'failed', error: { code: 'STATE_CHANGED' } });
+    expect(resumed.ops[0].error?.message).toMatch(/2 future prices/);
+    expect(server.writes()).toEqual([]);
+  });
+
+  it('records the created price on a budget refusal of the delete', async () => {
+    const budget = new RequestBudget({ limit: 5 });
+    const adapter = new AppleAdapter({ ...connection, budget });
+    const changeSet = await plan({ DE: { currency: 'EUR', amount: '31.99', startDate: '2099-07-01' } });
+    const run = await applyChangeSet(changeSet, { adapter });
+    expect(run.ops[0]).toMatchObject({ status: 'failed', error: { code: 'BUDGET_EXCEEDED' } });
+    expect(run.ops[0].response?.createdPriceId).toEqual(expect.any(String));
   });
 
   it('on resume after a create that took effect but errored, reports two scheduled prices and sends nothing', async () => {

@@ -429,19 +429,24 @@ export class AppleAdapter implements PlatformAdapter {
           return { createdPriceId: created.id ?? null, deletedPriceId: replacedId };
         } catch (error) {
           if (getErrorStatus(error) === 404) return { createdPriceId: created.id ?? null, deletedPriceId: replacedId };
-          if (isBudgetExceeded(error)) {
-            // Don't report this as done: the run must stop and say so. The
-            // territory now has two scheduled prices; a resume reports it as
-            // changed rather than guessing which to keep.
-            throw new ApiError(
-              `New scheduled price ${created.id ?? ''} created in ${territory}, but the request budget ran out before the one it replaces (${replacedId}) could be deleted. Delete one of the two scheduled prices.`,
-              { status: 429, code: 'BUDGET_EXCEEDED', platform: 'apple', retryable: false, cause: error }
-            );
-          }
-          return {
-            createdPriceId: created.id ?? null,
-            warning: `New scheduled price added, but the one it replaces (${replacedId}) could not be removed: ${(error as Error).message}`,
-          };
+          // Any other failure: don't report this as done. The territory now has
+          // two scheduled prices and the replaced one can still go live; the op
+          // fails (run incomplete), the run log records the created price, and a
+          // resume reports the two prices rather than guessing which to keep.
+          const partialResponse = { createdPriceId: created.id ?? null };
+          const failure = isBudgetExceeded(error)
+            ? new ApiError(
+                `New scheduled price ${created.id ?? ''} created in ${territory}, but the request budget ran out before the one it replaces (${replacedId}) could be deleted. Delete one of the two scheduled prices.`,
+                { status: 429, code: 'BUDGET_EXCEEDED', platform: 'apple', retryable: false, cause: error }
+              )
+            : (() => {
+                const apiError = toApiError(error, 'apple');
+                return new ApiError(
+                  `New scheduled price ${created.id ?? ''} created in ${territory}, but the one it replaces (${replacedId}) could not be deleted: ${apiError.message}. The territory now has two scheduled prices; delete one of the two scheduled prices.`,
+                  { status: apiError.status, code: apiError.code, platform: 'apple', retryable: false, cause: error }
+                );
+              })();
+          throw Object.assign(failure, { partialResponse });
         }
       }
       case 'deleteScheduled': {
