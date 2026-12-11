@@ -8,6 +8,7 @@ import {
   deleteBasePlanRegionPrice,
 } from '@/lib/google-play/subscriptions';
 import { GOOGLE_PRICING_WRITE_DENIED_ERROR } from '@/lib/google-play/errors';
+import { toApiError } from '@/lib/utils/api-error';
 import {
   validateAndDecodeSku,
   ValidationError,
@@ -35,6 +36,33 @@ const deleteRegionSchema = z.object({
 });
 
 type RouteParams = { params: Promise<{ id: string }> };
+
+/**
+ * Maps a base plan write's failure by its HTTP status (`toApiError`), not a
+ * numeric `code`: the store helpers throw ApiErrors whose `code` is a string
+ * (NOT_FOUND). Runs after googleRefusedTokenResponse (401) and
+ * googleWriteRefusalResponse (NO_REGIONS_VERSION, REGION_CURRENCY_CHANGED).
+ * Google's refusals (400/409/412) keep their message; anything else is generic.
+ */
+function writeErrorResponse(error: unknown, messages: { notFound: string; failed: string }): NextResponse {
+  const apiError = toApiError(error, 'google');
+  const status = apiError.status;
+
+  if (status === 403) {
+    return NextResponse.json(GOOGLE_PRICING_WRITE_DENIED_ERROR, { status: 403 });
+  }
+  if (status === 404) {
+    return NextResponse.json({ error: messages.notFound }, { status: 404 });
+  }
+  // Google rejected the change (e.g. a region it requires, or one with
+  // existing subscribers). Pass its reason through rather than a generic 500.
+  if (status === 400 || status === 409 || status === 412) {
+    return NextResponse.json({ error: apiError.message || messages.failed }, { status });
+  }
+
+  // Unexpected failures: the details are logged by the caller, not sent to the client
+  return NextResponse.json({ error: messages.failed }, { status: 500 });
+}
 
 export async function GET(
   request: NextRequest,
@@ -143,34 +171,12 @@ export async function PATCH(
     console.error('Subscription update error:', error);
     const refused = googleRefusedTokenResponse(error);
     if (refused) return refused;
-    const err = error as { code?: number; message?: string };
     const refusal = googleWriteRefusalResponse(error);
     if (refusal) return refusal;
-
-    if (err.code === 403) {
-      return NextResponse.json(GOOGLE_PRICING_WRITE_DENIED_ERROR, { status: 403 });
-    }
-    if (err.code === 404) {
-      return NextResponse.json(
-        { error: 'Subscription or base plan not found' },
-        { status: 404 }
-      );
-    }
-
-    // Google rejected the change (e.g. a region it requires, or one with
-    // existing subscribers). Pass its reason through rather than a generic 500.
-    if (err.code === 400 || err.code === 409 || err.code === 412) {
-      return NextResponse.json(
-        { error: err.message || 'Failed to update subscription' },
-        { status: err.code }
-      );
-    }
-
-    // Unexpected failures: the details are logged above, not sent to the client
-    return NextResponse.json(
-      { error: 'Failed to update subscription' },
-      { status: 500 }
-    );
+    return writeErrorResponse(error, {
+      notFound: 'Subscription or base plan not found',
+      failed: 'Failed to update subscription',
+    });
   }
 }
 
@@ -226,33 +232,11 @@ export async function DELETE(
     console.error('Region price delete error:', error);
     const refused = googleRefusedTokenResponse(error);
     if (refused) return refused;
-    const err = error as { code?: number; message?: string };
     const refusal = googleWriteRefusalResponse(error);
     if (refusal) return refusal;
-
-    if (err.code === 403) {
-      return NextResponse.json(GOOGLE_PRICING_WRITE_DENIED_ERROR, { status: 403 });
-    }
-    if (err.code === 404) {
-      return NextResponse.json(
-        { error: 'Subscription or region not found' },
-        { status: 404 }
-      );
-    }
-
-    // Google rejected the change (e.g. a region it requires, or one with
-    // existing subscribers). Pass its reason through rather than a generic 500.
-    if (err.code === 400 || err.code === 409 || err.code === 412) {
-      return NextResponse.json(
-        { error: err.message || 'Failed to delete region price' },
-        { status: err.code }
-      );
-    }
-
-    // Unexpected failures: the details are logged above, not sent to the client
-    return NextResponse.json(
-      { error: 'Failed to delete region price' },
-      { status: 500 }
-    );
+    return writeErrorResponse(error, {
+      notFound: 'Subscription, base plan or region not found',
+      failed: 'Failed to delete region price',
+    });
   }
 }

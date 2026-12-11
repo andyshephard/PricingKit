@@ -51,6 +51,10 @@ export async function fetchCurrentRegionsVersion(
   return (await fetchLiveRegions(tokens, packageName, ctx)).version;
 }
 
+function notFound(message: string): ApiError {
+  return new ApiError(message, { status: 404, code: 'NOT_FOUND', platform: 'google', retryable: false });
+}
+
 /**
  * `regionsVersion.version` for a base plan PATCH, which Google requires:
  * the caller's (a plan's recorded version), else one the resource reports
@@ -199,12 +203,12 @@ export async function updateBasePlanPrices(
 ): Promise<BasePlan> {
   const subscription = await getSubscription(tokens, packageName, productId, ctx);
   if (!subscription) {
-    throw new Error(`Subscription ${productId} not found`);
+    throw notFound(`Subscription ${productId} not found`);
   }
 
   const basePlan = subscription.basePlans?.find(bp => bp.basePlanId === basePlanId);
   if (!basePlan) {
-    throw new Error(`Base plan ${basePlanId} not found in subscription ${productId}`);
+    throw notFound(`Base plan ${basePlanId} not found in subscription ${productId}`);
   }
   assertExpectedPrices(Object.fromEntries((basePlan.regionalConfigs || []).map((c) => [c.regionCode, c.price])), options.expected);
 
@@ -266,12 +270,12 @@ export async function deleteBasePlanRegionPrice(
 ): Promise<BasePlan> {
   const subscription = await getSubscription(tokens, packageName, productId, ctx);
   if (!subscription) {
-    throw new Error(`Subscription ${productId} not found`);
+    throw notFound(`Subscription ${productId} not found`);
   }
 
   const basePlan = subscription.basePlans?.find(bp => bp.basePlanId === basePlanId);
   if (!basePlan) {
-    throw new Error(`Base plan ${basePlanId} not found`);
+    throw notFound(`Base plan ${basePlanId} not found`);
   }
 
   const existingConfigs = basePlan.regionalConfigs || [];

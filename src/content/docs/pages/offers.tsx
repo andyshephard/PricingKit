@@ -368,7 +368,9 @@ pricingkit plan --spec pricing.json --rules offer-rules.json --out plan.json # b
           <p>
             <code>plan --rules</code> re-derives every <code>syncWithBase</code> offer against the current base prices and plans{' '}
             <code>updateOfferPrices</code> for the ones out of step, for example right after base prices changed.{' '}
-            <strong>A plan with no ops means every synced offer is in step.</strong>
+            <strong>A plan with no ops and no manual actions means every synced offer is in step.</strong> A territory the rule can&apos;t price (no
+            readable base price, price points in another currency, no price point below the base) keeps its offer price and is listed as a
+            <code>RULE_NOT_APPLICABLE</code> manual action naming it, so the plan exits 2 rather than 0.
           </p>
           <p>
             With a base-price spec, one plan holds the base-price ops, then offer ops re-derived against the prices that plan sets (not today&apos;s).

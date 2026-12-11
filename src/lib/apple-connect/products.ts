@@ -331,134 +331,6 @@ function encodePricePointId(sourceId: string, territoryCode: string, priceTier: 
   return Buffer.from(JSON.stringify(data)).toString('base64');
 }
 
-// Get prices for an in-app purchase using price schedules
-// Fetches both manual prices (base territory) and automatic prices (calculated for other territories)
-// A 404 (no price schedule yet) returns {}; other failures are thrown as ApiError
-export async function getInAppPurchasePrices(
-  connection: AppleConnection,
-  inAppPurchaseId: string,
-  ctx: RequestContext = {}
-): Promise<Record<string, AppleProductPrice>> {
-  try {
-    // console.log('[Apple] getInAppPurchasePrices - Fetching prices for product:', inAppPurchaseId);
-
-    const prices: Record<string, AppleProductPrice> = {};
-
-    // Fetch both manual and automatic prices in parallel
-    const [manualResponse, automaticResponse] = await Promise.all([
-      // Manual prices - explicitly set prices (usually base territory like USA)
-      appleApiRequest<
-        AppleApiListResponse<{
-          id: string;
-          type: string;
-          attributes: { startDate?: string };
-        }>
-      >(connection, `/inAppPurchasePriceSchedules/${encodeURIComponent(inAppPurchaseId)}/manualPrices`, {
-        budget: ctx.budget,
-        queryParams: {
-          include: 'inAppPurchasePricePoint,territory',
-          limit: '200',
-          'fields[inAppPurchasePrices]': 'startDate',
-          'fields[inAppPurchasePricePoints]': 'customerPrice,proceeds',
-          'fields[territories]': 'currency',
-        },
-      }),
-      // Automatic prices - calculated prices for other territories
-      appleApiRequest<
-        AppleApiListResponse<{
-          id: string;
-          type: string;
-          attributes: { startDate?: string };
-        }>
-      >(connection, `/inAppPurchasePriceSchedules/${encodeURIComponent(inAppPurchaseId)}/automaticPrices`, {
-        budget: ctx.budget,
-        queryParams: {
-          include: 'inAppPurchasePricePoint,territory',
-          limit: '200',
-          'fields[inAppPurchasePrices]': 'startDate',
-          'fields[inAppPurchasePricePoints]': 'customerPrice,proceeds',
-          'fields[territories]': 'currency',
-        },
-      }),
-    ]);
-
-    // console.log('[Apple] getInAppPurchasePrices - Got', manualResponse.data?.length ?? 0, 'manual prices and', automaticResponse.data?.length ?? 0, 'automatic prices');
-
-    // Process both responses
-    for (const response of [manualResponse, automaticResponse]) {
-      // Build lookups from included data
-      const pricePoints = new Map<string, { customerPrice: string; proceeds: string }>();
-      const territories = new Map<string, { currency: string }>();
-
-      if (response.included) {
-        for (const item of response.included) {
-          if (item.type === 'inAppPurchasePricePoints') {
-            const pp = item as { id: string; attributes: { customerPrice: string; proceeds: string } };
-            pricePoints.set(pp.id, {
-              customerPrice: pp.attributes.customerPrice,
-              proceeds: pp.attributes.proceeds,
-            });
-          } else if (item.type === 'territories') {
-            const territory = item as AppleTerritory;
-            territories.set(territory.id, {
-              currency: territory.attributes.currency,
-            });
-          }
-        }
-      }
-
-      // Process each price entry - decode the ID to get territory and price point
-      for (const priceEntry of response.data) {
-        const decoded = decodePriceId(priceEntry.id);
-        if (!decoded?.territoryCode) continue;
-
-        const territoryCode = decoded.territoryCode;
-
-        // Skip if we already have this territory (manual prices take precedence)
-        if (prices[territoryCode]) continue;
-
-        const territory = territories.get(territoryCode);
-
-        // Find the matching price point by territory
-        // Territory codes from decodePriceId are alpha-3 (e.g. "USA"), so normalize both sides
-        let matchingPricePoint: { id: string; customerPrice: string; proceeds: string } | null = null;
-        for (const [ppId, ppData] of pricePoints) {
-          const ppDecoded = decodePriceId(ppId);
-          if (!ppDecoded?.territoryCode) continue;
-          // Compare in both formats to handle alpha-2/alpha-3 mismatches
-          if (
-            ppDecoded.territoryCode === territoryCode ||
-            alpha3ToAlpha2(ppDecoded.territoryCode) === territoryCode ||
-            alpha3ToAlpha2(territoryCode) === ppDecoded.territoryCode
-          ) {
-            matchingPricePoint = { id: ppId, ...ppData };
-            break;
-          }
-        }
-
-        if (matchingPricePoint) {
-          prices[territoryCode] = {
-            territoryCode,
-            currency: territory?.currency ?? 'USD',
-            customerPrice: matchingPricePoint.customerPrice,
-            proceeds: matchingPricePoint.proceeds,
-            pricePointId: matchingPricePoint.id,
-          };
-        }
-      }
-    }
-
-    // console.log('[Apple] getInAppPurchasePrices - Found prices for', Object.keys(prices).length, 'territories');
-    return prices;
-  } catch (error) {
-    if (getErrorStatus(error) === 404) {
-      return {};
-    }
-    console.error('[Apple] getInAppPurchasePrices error:', error);
-    throw toApiError(error, 'apple');
-  }
-}
-
 // Normalize Apple API response to our internal format
 function normalizeProducts(
   response: AppleApiListResponse<AppleInAppPurchase>
@@ -1157,10 +1029,9 @@ export interface InAppPurchasePriceEntry {
 /**
  * Every price entry of an in-app purchase's price schedule, manual and
  * automatic, with territory, price point and currency taken only from the
- * relationships and included resources Apple returns (paginated). Unlike
- * getInAppPurchasePrices (used by the existing UI routes), nothing is decoded
- * from IDs or defaulted (no USD), and dated entries are kept with their
- * dates. No entries when the product has no price schedule (404 on its
+ * relationships and included resources Apple returns (paginated). Nothing
+ * is decoded from IDs or defaulted (no USD), and dated entries are kept with
+ * their dates. No entries when the product has no price schedule (404 on its
  * manual prices). A 404 on the automatic prices keeps the manual entries and
  * says so in `warnings`.
  */
