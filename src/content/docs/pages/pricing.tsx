@@ -212,7 +212,9 @@ export const plans: DocPage = {
           <p>
             <code>pricingkit undo &lt;plan.json&gt; &lt;run.json&gt;</code> writes the plan that reverses a run, newest first, from the{' '}
             <code>before</code> prices. It is itself a plan to review and apply. It runs offline and lists what can&apos;t be reversed: the App Store
-            can&apos;t remove a territory&apos;s current price, so an op that added one is not reversible; redeemed offer codes stay redeemed.
+            can&apos;t remove a territory&apos;s current price, so an op that added one is not reversible; redeemed offer codes stay redeemed. An App
+            Store scheduled-price replacement whose delete failed (anything but a 404) is listed too: the territory holds two scheduled
+            prices, so delete one of them in App Store Connect before applying the undo, which refuses the territory as changed until then.
           </p>
           <p>
             Undo also reverts ops that failed after being sent, since a store write that answered with an error may have taken effect; if it
