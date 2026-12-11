@@ -234,6 +234,35 @@ describe('calculateRegionalPrice — custom strategy', () => {
     // 49.99 × 0.5 × 0.851 ≈ 21.27
     expect(result.rawPrice).toBeCloseTo(49.99 * 0.5 * 0.851, 1);
   });
+
+  it('the multiplier table is not silently overridden by the index minimum price', () => {
+    // PRICING_INDEX.TR.minPrice is 19 TRY; the table asks for 0.99 x 0.3 x 43.41 = 12.89 TRY
+    const r = calculateRegionalPrice(0.99, 'TR', 'custom', 'none', 0.3, undefined, { TR: 'TRY' });
+    expect(r.rawPrice).toBeCloseTo(0.99 * 0.3 * 43.41, 2);
+    expect(r.warnings).toBeUndefined();
+  });
+
+  it('ignores the minimum in another billing currency too (no "not enforced" warning)', () => {
+    // GB minPrice is 0.79 GBP; billed in USD the table gives 1.99 x 0.3 = 0.597 USD
+    const r = calculateRegionalPrice(1.99, 'GB', 'custom', 'none', 0.3, undefined, { GB: 'USD' });
+    expect(r.rawPrice).toBeCloseTo(1.99 * 0.3, 2); // 0.60, not 1.08
+    expect(r.warnings).toBeUndefined();
+  });
+});
+
+describe('calculateRegionalPrice — index minimum price', () => {
+  it('says so when the minimum raised an index-strategy price', () => {
+    // direct: 0.10 USD -> 4.34 TRY, below the 19 TRY minimum
+    const r = calculateRegionalPrice(0.1, 'TR', 'direct', 'none', undefined, undefined, { TR: 'TRY' });
+    expect(r.rawPrice).toBe(19);
+    expect(r.warnings).toEqual(['Raised to the minimum price 19.00 TRY (was 4.34 TRY)']);
+  });
+
+  it('no warning when the price is already at or above the minimum', () => {
+    const r = calculateRegionalPrice(9.99, 'TR', 'direct', 'none', undefined, undefined, { TR: 'TRY' });
+    expect(r.rawPrice).toBeGreaterThan(19);
+    expect(r.warnings).toBeUndefined();
+  });
 });
 
 describe('calculateRegionalPrice — free price', () => {
