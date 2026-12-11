@@ -100,7 +100,8 @@ describe('resuming an introductory offer create', () => {
     const pass1 = await applyChangeSet(changeSet, { adapter, confirm: hash, now: () => NOW });
     expect(pass1.ops[0]).toMatchObject({ status: 'failed', attempts: 1 });
     expect(sent).toEqual([['US']]);
-    expect(pass1.ops[0].response?.sentTerritories).toEqual(['US']);
+    // Apple refused US outright (409): nothing counts as sent
+    expect(pass1.ops[0].response?.sentTerritories).toBeUndefined();
 
     const pass2 = await applyChangeSet(changeSet, { adapter, confirm: hash, run: pass1 as ApplyRun, now: () => NOW });
     expect(pass2.ops[0].status).toBe('ok');

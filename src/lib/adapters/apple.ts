@@ -57,6 +57,7 @@ import {
   ruleProducts,
   type ChangeSet,
   type OfferRules,
+  failedSendMayHaveTakenEffect,
   type OfferSyncPlan,
   type OfferSyncProduct,
   type ScheduledBasePolicy,
@@ -764,13 +765,15 @@ export class AppleAdapter implements PlatformAdapter {
           cause: error,
         });
         // The executor records this in the run log: a resume and an undo then know exactly which resources exist
-        // A create also says which territories it sent (the written ones and this one; the rest never
-        // were), so a resume adopts an identical offer only where this run could have made it
+        // A create also says which territories it sent (the written ones, and this one unless Apple
+        // definitely refused it or nothing was sent; the rest never were), so a resume adopts an
+        // identical offer only where this run could have made it
+        const sent = failedSendMayHaveTakenEffect(error) ? [...done, territory] : [...done];
         Object.assign(partial, {
           partialResponse: {
             territories: done.length,
             ...(Object.keys(ids).length ? { createdIds: { ...ids } } : {}),
-            ...(op.kind === 'createOffer' ? { sentTerritories: [...done, territory] } : {}),
+            ...(op.kind === 'createOffer' ? { sentTerritories: sent } : {}),
           },
         });
         throw partial;
