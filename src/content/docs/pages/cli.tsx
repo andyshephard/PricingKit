@@ -506,7 +506,8 @@ parity:
             Per territory: <code>same</code>, <code>withinThreshold</code>, <code>gap</code> (the difference is more than the threshold times the lower
             price), <code>notComparable</code> (the stores bill different currencies; never converted), <code>appleOnly</code>, <code>playOnly</code>{' '}
             or <code>unreadable</code>. A mapping is in parity, has GAPS (exit 2), or is NOT CHECKED (exit 1) when a territory couldn&apos;t be compared
-            or none is priced on both stores.
+            or none is priced on both stores. <code>plan --workspace</code> exits the same way on the planned parity when its plans change nothing;
+            when they do, it exits 2.
           </p>
           <p>
             Prices are compared as each store lists them: both stores show tax-inclusive prices in most territories and tax-exclusive ones in a few,

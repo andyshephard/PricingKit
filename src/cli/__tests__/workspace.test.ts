@@ -116,6 +116,21 @@ describe('plan --workspace', () => {
     expect(new Set(requests.filter((q) => q.endpoint.includes(A)).map((q) => q.app))).toEqual(new Set([`apple:${MAIN}`]));
   });
 
+  it('exits 1 when the planned parity is NOT CHECKED and no plan changes anything, 2 for a gap', async () => {
+    const apps = workspace().apps.slice(0, 2);
+    const { target: _target, ...noTarget } = parity;
+    const unchecked = await planWorkspace(workspace({ apps, parity: [{ ...noTarget, territories: ['JP'] }] }));
+    expect(unchecked.stderr).not.toMatch(/error/);
+    expect(unchecked.stdout).toMatch(/Parity \(prices once the plans are applied\): NOT CHECKED/);
+    expect(parseWorkspacePlan(read('pricingkit-plans/workspace-plan.json')).plans).toEqual([]);
+    expect(unchecked.code).toBe(1);
+
+    const gap = await planWorkspace(workspace({ apps, parity: [noTarget] }), ['--force']);
+    expect(gap.stdout).toMatch(/Parity \(prices once the plans are applied\): GAPS/);
+    expect(gap.code).toBe(2);
+    expect(storeWrites()).toEqual([]);
+  });
+
   it("refuses a product that belongs to another app before reading its prices", async () => {
     const ws = workspace();
     ws.apps[2] = { id: 'other', app: { bundleId: OTHER }, products: [{ product: { platform: 'apple', type: 'subscription', id: A }, targets: { type: 'fixed', prices: { US: '54.99' } } }] };
