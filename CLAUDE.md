@@ -155,6 +155,7 @@ CI (`.github/workflows/ci.yml`) runs `npm ci`, `npm test`, `npm run typecheck` a
 ### Price export
 - `/lib/export` turns fetched store state into a `PriceExport` (`schemaVersion: 1`, see `types.ts`). Amounts are canonical decimal strings built without floating point; CSV is RFC 4180 with formula-injection guarding. Bump `PRICE_EXPORT_SCHEMA_VERSION` on any breaking change.
 - `GET /api/export?platform=google|apple&type=inapp|subscription&id=...&basePlanId=...&format=json|csv` (`basePlanId` required for Google subscriptions). UI: `ExportPricesButton` on product and subscription detail pages.
+- Apple in-app purchases are exported through the strict reader (`listInAppPurchasePriceEntries` + `inAppPurchaseTerritoryStates` in `apple-connect/iap-price-state.ts`, shared with `AppleAdapter.fetchInAppPurchaseState`): active price as current, future as `scheduled`; any read warning or territory problem refuses the export (502), never a partial or guessed file. `getInAppPurchasePrices` (loose, first page only) is for the IAP detail routes only; never use it for an export.
 
 ### Pricing core (`src/lib/pricing`)
 - **Framework-free.** No `next`, `react`, web-app, adapter or network imports, directly or transitively. `src/lib/pricing/__tests__/core-boundary.test.ts` walks the import graph; an ESLint rule blocks direct imports. Only `zod` is allowed as a package. Store I/O belongs in `src/lib/adapters`.
