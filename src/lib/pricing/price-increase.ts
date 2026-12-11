@@ -146,7 +146,7 @@ export const PLAY_MIGRATION_CLASSES = ['no-consent', 'opt-out-possible', 'opt-in
 export type PlayMigrationClass = (typeof PLAY_MIGRATION_CLASSES)[number];
 
 export interface ConsentContext {
-  /** The subscription's billing period (ISO 8601, e.g. "P1M", "P1Y"). Apple: annual thresholds; Play: the per-day allowance. */
+  /** The subscription's billing period (ISO 8601, e.g. "P1M", "P1Y"). Apple: annual thresholds for one year however written (`isAnnualPeriod`); Play: the per-day allowance. */
   billingPeriod?: string;
   /** Date of the last price increase existing subscribers saw (YYYY-MM-DD), for all territories or per territory */
   lastIncreaseAt?: string | Record<string, string>;
@@ -190,6 +190,32 @@ export function periodDays(period: string | undefined): number | undefined {
   const [, y, mo, w, d] = m.map((v) => (v === undefined ? 0 : Number(v)));
   const days = y * 365 + mo * 30 + w * 7 + d;
   return days > 0 ? days : undefined;
+}
+
+function periodParts(period: string | undefined): { months: number; days: number } | undefined {
+  const m = period ? /^P(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)W)?(?:(\d+)D)?$/.exec(period) : null;
+  if (!m || period === 'P') return undefined;
+  const [, y, mo, w, d] = m.map((v) => (v === undefined ? 0 : Number(v)));
+  return { months: y * 12 + mo, days: w * 7 + d };
+}
+
+/**
+ * Is this ISO 8601 period one year, however written? "P1Y", "P12M", "P52W"
+ * and "P365D" are; "P2Y" or "P1Y1M" are not (no store bills those). Used for
+ * Apple's annual threshold (A1).
+ */
+export function isAnnualPeriod(period: string | undefined): boolean {
+  const parts = periodParts(period);
+  if (!parts) return false;
+  if (parts.days === 0) return parts.months === 12;
+  return parts.months === 0 && (parts.days === 364 || parts.days === 365);
+}
+
+/** Longer than one year (neither store bills such a period); false if unreadable */
+export function isLongerThanAYear(period: string | undefined): boolean {
+  const parts = periodParts(period);
+  if (!parts || isAnnualPeriod(period)) return false;
+  return parts.months > 12 || (parts.months === 12 && parts.days > 0) || parts.months * 30 + parts.days > 365;
 }
 
 function lastIncreaseFor(context: ConsentContext | undefined, territory: string): string | undefined {
@@ -278,7 +304,7 @@ export function classifyPriceChange(input: PriceChangeInput): PriceChangeClassif
   if (!rule) return needs(`${territory} isn't in Apple's threshold table; treated as needing consent`);
   const [currency, nonAnnual, annual] = rule;
   if (currency !== after.currency) return needs(`Apple's threshold for ${territory} is in ${currency}, the price in ${after.currency}; treated as needing consent`);
-  const isAnnual = input.context?.billingPeriod === 'P1Y';
+  const isAnnual = isAnnualPeriod(input.context?.billingPeriod);
   if (input.context?.billingPeriod === undefined) assumptions.push('billing period unknown: the non-annual (lower) threshold is used; set consent.billingPeriod');
   const threshold = isAnnual ? annual : nonAnnual;
   // A1: consent if more than 50% AND the difference exceeds the threshold

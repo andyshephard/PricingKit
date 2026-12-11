@@ -5,6 +5,7 @@ import { describe, it, expect } from 'vitest';
 import {
   APPLE_PRICE_INCREASE_THRESHOLDS,
   classifyPriceChange,
+  isAnnualPeriod,
   periodDays,
   priceChangeNotes,
   type BasePriceOp,
@@ -88,6 +89,16 @@ describe('classifyPriceChange: App Store', () => {
   it('is conservative where it can\'t check: storefronts outside the table, a currency other than the table\'s', () => {
     expect(classifyPriceChange(apple('0', '0', { territory: 'BD', current: { currency: 'BDT', amount: '100' }, after: { currency: 'BDT', amount: '101' } })).classification).toBe('increase-needs-consent');
     expect(classifyPriceChange(apple('0', '0', { territory: 'GB', current: { currency: 'USD', amount: '1' }, after: { currency: 'USD', amount: '1.10' } })).reasons.join(' ')).toMatch(/threshold for GB is in GBP/);
+  });
+});
+
+describe('App Store billing period', () => {
+  it('any way of writing one year gets the App Store annual threshold (PRI-45)', () => {
+    const cls = (billingPeriod: string) => classifyPriceChange(apple('49.99', '79.99', { context: { billingPeriod } })).classification;
+    expect(cls('P1Y')).toBe('increase-within-no-consent-threshold');
+    for (const period of ['P12M', 'P52W', 'P365D', 'P0Y12M']) expect(cls(period), period).toBe('increase-within-no-consent-threshold');
+    for (const period of ['P1M', 'P6M', 'P11M', 'P13M', 'P2Y', 'P1Y1M']) expect(cls(period), period).toBe('increase-needs-consent');
+    expect([isAnnualPeriod('P1Y'), isAnnualPeriod('P12M'), isAnnualPeriod('P2Y'), isAnnualPeriod(undefined)]).toEqual([true, true, false, false]);
   });
 });
 
