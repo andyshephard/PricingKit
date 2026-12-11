@@ -152,7 +152,7 @@ export function parseCsvRecords(text: string): Array<{ line: number; cells: stri
   return records.filter((r) => !r.cells.every((c) => c.trim() === ''));
 }
 
-const FORMAT_LINE = /^#\s*pricingkit\.prices\s+v(\d+)\s*$/;
+export const PRICES_CSV_FORMAT_LINE = /^#\s*pricingkit\.prices\s+v(\d+)\s*$/;
 const APP_PATTERN = /^[A-Za-z0-9._-]{1,255}$/;
 const PLAY_ID_PATTERN = /^[A-Za-z0-9._-]{1,150}$/;
 
@@ -165,7 +165,7 @@ export function parsePricesCsv(text: string): PricesCsvRow[] {
   if (records.length === 0) throw new PricesCsvError(['the file is empty']);
   const first = records[0];
   const firstCell = first.cells[0]?.trim() ?? '';
-  const format = FORMAT_LINE.exec(firstCell);
+  const format = PRICES_CSV_FORMAT_LINE.exec(firstCell);
   if (!format || first.cells.slice(1).some((c) => c.trim() !== '')) {
     throw new PricesCsvError([`line ${first.line}: the first line must be "${PRICES_CSV_HEADER_LINE}"`]);
   }
