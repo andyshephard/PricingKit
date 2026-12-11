@@ -554,6 +554,55 @@ describe('a region Play moved to a new billing currency (AR ARS -> USD)', () => 
     expect(JSON.stringify(undo.notReversible)).toMatch(/AR keeps its new price.*Nothing else to undo/);
   });
 
+  it('undo of a price -> relative discount move keeps AR (no currency to send back) and restores US', async () => {
+    store.seed('annual', pricedOffer('annual-fixed', { US: ['USD', '39.99'], AR: ['ARS', '24999'] }));
+    const spec: OfferSpec = { ...fixedSpec({}), pricing: { type: 'play.relativeDiscount', fraction: '0.5' } as OfferSpec['pricing'] };
+    const plan = await adapter().planOffers({ app, offers: [spec], createdAt: NOW });
+    const run = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash });
+    expect(run.status).toBe('completed');
+    expect(run.ops[0].response).toMatchObject({ oldCurrencyRegions: ['AR'] });
+    const undo = buildUndoChangeSet(plan.changeSet, run);
+    expect(undo.ops).toHaveLength(1);
+    expect((undo.ops[0] as PlayOfferOp).after!.phases[0].regions).toEqual({
+      AR: { type: 'relativeDiscount', fraction: '0.5' },
+      US: { type: 'price', currency: 'USD', amount: '39.99' },
+    });
+    expect(JSON.stringify(undo.notReversible)).toMatch(/AR keeps its new price.*old-currency price/);
+    const undone = await applyChangeSet(undo, { adapter: adapter(), confirm: changeSetHash(undo) });
+    expect(undone.status).toBe('completed');
+    expect(store.offer('annual', 'annual-fixed')!.phases).toMatchObject([
+      { regionalConfigs: expect.arrayContaining([{ regionCode: 'US', price: money('USD', '39.99') }, { regionCode: 'AR', relativeDiscount: 0.5 }]) },
+    ]);
+  });
+
+  it('a price -> relative discount move that took effect and then errored still records AR for undo', async () => {
+    store.seed('annual', pricedOffer('annual-fixed', { US: ['USD', '39.99'], AR: ['ARS', '24999'] }));
+    const spec: OfferSpec = { ...fixedSpec({}), pricing: { type: 'play.relativeDiscount', fraction: '0.5' } as OfferSpec['pricing'] };
+    const plan = await adapter().planOffers({ app, offers: [spec], createdAt: NOW });
+    store.failNext((c) => c.method === 'PATCH', 503, { tookEffect: true });
+    const run = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash });
+    expect(run.ops[0]).toMatchObject({ status: 'failed', response: { oldCurrencyRegions: ['AR'] } });
+    const undo = buildUndoChangeSet(plan.changeSet, run);
+    expect((undo.ops[0] as PlayOfferOp).after!.phases[0].regions.AR).toEqual({ type: 'relativeDiscount', fraction: '0.5' });
+    const undone = await applyChangeSet(undo, { adapter: adapter(), confirm: changeSetHash(undo) });
+    expect(undone.status).toBe('completed');
+  });
+
+  it('undo of a price -> relative discount move restores every region when Play still bills them in their old currency', async () => {
+    store.extraRegions = { AR: { currency: 'ARS', perUsd: 1000 } };
+    store.seed('annual', pricedOffer('annual-fixed', { US: ['USD', '39.99'], AR: ['ARS', '24999'] }));
+    const spec: OfferSpec = { ...fixedSpec({}), pricing: { type: 'play.relativeDiscount', fraction: '0.5' } as OfferSpec['pricing'] };
+    const plan = await adapter().planOffers({ app, offers: [spec], createdAt: NOW });
+    const run = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash });
+    expect(run.ops[0].response).toMatchObject({ oldCurrencyRegions: [] });
+    const undo = buildUndoChangeSet(plan.changeSet, run);
+    expect((undo.ops[0] as PlayOfferOp).after!.phases[0].regions).toEqual({
+      AR: { type: 'price', currency: 'ARS', amount: '24999' },
+      US: { type: 'price', currency: 'USD', amount: '39.99' },
+    });
+    expect(JSON.stringify(undo.notReversible ?? [])).not.toMatch(/keeps its new price/);
+  });
+
   it("a write the client retried and Play then refused for its currency keeps the attempt count, so undo still covers it", async () => {
     store.seed('annual', pricedOffer('annual-fixed', { US: ['USD', '39.99'], AR: ['ARS', '24999'] }));
     store.extraRegions = { AR: { currency: 'ARS', perUsd: 1000 } };
