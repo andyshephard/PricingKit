@@ -403,7 +403,8 @@ export function checkChangeSetRules(changeSet: ChangeSet): string[] {
     if (base.platform === 'apple' && product.type !== 'subscription') {
       problems.push(`${where}: Apple in-app purchase prices aren't supported by the plan executor yet`);
     }
-    if (base.before && base.after && base.before.currency !== base.after.currency) {
+    // Only a Google Play price set may change currency: the store moved the region to a new billing currency
+    if (base.before && base.after && base.before.currency !== base.after.currency && !(base.platform === 'google' && base.kind === 'setPrice')) {
       problems.push(`${where}: before and after currencies differ`);
     }
     const expectedKey = computeIdempotencyKey(base);

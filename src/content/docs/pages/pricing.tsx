@@ -239,6 +239,42 @@ export const plans: DocPage = {
       ),
     },
     {
+      id: 'billing-currency-changes',
+      title: 'When a store changes a region\'s currency',
+      body: (
+        <>
+          <p>
+            Stores sometimes move a region to a new billing currency (Google Play moved Argentina from ARS to USD). PricingKit reads each
+            region&apos;s currency from the store&apos;s live data every time, so nothing needs updating when that happens: on Google Play from a
+            read-only price conversion, on the App Store from each territory&apos;s price points. Its built-in region tables are only a fallback.
+          </p>
+          <p>
+            A Google Play price still stored in the old currency can&apos;t be sent back, and Play refuses every edit that includes it. PricingKit
+            never converts it for you:
+          </p>
+          <ul>
+            <li>
+              The product and base plan pages flag the region, e.g. <code>AR: billing now in USD (was ARS 9999)</code>. A new price you type for it is
+              in the new currency, and the pending change says <em>Currency change: ARS to USD</em> until you save it.
+            </li>
+            <li>
+              <code>pricingkit plan</code> prices it in the new currency from a strategy, or from a fixed price that names the currency (
+              <code>{'{ "amount": "4.99", "currency": "USD" }'}</code>; a bare amount or <code>percentOfCurrent</code> is skipped with{' '}
+              <code>CURRENCY_MISMATCH</code>, since either would mean the old currency). The op goes from <code>9999 ARS</code> to{' '}
+              <code>4.99 USD</code>, <code>diff</code> shows <code>currency ARS -&gt; USD</code> and a warning naming the region, and{' '}
+              <code>apply</code> writes it only with the plan&apos;s hash. A plan that leaves the region out warns that it still needs a price.
+              Undo can&apos;t restore the old currency&apos;s price: the undo plan lists it as not reversible.
+            </li>
+            <li>
+              Any other edit of that product or base plan (editor, bulk update, plan) is refused before anything is sent, with{' '}
+              <code>REGION_CURRENCY_CHANGED</code> (409) naming each region, until the region has a price in its new currency. Include it in the same
+              edit and the edit goes through.
+            </li>
+          </ul>
+        </>
+      ),
+    },
+    {
       id: 'base-prices-from-the-cli',
       title: 'Base prices from the CLI',
       body: (

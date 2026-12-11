@@ -21,12 +21,14 @@ import {
   applyChangeSet,
   buildChangeSet,
   buildUndoChangeSet,
+  currencyChanges,
   parseChangeSet,
   serializeChangeSet,
   type ProductPriceState,
   type ProductRef,
 } from '@/lib/pricing';
 import { RequestBudget } from '@/lib/utils/request-budget';
+import { getCurrencyForTerritory } from '@/lib/apple-connect/territories';
 
 const credentials: AppleConnectCredentials = {
   privateKey: 'unused',
@@ -69,6 +71,21 @@ describe('AppleAdapter.fetchState', () => {
     await expect(new AppleAdapter(connection).fetchState({ platform: 'apple', type: 'inapp', id: '1' })).rejects.toMatchObject({
       code: 'UNSUPPORTED_OPERATION',
     });
+  });
+});
+
+describe("AppleAdapter: a territory's currency comes from the store's live data (BGR BGN -> EUR)", () => {
+  it('reads and prices Bulgaria in EUR, the live currency, not the built-in table', async () => {
+    expect(getCurrencyForTerritory('BG')).toBe('BGN'); // the built-in table is a fallback only
+    server.seed('BG', '9.99');
+    const adapter = new AppleAdapter(connection);
+    const state = await adapter.fetchState(product);
+    expect(state.territories.BG).toMatchObject({ currency: 'EUR', current: { currency: 'EUR', amount: '9.99' } });
+    expect(currencyChanges(state)).toEqual([]);
+    const resolved = await adapter.resolvePricePoints(product, { BG: { currency: 'EUR', amount: '10.99' } });
+    expect(resolved.resolved.BG).toMatchObject({ currency: 'EUR', amount: '10.99', pricePointId: server.point('BG', '10.99') });
+    const stale = await adapter.resolvePricePoints(product, { BG: { currency: 'BGN', amount: '21.99' } });
+    expect(stale.unresolved.BG).toMatch(/BG is priced in EUR, target is BGN/);
   });
 });
 
