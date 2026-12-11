@@ -116,7 +116,8 @@ export const pricingStrategies: DocPage = {
             <li>
               <code>&quot;multipliersFile&quot;: &quot;multipliers.csv&quot;</code> reads the table from a CSV next to the spec (inside the working
               directory) with <code>territory</code> and <code>multiplier</code> columns, so a price export with a <code>multiplier</code> column added
-              works. Rows with an empty multiplier are skipped.
+              works, including a prices CSV (<code>pricingkit export --format csv</code>): its <code>{'# pricingkit.prices v1'}</code> first line is
+              skipped and so are its offer rows. Rows with an empty multiplier are skipped. Errors name the file&apos;s line numbers.
             </li>
             <li>
               The web app&apos;s bulk pricing dialogs take the same table: one <code>GB=0.9</code> per line, or the CSV.
