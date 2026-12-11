@@ -326,6 +326,15 @@ export class PlayAdapter implements PlatformAdapter {
     return productKey(op.target.product);
   }
 
+  /**
+   * What each op expects to find, for the write helpers' own fresh read just
+   * before the PATCH: a price changed since the executor read it refuses the
+   * write (PRICE_CHANGED, nothing sent) instead of overwriting it.
+   */
+  private expectedPrices(ops: BasePriceOp[]): Record<string, Money | null> {
+    return Object.fromEntries(ops.map((op) => [op.target.territory, op.before ? toMoney(op.before.currency, op.before.amount) : null]));
+  }
+
   /** All ops of one product: price edits in one PATCH, then any region removals one by one. */
   async applyMany(ops: BasePriceOp[], _contexts: ApplyContext[]): Promise<Array<{ response?: OpResponse; error?: unknown }>> {
     const outcomes: Array<{ response?: OpResponse; error?: unknown }> = ops.map(() => ({}));
@@ -350,11 +359,16 @@ export class PlayAdapter implements PlatformAdapter {
             regionCode: op.target.territory,
             price: toMoney(op.after!.currency, op.after!.amount),
           } as RegionalBasePlanConfig));
-          await updateBasePlanPrices(this.tokens, this.packageName, product.productId, product.basePlanId, configs, this.ctx, version);
+          await updateBasePlanPrices(this.tokens, this.packageName, product.productId, product.basePlanId, configs, this.ctx, {
+            ...version,
+            expected: this.expectedPrices(sets.map(({ op }) => op)),
+          });
         } else {
           const prices: Record<string, Money> = {};
           for (const { op } of sets) prices[op.target.territory] = toMoney(op.after!.currency, op.after!.amount);
-          await updateInAppProductPrices(this.tokens, this.packageName, product.productId, prices, undefined, this.ctx);
+          await updateInAppProductPrices(this.tokens, this.packageName, product.productId, prices, undefined, this.ctx, {
+            expected: this.expectedPrices(sets.map(({ op }) => op)),
+          });
         }
         for (const { i } of sets) outcomes[i] = { response: { patchedRegions: sets.length } };
       } catch (error) {
@@ -364,10 +378,14 @@ export class PlayAdapter implements PlatformAdapter {
 
     for (const { op, i } of ops.map((op, i) => ({ op, i })).filter(({ op }) => op.kind === 'removePrice')) {
       try {
+        const expected = this.expectedPrices([op]);
         if (product.type === 'subscription') {
-          await deleteBasePlanRegionPrice(this.tokens, this.packageName, product.productId, product.basePlanId, op.target.territory, this.ctx, await this.baseRegionsVersion([op]));
+          await deleteBasePlanRegionPrice(this.tokens, this.packageName, product.productId, product.basePlanId, op.target.territory, this.ctx, {
+            ...(await this.baseRegionsVersion([op])),
+            expected,
+          });
         } else {
-          await deleteRegionPrice(this.tokens, this.packageName, product.productId, op.target.territory, this.ctx);
+          await deleteRegionPrice(this.tokens, this.packageName, product.productId, op.target.territory, this.ctx, { expected });
         }
         outcomes[i] = { response: { removedRegion: op.target.territory } };
       } catch (error) {

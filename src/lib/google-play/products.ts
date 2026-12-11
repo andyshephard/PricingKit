@@ -217,7 +217,7 @@ export async function updateInAppProductPrices(
   prices: Record<string, Money>,
   _defaultPrice?: Money,
   ctx: RequestContext = {},
-  options: { expected?: Record<string, Money> } = {}
+  options: { expected?: Record<string, Money | null> } = {}
 ): Promise<InAppProduct> {
   // Fetch current product to preserve untouched fields and existing availability.
   const currentProduct = await getInAppProductRaw(tokens, packageName, productId, ctx);
@@ -285,7 +285,8 @@ export async function deleteRegionPrice(
   packageName: string,
   productId: string,
   regionCode: string,
-  ctx: RequestContext = {}
+  ctx: RequestContext = {},
+  options: { expected?: Record<string, Money | null> } = {}
 ): Promise<InAppProduct> {
   const currentProduct = await getInAppProductRaw(tokens, packageName, productId, ctx);
 
@@ -295,6 +296,8 @@ export async function deleteRegionPrice(
   }
 
   const existingConfigs = purchaseOptions[0].regionalPricingAndAvailabilityConfigs || [];
+  // With `expected`: nothing is removed unless those regions still have that price
+  assertExpectedPrices(Object.fromEntries(existingConfigs.filter((c) => c.regionCode).map((c) => [c.regionCode!, c.price as Money | undefined])), options.expected);
   if (!existingConfigs.some(config => config.regionCode === regionCode)) {
     throw Object.assign(
       new Error(`Region ${regionCode} is not configured on product ${productId}`),
