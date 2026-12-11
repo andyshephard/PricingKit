@@ -287,9 +287,14 @@ export const plans: DocPage = {
               new currency, and an item that would keep it in the old currency is left alone.
             </li>
             <li>
-              Any other edit of that product or base plan (editor, bulk update, plan) is refused before anything is sent, with{' '}
+              Any other edit of that product or base plan (editor, bulk update, plan) is refused, by PricingKit or by Google Play, with{' '}
               <code>REGION_CURRENCY_CHANGED</code> (409) naming each region, until the region has a price in its new currency. Include it in the same
-              edit and the edit goes through.
+              edit and the edit goes through. PricingKit refuses before anything is sent when the edit is sent at Play&apos;s current regions version
+              (base plan edits in the web app always are). PricingKit can&apos;t judge currencies at an older version, so there the edit is sent and
+              Google Play decides (it may accept it). That happens in two cases: a one-time product that still has an older regions version of its
+              own keeps it for an edit that doesn&apos;t give the region its new currency (an edit that does moves the product to Play&apos;s current
+              regions version), and <code>apply</code> sends a base plan edit at the regions version its plan recorded, which is older once Play has
+              moved on since planning.
             </li>
             <li>
               Google Play offers follow the base plan. While the base plan still has the old currency&apos;s price, an offer plan can&apos;t price the

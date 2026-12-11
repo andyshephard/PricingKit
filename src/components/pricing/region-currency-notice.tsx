@@ -8,7 +8,9 @@ import { describeStoredCurrencyChange, storedCurrencyChanges } from './region-cu
 /**
  * Flags regions Google Play moved to a new billing currency (e.g. AR from ARS
  * to USD): their stored price can't be sent back, so every other edit to this
- * product or base plan is refused until each has a price in the new currency.
+ * product or base plan is refused (by PricingKit, or for a one-time product on
+ * an older regions version by Google Play, which may also accept it) until each
+ * has a price in the new currency.
  * Nothing is priced automatically: the person sets the new price below.
  * `children` replaces the closing instruction (the bulk modals price the
  * region in the new currency themselves).
@@ -40,7 +42,7 @@ export function RegionCurrencyNotice({
       {children ?? (
       <p className="mt-2">
         Set a new price for {changes.map((c) => c.region).join(', ')} in the new currency below and save it, alone or with other changes.
-        Until then Google Play refuses other price edits here. Nothing is converted for you.
+        Until then other price edits here are refused, by PricingKit or by Google Play. Nothing is converted for you.
       </p>
       )}
     </div>
