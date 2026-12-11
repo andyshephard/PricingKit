@@ -343,6 +343,29 @@ describe('POST /api/bulk', () => {
         expect(res.status, JSON.stringify(operation)).toBe(400);
       }
     });
+
+    it('accept amounts above 10000 (ordinary prices in IDR, KRW, VND, ...)', async () => {
+      getInAppProduct.mockResolvedValue({ ...product, prices: { ID: { currencyCode: 'IDR', units: '12000' } } });
+      const res = await POST(bulkRequest({ items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'fixed', value: 15000, currency: 'IDR' }, targetRegions: ['ID'], dryRun: true }));
+      expect(res.status).toBe(200);
+      expect((await res.json()).results[0].changes).toEqual([{ regionCode: 'ID', oldPrice: 'IDR 12000', newPrice: 'IDR 15000' }]);
+    });
+
+    it('refuse amounts above the sanity limit', async () => {
+      const res = await POST(bulkRequest({ items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'fixed', value: 1_000_000_001, currency: 'IDR' }, targetRegions: ['ID'], dryRun: true }));
+      expect(res.status).toBe(400);
+      expect(getInAppProduct).not.toHaveBeenCalled();
+    });
+  });
+
+  it('limits a percentage change to -99..10000', async () => {
+    for (const value of [-100, 10001]) {
+      const res = await POST(bulkRequest({ items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'percentage', value }, targetRegions: ['US'], dryRun: true }));
+      expect(res.status, String(value)).toBe(400);
+    }
+    getInAppProduct.mockResolvedValue(product);
+    const res = await POST(bulkRequest({ items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'percentage', value: 10000 }, targetRegions: ['US'], dryRun: true }));
+    expect(res.status).toBe(200);
   });
 
   it('validates product IDs, base plan IDs and regions', async () => {
