@@ -468,9 +468,12 @@ export const existingSubscribers: DocPage = {
           </p>
           <Callout title="These are planner notes.">
             The classes stored in a plan are not covered by its hash, so anyone can edit them without changing the hash you confirm.{' '}
-            <code>pricingkit diff</code> recomputes the class of every immediate subscription price change from the op itself (before, after,{' '}
-            <code>preserveCurrentPrice</code>), shows that value and prints a WARNING where a stored note disagrees. Scheduled changes show the stored
-            class marked &quot;(unverified)&quot;. Sources and what isn&apos;t encoded are listed in <code>src/lib/pricing/price-increase.ts</code>.
+            <code>pricingkit diff</code> recomputes the class of every immediate subscription price change from the op (before, after,{' '}
+            <code>preserveCurrentPrice</code>, covered by the hash) and the note&apos;s inputs (effective date, billing period, last increase, exchange
+            rate), shows that value and prints a WARNING where a stored note disagrees. The inputs come from the note and are not covered by the hash,
+            so someone who edits a class and its inputs together gets no WARNING: diff marks a class the inputs changed &quot;(inputs from note)&quot;
+            and lists the inputs it used under the planner notes, so check them. Scheduled changes show the stored class marked
+            &quot;(unverified)&quot;. Sources and what isn&apos;t encoded are listed in <code>src/lib/pricing/price-increase.ts</code>.
           </Callout>
         </>
       ),
