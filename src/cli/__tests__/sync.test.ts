@@ -80,6 +80,22 @@ describe('pricingkit plan --rules (on demand)', () => {
     expect((await run(['plan', '--rules', 'rules.json', '--out', 'again.json'], { env, cwd: tmp.dir })).code).toBe(0);
   });
 
+  it('an offer with a territory the rule could not price is not in step: manual action, exit 2 (PRI-48)', async () => {
+    // GB has no price point below the base price, so the rule can't price it (NOT_BELOW_CURRENT)
+    store = new FakeOfferStore().addSubscription(A, 'ONE_YEAR', { USA: '49.99', GBR: '44.99' }, { USA: ['24.99', '27.99', '49.99', '54.99'], GBR: ['44.99', '49.99'] });
+    store.seedPromo(A, 'example_annual_50', {}, { USA: '24.99', GBR: '44.99' });
+    appleApiRequest.mockImplementation(store.handle);
+    writeJson('one.json', rulesFile([promoRules[0]]));
+    const r = await run(['plan', '--rules', 'one.json', '--out', 'one-plan.json'], { env, cwd: tmp.dir });
+    expect(r.code).toBe(2);
+    expect(r.stdout).not.toMatch(/in step with its rule/);
+    expect(r.stdout).not.toMatch(/every territory is already at its target/);
+    expect(r.stdout).toMatch(/example_annual_50 \(RULE_NOT_APPLICABLE\): The rule couldn't price 1 territory .*GB.*may be out of step/);
+    const diff = await run(['diff', 'one-plan.json', '--json'], { env: {}, cwd: tmp.dir });
+    expect(diff.code).toBe(2);
+    expect(JSON.parse(diff.stdout).manualActions).toEqual([expect.objectContaining({ code: 'RULE_NOT_APPLICABLE', territories: ['GB'] })]);
+  });
+
   it('lists offers the store cannot re-price as manual actions, in plan and diff', async () => {
     store.offers.push({
       id: 'code-1',

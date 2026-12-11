@@ -1,7 +1,8 @@
 // Pure: turns the strict in-app purchase price entries
 // (listInAppPurchasePriceEntries) into per-territory current / scheduled
 // prices. Shared by AppleAdapter.fetchInAppPurchaseState (CLI export) and
-// /api/export, so both read an in-app purchase the same way.
+// /api/export and the in-app purchase detail route, so all read an in-app
+// purchase the same way.
 
 import {
   isDecimalString,
@@ -11,6 +12,8 @@ import {
   type TerritoryPriceState,
 } from '@/lib/pricing';
 import type { InAppPurchasePriceEntry } from './products';
+import type { AppleProductPrice } from './types';
+import { alpha2ToAlpha3 } from './territories';
 
 /**
  * Groups entries by territory (from the relationship only) and, as of `today`
@@ -73,4 +76,50 @@ export function inAppPurchaseTerritoryStates(
     territories[territory] = state;
   }
   return { territories, warnings };
+}
+
+/** What the in-app purchase detail route (GET, PATCH response) shows. */
+export interface InAppPurchasePriceView {
+  /** Current prices, keyed by alpha-3 territory (what the editor and base territory use) */
+  prices: Record<string, AppleProductPrice>;
+  /** Future prices, keyed by alpha-3 territory, each with its start date */
+  scheduledPrices: Record<string, AppleProductPrice>;
+  /** Territories or entries that couldn't be read; never replaced by a guess */
+  priceProblems: string[];
+}
+
+/**
+ * The detail view of the strict reader's entries: current and scheduled
+ * prices from `inAppPurchaseTerritoryStates`, keyed by alpha-3. A slot with
+ * a problem is left out and listed in `priceProblems` with the reader's own
+ * warnings.
+ */
+export function inAppPurchasePriceView(
+  entries: InAppPurchasePriceEntry[],
+  readWarnings: string[],
+  today: string
+): InAppPurchasePriceView {
+  const { territories, warnings } = inAppPurchaseTerritoryStates(entries, today);
+  const view: InAppPurchasePriceView = { prices: {}, scheduledPrices: {}, priceProblems: [...readWarnings, ...warnings] };
+  for (const [alpha2, state] of Object.entries(territories)) {
+    const territory = alpha2ToAlpha3(alpha2);
+    if (!territory) {
+      view.priceProblems.push(`unknown territory ${alpha2}`);
+      continue;
+    }
+    if (state.current) view.prices[territory] = appleProductPrice(territory, state.current);
+    if (state.scheduled) view.scheduledPrices[territory] = appleProductPrice(territory, state.scheduled);
+  }
+  return view;
+}
+
+function appleProductPrice(territory: string, price: PriceValue): AppleProductPrice {
+  return {
+    territoryCode: territory,
+    currency: price.currency,
+    customerPrice: price.amount,
+    proceeds: price.proceeds ?? '',
+    pricePointId: price.pricePointId ?? '',
+    ...(price.startDate ? { startDate: price.startDate } : {}),
+  };
 }

@@ -119,7 +119,7 @@ function BasePlanPricingSection({
   const setBulkPricingOpen = onBulkPricingOpenChange ?? setBulkPricingOpenState;
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
 
-  const deleteMutation = useDeleteBasePlanRegionPrice();
+  const deleteMutation = useDeleteBasePlanRegionPrice('google');
   // Google Play's billing currency per region now (shared query with the editor)
   const liveCurrencies = useRegionCurrencies().data?.currencies;
 

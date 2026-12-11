@@ -11,8 +11,10 @@
 // life left (APPLE_/GOOGLE_APPLY_MIN_VALID_SECONDS). On a 401 it retries
 // once with a new token (the refused one is passed as `rejected`). The clock
 // offset is taken from the server's Date header only on the server's own
-// clock refusals (precheck CLOCK_SKEW / TOKEN_EXPIRED); BrowserKeys refuses to
-// sign with a correction over 10 minutes. A write is retried only
+// clock refusals (precheck CLOCK_SKEW / TOKEN_EXPIRED), or from a second
+// TOKEN_TOO_SHORT on a token just signed with minValidSeconds (a slow clock,
+// then signed once more); BrowserKeys refuses to sign with a correction over
+// 10 minutes (LOCAL_CLOCK, not the Connect prompt). A write is retried only
 // when the 401 carries the server's precheck marker (X-PK-Auth-Stage:
 // precheck), which only src/middleware/auth.ts sets, before anything was
 // sent to a store. If that fails too, onAuthFailure runs (the Connect prompt).
@@ -156,18 +158,28 @@ export function createApiFetch(deps: ApiFetchDeps) {
    * other 401. Date is whole seconds and stamped before the response travels,
    * so the offset can only come out slightly low: tokens are never dated
    * ahead of the server's clock by it.
+   *
+   * `slowClock` also accepts a precheck TOKEN_TOO_SHORT, but only for a token
+   * just signed with minValidSeconds (the retry), and only when Date shows the
+   * server ahead of the corrected local clock: a fresh 20-minute token the
+   * server finds under 10 minutes left means this clock is slow.
+   * Returns whether an offset was adopted.
    */
-  function syncClock(response: Response, code: string | undefined): void {
-    if (response.headers.get(AUTH_STAGE_HEADER) !== PRECHECK_STAGE) return;
-    if (code !== 'CLOCK_SKEW' && code !== 'TOKEN_EXPIRED') return;
+  function syncClock(response: Response, code: string | undefined, slowClock = false): boolean {
+    if (response.headers.get(AUTH_STAGE_HEADER) !== PRECHECK_STAGE) return false;
+    const tooShort = slowClock && code === 'TOKEN_TOO_SHORT';
+    if (code !== 'CLOCK_SKEW' && code !== 'TOKEN_EXPIRED' && !tooShort) return false;
     const date = response.headers.get('date');
-    if (!date) return;
+    if (!date) return false;
     const server = Date.parse(date);
-    if (!Number.isFinite(server)) return;
+    if (!Number.isFinite(server)) return false;
     const offset = server - now();
     const keys = deps.keys();
     // The offset is applied to the local clock, so compare against the current correction
-    if (Math.abs(offset - keys.getClockOffsetMs()) > CLOCK_SKEW_THRESHOLD_MS) keys.setClockOffsetMs(offset);
+    const change = offset - keys.getClockOffsetMs();
+    if (tooShort ? change <= CLOCK_SKEW_THRESHOLD_MS : Math.abs(change) <= CLOCK_SKEW_THRESHOLD_MS) return false;
+    keys.setClockOffsetMs(offset);
+    return true;
   }
 
   return async function apiFetch(input: string, init: ApiFetchInit = {}): Promise<Response> {
@@ -235,10 +247,18 @@ export function createApiFetch(deps: ApiFetchDeps) {
         ? { rejected: first.sent, minValidSeconds: minValid(platform) }
         : { rejected: first.sent, ...(long ? { minValidSeconds: minValid(platform) } : {}) };
     const second = await send(retryOptions);
-    if (second.response.status === 401 && second.sent !== undefined) {
-      syncClock(second.response, await errorCode(second.response));
-      if (!quietAuthFailure) deps.onAuthFailure(platform);
+    if (second.response.status !== 401 || second.sent === undefined) return second.response;
+    // The retry was signed fresh with minValidSeconds: TOKEN_TOO_SHORT again
+    // means a slow clock, not a bad key. Sign once more with the corrected
+    // clock (BrowserKeys answers LOCAL_CLOCK if it is over 10 minutes off).
+    const secondCode = await errorCode(second.response);
+    const adopted = syncClock(second.response, secondCode, retryOptions.minValidSeconds !== undefined);
+    if (adopted && secondCode === 'TOKEN_TOO_SHORT') {
+      const third = await send({ rejected: second.sent, minValidSeconds: minValid(platform) });
+      if (third.response.status === 401 && third.sent !== undefined && !quietAuthFailure) deps.onAuthFailure(platform);
+      return third.response;
     }
+    if (!quietAuthFailure) deps.onAuthFailure(platform);
     return second.response;
   };
 }
