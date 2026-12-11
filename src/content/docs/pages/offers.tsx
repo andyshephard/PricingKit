@@ -369,12 +369,26 @@ pricingkit plan --spec pricing.json --rules offer-rules.json --out plan.json # b
             <code>plan --rules</code> re-derives every <code>syncWithBase</code> offer against the current base prices and plans{' '}
             <code>updateOfferPrices</code> for the ones out of step, for example right after base prices changed.{' '}
             <strong>
-              Every synced offer is in step only when the plan has no ops and no manual actions: <code>pricingkit plan</code> then exits 0.
+              Every synced offer is in step only when the plan has no ops, no manual actions and no skipped territories or regions other than{' '}
+              <code>ALREADY_AT_TARGET</code>.
             </strong>{' '}
-            An offer that needs new prices but can&apos;t be re-priced (an offer code, a win-back or introductory offer, or one held for a scheduled
-            base price) is a manual action, not an op, so a plan can have no ops and still exit 2 with offers out of step (see{' '}
-            <DocLink to="offers-in-step#manual-actions">Needs manual action</DocLink>).
+            The exit code alone doesn&apos;t tell you:
           </p>
+          <ul>
+            <li>
+              An offer that needs new prices but can&apos;t be re-priced (an offer code, a win-back or introductory offer, or one held for a scheduled
+              base price) is a manual action, not an op: the plan can have no ops and <code>pricingkit plan</code> exits 2 (see{' '}
+              <DocLink to="offers-in-step#manual-actions">Needs manual action</DocLink>).
+            </li>
+            <li>
+              A Google Play region whose price is further from the target than the rule&apos;s <code>deviationThreshold</code> is left out and{' '}
+              <code>pricingkit plan</code> exits 1.
+            </li>
+            <li>
+              Other territories or regions the rule can&apos;t price keep their old offer price and are listed as skipped (<code>skipped</code> in the
+              plan, with a reason such as <code>UNRESOLVED_PRICE_POINT</code>), and the plan can still exit 0.
+            </li>
+          </ul>
           <p>
             With a base-price spec, one plan holds the base-price ops, then offer ops re-derived against the prices that plan sets (not today&apos;s).
             Each offer op lists the base ops of its product it depends on:
