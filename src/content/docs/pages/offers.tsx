@@ -368,7 +368,12 @@ pricingkit plan --spec pricing.json --rules offer-rules.json --out plan.json # b
           <p>
             <code>plan --rules</code> re-derives every <code>syncWithBase</code> offer against the current base prices and plans{' '}
             <code>updateOfferPrices</code> for the ones out of step, for example right after base prices changed.{' '}
-            <strong>A plan with no ops means every synced offer is in step.</strong>
+            <strong>
+              Every synced offer is in step only when the plan has no ops and no manual actions: <code>pricingkit plan</code> then exits 0.
+            </strong>{' '}
+            An offer that needs new prices but can&apos;t be re-priced (an offer code, a win-back or introductory offer, or one held for a scheduled
+            base price) is a manual action, not an op, so a plan can have no ops and still exit 2 with offers out of step (see{' '}
+            <DocLink to="offers-in-step#manual-actions">Needs manual action</DocLink>).
           </p>
           <p>
             With a base-price spec, one plan holds the base-price ops, then offer ops re-derived against the prices that plan sets (not today&apos;s).
