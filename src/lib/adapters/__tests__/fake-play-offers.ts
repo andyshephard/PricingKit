@@ -61,6 +61,8 @@ export class FakePlayOffers {
   pageSize = 100;
   subscription: Record<string, unknown>;
   offers = new Map<string, Resource>();
+  /** Regions beyond the built-in rates, e.g. AR billed in USD now (Play moved it from ARS) */
+  extraRegions: Record<string, { currency: string; perUsd: number }> = {};
   private failures: Array<{ match: (c: FakeCall) => boolean; status: number; tookEffect: boolean }> = [];
 
   constructor() {
@@ -106,6 +108,17 @@ export class FakePlayOffers {
     const plan = (this.subscription.basePlans as Array<Record<string, unknown>>).find((bp) => bp.basePlanId === basePlanId)!;
     const config = (plan.regionalConfigs as Array<{ regionCode: string; price: Money }>).find((c) => c.regionCode === region)!;
     config.price = money(config.price.currencyCode, amount);
+  }
+
+  /** Add a region to a base plan, priced in `currency` (e.g. AR still in ARS after Play moved it to USD) */
+  addBaseRegion(basePlanId: string, region: string, currency: string, amount: string): void {
+    const plan = (this.subscription.basePlans as Array<Record<string, unknown>>).find((bp) => bp.basePlanId === basePlanId)!;
+    (plan.regionalConfigs as unknown[]).push({ regionCode: region, price: money(currency, amount), newSubscriberAvailability: true });
+  }
+
+  /** Each region's billing currency at the current regions version */
+  private liveCurrency(region: string): string | undefined {
+    return (this.extraRegions[region] ?? FX[region])?.currency;
   }
 
   /** The next matching request fails with `status`; with tookEffect it is applied first (a timeout after the write) */
@@ -174,7 +187,7 @@ export class FakePlayOffers {
     if (!from) throw httpError(400, `Unknown currency ${price.currencyCode}`);
     const usd = amountOf(price) / from.perUsd;
     const converted: Record<string, unknown> = {};
-    for (const [region, r] of Object.entries(FX)) {
+    for (const [region, r] of Object.entries({ ...FX, ...this.extraRegions })) {
       converted[region] = { regionCode: region, price: money(r.currency, pretty(r.currency, usd * r.perUsd)), taxAmount: money(r.currency, '0') };
     }
     return { convertedRegionPrices: converted, ...(this.regionsVersion ? { regionVersion: { version: this.regionsVersion } } : {}) };
@@ -188,7 +201,17 @@ export class FakePlayOffers {
     return { subscriptionOffers: page, ...(start + size < all.length ? { nextPageToken: `page-${start + size}` } : {}) };
   }
 
-  private validate(body: Record<string, unknown>): void {
+  private validate(body: Record<string, unknown>, version?: unknown): void {
+    // Play refuses the whole offer when a region is priced in a currency it no longer bills it in
+    for (const phase of (body.phases as Array<{ regionalConfigs: Array<Record<string, unknown>> }>) ?? []) {
+      for (const config of phase.regionalConfigs ?? []) {
+        const priced = (config.price ?? config.absoluteDiscount) as Money | undefined;
+        const expected = this.liveCurrency(config.regionCode as string);
+        if (priced && expected && priced.currencyCode !== expected) {
+          throw httpError(400, `Invalid currency for region code ${config.regionCode} at the specified regions version ${String(version)}. Expected ${expected} but got ${priced.currencyCode}.`);
+        }
+      }
+    }
     const regions = ((body.regionalConfigs as Array<{ regionCode: string }>) ?? []).map((c) => c.regionCode).sort();
     const phases = (body.phases as Array<{ regionalConfigs: Array<{ regionCode: string }> }>) ?? [];
     if (regions.length === 0) throw httpError(400, 'regionalConfigs must contain at least one entry');
@@ -211,7 +234,7 @@ export class FakePlayOffers {
     if (!query['regionsVersion.version']) throw httpError(400, 'regionsVersion.version is required');
     if (!query.offerId || query.offerId !== body.offerId) throw httpError(400, 'offerId query and body differ');
     if (this.offer(basePlanId, body.offerId as string)) throw httpError(409, 'An offer with this ID already exists');
-    this.validate(body);
+    this.validate(body, query['regionsVersion.version']);
     const resource = this.stored(body, 'DRAFT', basePlanId);
     this.offers.set(this.key(basePlanId, resource.offerId), resource);
     return structuredClone(resource);
@@ -226,7 +249,7 @@ export class FakePlayOffers {
       if (body[field] === undefined) delete next[field];
       else next[field] = structuredClone(body[field]);
     }
-    this.validate(next);
+    this.validate(next, query['regionsVersion.version']);
     const stored = this.stored(next, existing.state, existing.basePlanId as string);
     this.offers.set(this.key(existing.basePlanId as string, existing.offerId), stored);
     return structuredClone(stored);

@@ -30,12 +30,15 @@ export {
   getTerritoriesForCurrency,
 } from './territories';
 
+export { inAppPurchasePriceView, type InAppPurchasePriceView } from './iap-price-state';
+
 // Re-export product operations
 export {
   listInAppPurchases,
   getInAppPurchase,
   getBaseTerritoryForProduct,
-  getInAppPurchasePrices,
+  listInAppPurchasePriceEntries,
+  type InAppPurchasePriceEntry,
   getAvailablePricePoints,
   updateInAppPurchasePrice,
   updateInAppPurchasePrices,

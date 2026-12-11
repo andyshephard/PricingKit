@@ -2,8 +2,11 @@ import { googlePlayFetch } from './client';
 import type { RequestContext } from '../utils/request-budget';
 import type { InAppProduct, Money } from './types';
 import type { TokenSource } from '../token-source';
-import { isZeroDecimalCurrency, roundDownToPriceEnding } from '../pricing/rounding';
+import { amountInCurrency, currencyScale, isZeroDecimalCurrency, roundDownToPriceEnding } from '../pricing/rounding';
+import { addDecimal, decimalFromNumber, decimalToMoney, divideDecimal, isNegativeDecimal, moneyToDecimal, multiplyDecimal } from '../pricing/decimal';
 import { assertExpectedPrices } from './expected-prices';
+import { assertRegionCurrencies, explainInvalidCurrency, fetchLiveRegions, type LiveRegions } from './region-currencies';
+import { ApiError } from '../utils/api-error';
 
 // Type for regional pricing config
 interface RegionalPricingConfig {
@@ -43,20 +46,36 @@ interface OneTimeProductListResponse {
 }
 
 /**
- * Fallback regions version, used ONLY when the fetched product has no
- * `regionsVersion` of its own. We always prefer the product's own version so
- * a price edit never silently migrates it onto a newer region set.
+ * The regions version a one-time product PATCH sends. The product's own
+ * version is kept, so an edit never silently moves it onto a newer region set,
+ * unless the edit sets a region in the currency Play bills it in now while
+ * its stored price is in another (a billing currency change being applied):
+ * that needs Play's current version. A product without a version gets Play's
+ * current one; none at all refuses the edit (no hard-coded guess).
  */
-export const FALLBACK_PRODUCT_REGIONS_VERSION = '2022/02';
-
-function resolveRegionsVersion(product: OneTimeProduct, productId: string): string {
-  if (product.regionsVersion?.version) {
-    return product.regionsVersion.version;
+function resolveRegionsVersion(
+  product: OneTimeProduct,
+  stored: RegionalPricingConfig[],
+  configs: RegionalPricingConfig[],
+  changed: ReadonlySet<string>,
+  live: LiveRegions
+): string {
+  const storedCurrency = new Map(stored.map((c) => [c.regionCode, c.price?.currencyCode]));
+  const adoptsNewCurrency = configs.some((c) => {
+    if (!c.regionCode || !changed.has(c.regionCode)) return false;
+    const now = live.currencies[c.regionCode];
+    return Boolean(now) && c.price?.currencyCode === now && storedCurrency.get(c.regionCode) !== undefined && storedCurrency.get(c.regionCode) !== now;
+  });
+  const version = adoptsNewCurrency ? live.version : product.regionsVersion?.version || live.version;
+  if (!version) {
+    throw new ApiError('Google Play reported no regions version, which a one-time product price edit needs; nothing was changed', {
+      status: 422,
+      code: 'NO_REGIONS_VERSION',
+      platform: 'google',
+      retryable: false,
+    });
   }
-  console.warn(
-    `Product ${productId} has no regionsVersion; falling back to ${FALLBACK_PRODUCT_REGIONS_VERSION}`
-  );
-  return FALLBACK_PRODUCT_REGIONS_VERSION;
+  return version;
 }
 
 // Convert Google's OneTimeProduct to our InAppProduct type
@@ -217,7 +236,7 @@ export async function updateInAppProductPrices(
   prices: Record<string, Money>,
   _defaultPrice?: Money,
   ctx: RequestContext = {},
-  options: { expected?: Record<string, Money> } = {}
+  options: { expected?: Record<string, Money | null>; liveRegions?: LiveRegions } = {}
 ): Promise<InAppProduct> {
   // Fetch current product to preserve untouched fields and existing availability.
   const currentProduct = await getInAppProductRaw(tokens, packageName, productId, ctx);
@@ -268,7 +287,7 @@ export async function updateInAppProductPrices(
 
   purchaseOptions[0].regionalPricingAndAvailabilityConfigs = updatedConfigs;
 
-  return patchPurchaseOptions(tokens, packageName, productId, currentProduct, ctx);
+  return patchPurchaseOptions(tokens, packageName, productId, currentProduct, existingConfigs, new Set(Object.keys(prices)), ctx, options.liveRegions);
 }
 
 /**
@@ -285,7 +304,8 @@ export async function deleteRegionPrice(
   packageName: string,
   productId: string,
   regionCode: string,
-  ctx: RequestContext = {}
+  ctx: RequestContext = {},
+  options: { expected?: Record<string, Money | null>; liveRegions?: LiveRegions } = {}
 ): Promise<InAppProduct> {
   const currentProduct = await getInAppProductRaw(tokens, packageName, productId, ctx);
 
@@ -295,6 +315,8 @@ export async function deleteRegionPrice(
   }
 
   const existingConfigs = purchaseOptions[0].regionalPricingAndAvailabilityConfigs || [];
+  // With `expected`: nothing is removed unless those regions still have that price
+  assertExpectedPrices(Object.fromEntries(existingConfigs.filter((c) => c.regionCode).map((c) => [c.regionCode!, c.price as Money | undefined])), options.expected);
   if (!existingConfigs.some(config => config.regionCode === regionCode)) {
     throw Object.assign(
       new Error(`Region ${regionCode} is not configured on product ${productId}`),
@@ -306,7 +328,7 @@ export async function deleteRegionPrice(
     config => config.regionCode !== regionCode
   );
 
-  return patchPurchaseOptions(tokens, packageName, productId, currentProduct, ctx);
+  return patchPurchaseOptions(tokens, packageName, productId, currentProduct, existingConfigs, new Set<string>(), ctx, options.liveRegions);
 }
 
 async function patchPurchaseOptions(
@@ -314,23 +336,39 @@ async function patchPurchaseOptions(
   packageName: string,
   productId: string,
   product: OneTimeProduct,
-  ctx: RequestContext = {}
+  stored: RegionalPricingConfig[],
+  changed: ReadonlySet<string>,
+  ctx: RequestContext = {},
+  liveRegions?: LiveRegions
 ): Promise<InAppProduct> {
+  // One price conversion: Play's current version and each region's billing currency
+  const live = liveRegions ?? (await fetchLiveRegions(tokens, packageName, ctx));
+  const configs = product.purchaseOptions?.[0]?.regionalPricingAndAvailabilityConfigs ?? [];
+  const regionsVersion = resolveRegionsVersion(product, stored, configs, changed, live);
+  // At Play's current version every region must be in the currency Play bills
+  // it in now: refuse naming the region rather than let Google refuse with its
+  // raw "Invalid currency for region code". Older versions can't be judged.
+  if (live.version && regionsVersion === live.version) assertRegionCurrencies(configs, live, changed);
   // Google's discovery doc lists the PATCH path as lowercase `onetimeproducts`,
   // even though every other one-time-product method is camelCase. Don't "fix" this.
-  const response = await googlePlayFetch<OneTimeProduct>(
-    tokens,
-    `/androidpublisher/v3/applications/${encodeURIComponent(packageName)}/onetimeproducts/${encodeURIComponent(productId)}`,
-    {
-      budget: ctx.budget,
-      method: 'PATCH',
-      query: {
-        'regionsVersion.version': resolveRegionsVersion(product, productId),
-        updateMask: 'purchaseOptions',
-      },
-      body: product,
-    }
-  );
+  let response: OneTimeProduct;
+  try {
+    response = await googlePlayFetch<OneTimeProduct>(
+      tokens,
+      `/androidpublisher/v3/applications/${encodeURIComponent(packageName)}/onetimeproducts/${encodeURIComponent(productId)}`,
+      {
+        budget: ctx.budget,
+        method: 'PATCH',
+        query: {
+          'regionsVersion.version': regionsVersion,
+          updateMask: 'purchaseOptions',
+        },
+        body: product,
+      }
+    );
+  } catch (error) {
+    throw explainInvalidCurrency(error);
+  }
 
   const converted = convertOneTimeProduct(response);
   converted.packageName = packageName;
@@ -345,16 +383,15 @@ export function calculateNewPrice(
   if (isNaN(parsedUnits) || !Number.isFinite(parsedUnits)) {
     throw new Error(`Invalid price units value: "${currentPrice.units}"`);
   }
+  if (operation.type === 'percentage') return percentageOf(currentPrice, operation.value ?? 0);
+  if (operation.type === 'fixed' && operation.value !== undefined) return fixedPrice(currentPrice.currencyCode, operation.value);
   const currentAmount = parsedUnits + (currentPrice.nanos ? currentPrice.nanos / 1_000_000_000 : 0);
 
   let newAmount: number;
 
   switch (operation.type) {
     case 'fixed':
-      newAmount = operation.value ?? currentAmount;
-      break;
-    case 'percentage':
-      newAmount = currentAmount * (1 + (operation.value ?? 0) / 100);
+      newAmount = currentAmount;
       break;
     case 'round':
       // Rounds DOWN to the nearest x.<roundTo> at or below the current price
@@ -390,4 +427,31 @@ export function calculateNewPrice(
     units: units.toString(),
     nanos: nanos > 0 ? nanos : undefined,
   };
+}
+
+/**
+ * current x (100 + percent) / 100 in Decimal maths, rounded half-up to the
+ * currency's scale (2 decimals, 0 for JPY, KRW, ...): Play gets an amount it
+ * accepts and the preview shows exactly what is written (9.99 +10% -> 10.99).
+ * The percent itself is taken to 6 decimals.
+ */
+function percentageOf(currentPrice: Money, percent: number): Money {
+  const current = moneyToDecimal(currentPrice.units, currentPrice.nanos);
+  const factor = addDecimal('100', decimalFromNumber(percent, 6));
+  let amount = divideDecimal(multiplyDecimal(current, factor), '100', currencyScale(currentPrice.currencyCode), 'half-up');
+  if (isNegativeDecimal(amount)) amount = '0';
+  const { units, nanos } = decimalToMoney(amount);
+  return { currencyCode: currentPrice.currencyCode, units, nanos };
+}
+
+/**
+ * A fixed price exactly as given, as Decimal (no float maths). More decimals
+ * than the currency has (USD 4.999, JPY 100.5) throws: /api/bulk refuses
+ * those with a 400 before anything is read, so this never rounds silently.
+ */
+function fixedPrice(currencyCode: string, value: number): Money {
+  const fixed = amountInCurrency(value, currencyCode);
+  if ('error' in fixed) throw new Error(fixed.error);
+  const { units, nanos } = decimalToMoney(fixed.amount);
+  return { currencyCode, units, nanos };
 }

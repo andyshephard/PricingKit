@@ -6,7 +6,7 @@ import type { ResolvedPrice, TargetMeasure } from './adapter';
 import type { BasePriceOp } from './changeset';
 import { DEFAULT_PLAY_COMMISSION } from './adapter';
 import { productKey, type ProductPriceState } from './model';
-import { classifyPriceChange, type ConsentContext, type PlayMigrationClass, type PriceChangeClass } from './price-increase';
+import { classifyPriceChange, type ConsentContext, type PlayMigrationClass, type PriceChangeClass, type PriceChangeReferenceData } from './price-increase';
 import type { Decimal } from './decimal';
 
 export interface PriceChangeNote {
@@ -55,8 +55,22 @@ export interface PriceNoteProductInput {
 
 /** Notes for every setPrice / schedulePrice op. `createdAt` dates an immediate change. */
 export function priceChangeNotes(ops: BasePriceOp[], products: PriceNoteProductInput[], createdAt: string): PriceChangeNote[] {
+  return priceChangeNotesWithData(ops, products, createdAt).notes;
+}
+
+/**
+ * The notes, plus the built-in data sets their classes rest on (the App Store
+ * threshold table, the fallback rates for Play's 17 cents a day), so the
+ * planner can record their age (dataFreshness).
+ */
+export function priceChangeNotesWithData(
+  ops: BasePriceOp[],
+  products: PriceNoteProductInput[],
+  createdAt: string
+): { notes: PriceChangeNote[]; referenceData: PriceChangeReferenceData[] } {
   const byKey = new Map(products.map((p) => [productKey(p.state.product), p]));
   const notes: PriceChangeNote[] = [];
+  const referenceData = new Set<PriceChangeReferenceData>();
   for (const op of ops) {
     if ((op.kind !== 'setPrice' && op.kind !== 'schedulePrice') || !op.after) continue;
     const input = byKey.get(productKey(op.target.product));
@@ -77,6 +91,7 @@ export function priceChangeNotes(ops: BasePriceOp[], products: PriceNoteProductI
       ...(op.options?.preserveCurrentPrice !== undefined ? { preserveCurrentPrice: op.options.preserveCurrentPrice } : {}),
       ...(input.consent ? { context: input.consent } : {}),
     });
+    for (const id of c.referenceData ?? []) referenceData.add(id);
     const resolved = input.resolved?.[territory];
     const estimated = Boolean(resolved?.proceedsEstimated);
     const proceedsAfter = op.after.proceeds ?? resolved?.proceeds;
@@ -109,5 +124,5 @@ export function priceChangeNotes(ops: BasePriceOp[], products: PriceNoteProductI
       },
     });
   }
-  return notes;
+  return { notes, referenceData: [...referenceData] };
 }
