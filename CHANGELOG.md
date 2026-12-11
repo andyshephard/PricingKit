@@ -117,6 +117,7 @@ PricingKit has no tagged releases yet; everything below is on its way to `main`.
 
 ### Fixed
 
+- `pricingkit apply` reported a replaced App Store scheduled price as done when deleting the old scheduled price failed (for example a 500 or 403): the op was `ok` with a warning, the run `completed` and the exit code 0, although the old price could still go live. The op now fails, the run is incomplete (exit 1, and `apply --workspace-plan` stops there), the run log records the new price's ID, and a resume reports the two scheduled prices instead of guessing. Delete one of them, then resume.
 - `pricingkit apply` wrote its default run log (`<plan>.run.json`) to the current working directory instead of next to the plan file, so `apply plans/x.json` run from elsewhere left `x.run.json` in the wrong place (and a second apply from another directory didn't see it). It is now written next to the plan. `pricingkit undo`'s default `<plan>.undo.json` had the same problem and is fixed too. `--run-out` and `--out` still resolve against the working directory.
 - A failed Google access-token request is now thrown as a `GooglePlayApiError` (a real `Error`, still `code: 401` with reason `invalidCredentials`, not retried) instead of a plain object, so anything that prints it shows Google's message instead of `[object Object]`.
 - Plan, state and run files that aren't valid JSON are refused with "not valid JSON" only. The parser's message, which can quote the file's contents, is no longer passed on.

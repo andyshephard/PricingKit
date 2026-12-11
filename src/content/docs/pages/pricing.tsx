@@ -192,7 +192,9 @@ export const plans: DocPage = {
             planner skips it and the executor refuses ops on it.
           </li>
           <li>
-            <strong>Safe with scheduled prices.</strong> An App Store scheduled price is deleted only after its replacement exists.
+            <strong>Safe with scheduled prices.</strong> An App Store scheduled price is deleted only after its replacement exists. If that
+            delete fails, the op fails and the run stops incomplete (exit 1): the territory then has two scheduled prices, and
+            you delete one of them before resuming.
           </li>
         </ul>
       ),
