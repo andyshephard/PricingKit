@@ -479,9 +479,10 @@ function recheckNote(op: BasePriceOp, note: PriceChangeNote, createdAt: string) 
   });
   const stored = `${note.classification}${note.ifMigrated ? ` (migrating: ${note.ifMigrated})` : ''}`;
   const recomputed = `${c.classification}${c.ifMigrated ? ` (migrating: ${c.ifMigrated})` : ''}`;
-  const alone = classifyFromOp(op, createdAt)!;
+  // Undefined for one-time products: no subscriber class for the inputs to change
+  const alone = classifyFromOp(op, createdAt);
   return {
-    fromNoteInputs: alone.classification !== c.classification || alone.ifMigrated !== c.ifMigrated,
+    fromNoteInputs: alone !== undefined && (alone.classification !== c.classification || alone.ifMigrated !== c.ifMigrated),
     classification: c.classification as string,
     ifMigrated: c.ifMigrated as string | undefined,
     verified: true,

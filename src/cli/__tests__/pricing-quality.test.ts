@@ -14,7 +14,8 @@ const googlePlayFetch = vi.fn();
 vi.mock('@/lib/google-play/client', () => ({ googlePlayFetch: (...args: unknown[]) => googlePlayFetch(...args) }));
 
 import { FakeAppleServer, SUB_ID } from '@/lib/adapters/__tests__/fake-apple';
-import { canonicalJson, fnv1a64, parseChangeSet, PRICING_SPEC_KIND, type BasePriceOp } from '@/lib/pricing';
+import { canonicalJson, fnv1a64, parseChangeSet, PRICING_SPEC_KIND, type BasePriceOp, type ChangeSet } from '@/lib/pricing';
+import { formatPlanSummary, summarizeChangeSet } from '../commands/diff';
 import { fakeAppleEnv, FakePlay, run, tempDir, throwawayRsaPem } from './fixtures';
 
 const BUNDLE = 'com.example.app';
@@ -133,6 +134,25 @@ describe('existing subscribers in plans and diff', () => {
     expect(edited).not.toMatch(/the plan's note says/);
     expect(edited).toMatch(/1 op: effective \d{4}-\d{2}-\d{2}, billing P1Y, last increase none given/);
     expect(edited).toMatch(/2 ops: effective \d{4}-\d{2}-\d{2}, billing P1Y, last increase 2029-06-01/);
+  });
+
+  it('diff summarizes a Play one-time product setPrice that carries a planner note (no op-only class to compare)', () => {
+    const changeSet = {
+      kind: 'pricingkit.changeset', schemaVersion: 3, id: 'p1', createdAt: '2026-12-11T00:00:00.000Z',
+      app: { platform: 'google', packageName: 'com.example.app' },
+      ops: [{
+        id: 'op-1', kind: 'setPrice', platform: 'google',
+        target: { product: { platform: 'google', type: 'inapp', productId: 'coins' }, territory: 'US' },
+        before: { amount: '0.99', currency: 'USD' }, after: { amount: '1.99', currency: 'USD' }, idempotencyKey: 'x',
+      }],
+      priceChanges: [{ opId: 'op-1', territory: 'US', classification: 'one-time-product', direction: 'increase', reasons: [], inputs: { effectiveDate: '2026-12-11' } }],
+    } as unknown as ChangeSet;
+    const summary = summarizeChangeSet(changeSet);
+    const row = summary.products[0].ops[0];
+    expect(row).toMatchObject({ existingSubscribers: 'one-time-product', existingSubscribersVerified: true });
+    expect(row.existingSubscribersFromNoteInputs).toBeUndefined();
+    expect(summary.noteMismatches).toEqual([]);
+    expect(formatPlanSummary(summary)).toContain('1 op: effective 2026-12-11');
   });
 
   it('maxIncreaseWithoutConsent refuses the plan before writing it; preserving prices passes', async () => {
