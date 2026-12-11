@@ -37,3 +37,42 @@ export function describeStoredCurrencyChange(change: StoredCurrencyChange): stri
 export function regionPriceCurrency(region: string, live: Record<string, string> | undefined, fallback: string): string {
   return live?.[region] ?? fallback;
 }
+
+/**
+ * The currency each region is priced in by a bulk strategy: Play's live
+ * billing currency where known, else the stored price's (the strategy falls
+ * back to its built-in table for the rest). A region Play moved to a new
+ * currency (AR: ARS -> USD) is priced in the new one, never the old.
+ */
+export function billingCurrencies(
+  stored: Record<string, Money | undefined>,
+  live: Record<string, string> | undefined
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [region, money] of Object.entries(stored)) if (money?.currencyCode) out[region] = money.currencyCode;
+  return { ...out, ...(live ?? {}) };
+}
+
+/** Currency-changed regions an edit leaves without a price in the new currency (Google Play refuses the edit until each has one) */
+export function unpricedCurrencyChanges(changes: StoredCurrencyChange[], newPrices: Record<string, Money | undefined>): StoredCurrencyChange[] {
+  return changes.filter((change) => newPrices[change.region]?.currencyCode !== change.to);
+}
+
+/** A /api/bulk preview result's currency-changed regions */
+interface BulkCurrencyChanges {
+  id: string;
+  basePlanId?: string;
+  currencyChanges?: Array<{ regionCode: string; billedIn: string; storedPrice: string; priced: boolean }>;
+}
+
+/** One line per item and currency-changed region of a /api/bulk preview: "premium / monthly · AR: billing now in USD (was ARS 9999), ..." */
+export function currencyChangeLines(preview: BulkCurrencyChanges[]): string[] {
+  return preview.flatMap((r) =>
+    (r.currencyChanges ?? []).map(
+      (c) =>
+        `${r.basePlanId ? `${r.id} / ${r.basePlanId}` : r.id} · ${c.regionCode}: billing now in ${c.billedIn} (was ${c.storedPrice})${
+          c.priced ? `, priced in ${c.billedIn} by this update` : ', not priced in the new currency: item left alone'
+        }`
+    )
+  );
+}

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { describeStoredCurrencyChange, regionPriceCurrency, storedCurrencyChanges } from '../region-currency';
+import { billingCurrencies, currencyChangeLines, describeStoredCurrencyChange, regionPriceCurrency, storedCurrencyChanges, unpricedCurrencyChanges } from '../region-currency';
 
 const live = { US: 'USD', AR: 'USD', BG: 'EUR' };
 
@@ -27,5 +27,39 @@ describe('regionPriceCurrency', () => {
     expect(regionPriceCurrency('AR', live, 'ARS')).toBe('USD');
     expect(regionPriceCurrency('JP', live, 'JPY')).toBe('JPY');
     expect(regionPriceCurrency('AR', undefined, 'ARS')).toBe('ARS');
+  });
+});
+
+describe('billingCurrencies', () => {
+  it("prices a bulk strategy in Play's live currency, not the stored price's", () => {
+    const stored = { AR: { currencyCode: 'ARS', units: '9999' }, JP: { currencyCode: 'JPY', units: '1200' } };
+    expect(billingCurrencies(stored, live)).toEqual({ AR: 'USD', JP: 'JPY', US: 'USD', BG: 'EUR' });
+    expect(billingCurrencies(stored, undefined)).toEqual({ AR: 'ARS', JP: 'JPY' });
+  });
+});
+
+describe('unpricedCurrencyChanges', () => {
+  const changes = storedCurrencyChanges({ AR: { currencyCode: 'ARS', units: '9999' }, BG: { currencyCode: 'BGN', units: '19' } }, live);
+
+  it('lists the currency-changed regions an edit leaves out or prices in the old currency', () => {
+    expect(
+      unpricedCurrencyChanges(changes, { AR: { currencyCode: 'USD', units: '4', nanos: 990000000 }, BG: { currencyCode: 'BGN', units: '20' } }).map((c) => c.region)
+    ).toEqual(['BG']);
+    expect(unpricedCurrencyChanges(changes, {}).map((c) => c.region)).toEqual(['AR', 'BG']);
+  });
+});
+
+describe('currencyChangeLines', () => {
+  it('names each item, region, the new currency and the stored price', () => {
+    expect(
+      currencyChangeLines([
+        { id: 'premium', basePlanId: 'monthly', currencyChanges: [{ regionCode: 'AR', billedIn: 'USD', storedPrice: 'ARS 9999', priced: false }] },
+        { id: 'coins_100', currencyChanges: [{ regionCode: 'AR', billedIn: 'USD', storedPrice: 'ARS 500', priced: true }] },
+        { id: 'other' },
+      ])
+    ).toEqual([
+      'premium / monthly · AR: billing now in USD (was ARS 9999), not priced in the new currency: item left alone',
+      'coins_100 · AR: billing now in USD (was ARS 500), priced in USD by this update',
+    ]);
   });
 });

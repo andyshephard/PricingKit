@@ -1,5 +1,6 @@
 'use client';
 
+import type { ReactNode } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import type { Money } from '@/lib/google-play/types';
 import { describeStoredCurrencyChange, storedCurrencyChanges } from './region-currency';
@@ -9,13 +10,17 @@ import { describeStoredCurrencyChange, storedCurrencyChanges } from './region-cu
  * to USD): their stored price can't be sent back, so every other edit to this
  * product or base plan is refused until each has a price in the new currency.
  * Nothing is priced automatically: the person sets the new price below.
+ * `children` replaces the closing instruction (the bulk modals price the
+ * region in the new currency themselves).
  */
 export function RegionCurrencyNotice({
   prices,
   currencies,
+  children,
 }: {
   prices: Record<string, Money | undefined>;
   currencies: Record<string, string> | undefined;
+  children?: ReactNode;
 }) {
   const changes = storedCurrencyChanges(prices, currencies);
   if (changes.length === 0) return null;
@@ -32,10 +37,12 @@ export function RegionCurrencyNotice({
           </li>
         ))}
       </ul>
+      {children ?? (
       <p className="mt-2">
         Set a new price for {changes.map((c) => c.region).join(', ')} in the new currency below and save it, alone or with other changes.
         Until then Google Play refuses other price edits here. Nothing is converted for you.
       </p>
+      )}
     </div>
   );
 }

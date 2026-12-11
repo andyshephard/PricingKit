@@ -274,6 +274,13 @@ export const plans: DocPage = {
               Undo can&apos;t restore the old currency&apos;s price: the undo plan lists it as not reversible.
             </li>
             <li>
+              The bulk pricing dialog on a product or base plan prices the region in the new currency from the base price and flags its row (
+              <code>ARS → USD</code> in the change column); it won&apos;t open the review while the region is deselected. The bulk update of
+              several products or subscriptions previews each such region (<code>AR: billing now in USD (was ARS 9999)</code>): a percentage or
+              rounding skips it (<code>CURRENCY_CHANGED</code>, either would stay in the old currency), a fixed price prices it only when given in the
+              new currency, and an item that would keep it in the old currency is left alone.
+            </li>
+            <li>
               Any other edit of that product or base plan (editor, bulk update, plan) is refused before anything is sent, with{' '}
               <code>REGION_CURRENCY_CHANGED</code> (409) naming each region, until the region has a price in its new currency. Include it in the same
               edit and the edit goes through.
