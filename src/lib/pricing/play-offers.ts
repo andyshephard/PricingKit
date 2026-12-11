@@ -618,6 +618,30 @@ function makePlayInverse(op: PlayOfferOp, kind: PlayOfferOpKind, before: PlayOff
   return { ...inverse, idempotencyKey: computePlayOfferIdempotencyKey(inverse) };
 }
 
+/** Regions whose price or amount off is in another currency after than before, in any phase */
+function currencyMovedRegions(before: PlayOfferState, after: PlayOfferState): string[] {
+  const out = new Set<string>();
+  after.phases.forEach((phase, i) => {
+    for (const [region, config] of Object.entries(phase.regions)) {
+      const was = before.phases[i]?.regions[region];
+      if (!was || !('currency' in config) || !('currency' in was)) continue;
+      if (was.currency !== config.currency) out.add(region);
+    }
+  });
+  return [...out].sort();
+}
+
+/** `before`, with `regions` priced as in `after` in every phase */
+function keepRegionPrices(before: PlayOfferState, after: PlayOfferState, regions: string[]): PlayOfferState {
+  return {
+    ...before,
+    phases: before.phases.map((phase, i) => ({
+      ...phase,
+      regions: { ...phase.regions, ...Object.fromEntries(regions.filter((r) => after.phases[i]?.regions[r]).map((r) => [r, after.phases[i].regions[r]])) },
+    })),
+  };
+}
+
 /** The op that restores what a Play offer op changed, and what it can't restore */
 export function invertPlayOfferOp(op: PlayOfferOp, history: { failed?: boolean; response?: Record<string, unknown> } = {}): PlayOfferInverse {
   switch (op.kind) {
@@ -649,11 +673,20 @@ export function invertPlayOfferOp(op: PlayOfferOp, history: { failed?: boolean; 
     }
     case 'updateOffer':
     case 'updateOfferPrices': {
+      // Regions the op moved to a new billing currency (Play changed it): their old-currency price can't be sent
+      // back, so undo keeps them at the new price and restores everything else
+      const moved = currencyMovedRegions(op.before!, op.after!);
+      const movedNote = moved.length
+        ? `${moved.join(', ')} ${moved.length > 1 ? 'keep their' : 'keeps its'} new price: the update priced ${moved.length > 1 ? 'them' : 'it'} in the currency Google Play bills ${moved.length > 1 ? 'them' : 'it'} in now, and Play refuses the old-currency price${moved.length > 1 ? 's' : ''}.`
+        : undefined;
+      const target = moved.length ? keepRegionPrices(op.before!, op.after!, moved) : op.before!;
+      if (samePlayOfferContent(target, op.after!) && target.state === op.after!.state) return { notReversible: `${movedNote} Nothing else to undo.` };
       const added = Object.keys(op.after!.regions).filter((r) => !op.before!.regions[r]);
       const kind = op.kind;
+      const caveats = [...(added.length ? [`Undo removes the regions the update added (${added.join(', ')}).`] : []), ...(movedNote ? [movedNote] : [])];
       return {
-        op: makePlayInverse(op, kind === 'updateOfferPrices' && added.length > 0 ? 'updateOffer' : kind, op.after, op.before),
-        ...(added.length ? { caveat: `Undo removes the regions the update added (${added.join(', ')}).` } : {}),
+        op: makePlayInverse(op, kind === 'updateOfferPrices' && added.length > 0 ? 'updateOffer' : kind, op.after, target),
+        ...(caveats.length ? { caveat: caveats.join(' ') } : {}),
       };
     }
     case 'activateOffer':

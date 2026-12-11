@@ -27,6 +27,8 @@ const TERRITORIES: Record<string, { alpha3: string; currency: string; ladder: st
   US: { alpha3: 'USA', currency: 'USD', ladder: ['19.99', '24.99', '29.99', '34.99'] },
   GB: { alpha3: 'GBR', currency: 'GBP', ladder: ['19.99', '24.99', '26.99', '29.99'] },
   DE: { alpha3: 'DEU', currency: 'EUR', ladder: ['19.99', '27.99', '29.99', '31.99'] },
+  // Bulgaria bills in EUR in this fake's live data; PricingKit's built-in table (territories.ts) still says BGN
+  BG: { alpha3: 'BGR', currency: 'EUR', ladder: ['9.99', '10.99', '11.99'] },
 };
 
 export type Call = { method: string; endpoint: string; options: Record<string, unknown> };

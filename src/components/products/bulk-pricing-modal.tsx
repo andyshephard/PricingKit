@@ -28,6 +28,8 @@ import {
 } from '@/components/ui/table';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { ReviewDialog } from '@/components/pricing/review-dialog';
+import { priceWarnings } from '@/components/pricing/price-warnings';
+import { RegionPriceWarnings } from '@/components/pricing/region-price-warnings';
 import { isReviewStale, selectedRegionPrices, STALE_REVIEW_MESSAGE, takeReviewSnapshot, type ReviewSnapshot } from '@/components/pricing/review-snapshot';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -67,6 +69,9 @@ import {
 } from '@/lib/pricing';
 import { useUpdateProductPrices } from '@/hooks/use-products';
 import { apiFetch } from '@/lib/web/client';
+import { useRegionCurrencies } from '@/hooks/use-region-currencies';
+import { RegionCurrencyBadge, RegionCurrencyNotice } from '@/components/pricing/region-currency-notice';
+import { billingCurrencies, describeStoredCurrencyChange, storedCurrencyChanges, unpricedCurrencyChanges } from '@/components/pricing/region-currency';
 
 // Re-exported from shared util for backwards compatibility within this module.
 const getCurrencySymbol = sharedGetCurrencySymbol;
@@ -366,19 +371,17 @@ export function BulkPricingModal({
     return allRegions.map((r) => r.code);
   }, [allRegions]);
 
-  // Extract actual currencies from API (product.prices)
-  // This ensures we use the correct currency that the platform expects for each region
-  const actualCurrencies = useMemo(() => {
-    const currencies: Record<string, string> = {};
-    if (normalizedPrices) {
-      for (const [regionCode, money] of Object.entries(normalizedPrices)) {
-        if (money.currencyCode) {
-          currencies[regionCode] = money.currencyCode;
-        }
-      }
-    }
-    return currencies;
-  }, [normalizedPrices]);
+  // Google Play: each region's billing currency now (live, shared with the
+  // product page). A region Play moved to a new currency (AR: ARS -> USD) is
+  // flagged and priced in the new one, never the stored price's.
+  const liveCurrencies = useRegionCurrencies(platform === 'google').data?.currencies;
+  const googleLive = platform === 'google' ? liveCurrencies : undefined;
+  const currencyChanges = useMemo(() => storedCurrencyChanges(normalizedPrices, googleLive), [normalizedPrices, googleLive]);
+  const changedTo = useMemo(() => new Map(currencyChanges.map((c) => [c.region, c.to])), [currencyChanges]);
+
+  // The currency each region is priced in: Play's live one (Google), else the
+  // stored price's (the strategy's table for regions without either)
+  const actualCurrencies = useMemo(() => billingCurrencies(normalizedPrices, googleLive), [normalizedPrices, googleLive]);
 
   // Calculate preview prices using the user-selected base region + currency.
   const previewPrices = useMemo(() => {
@@ -629,6 +632,16 @@ export function BulkPricingModal({
     // The review lists, and Apply sends, exactly this snapshot
     const snapshot = takeReviewSnapshot(selectedRegionPrices(previewPrices, selectedRegions, appleBaseRegion));
 
+    // Google Play refuses the whole update while a region it moved to a new
+    // currency keeps its old currency's price
+    const unpriced = unpricedCurrencyChanges(currencyChanges, snapshot.prices);
+    if (unpriced.length > 0) {
+      toast.error(`Select ${unpriced.map((c) => c.region).join(', ')}: Google Play refuses this update until ${unpriced.length === 1 ? 'it has' : 'each has'} a price in the new currency`, {
+        description: unpriced.map(describeStoredCurrencyChange).join('; '),
+      });
+      return;
+    }
+
     allRegions.forEach(region => {
       const currentPrice = getCurrentPrice(region.code);
       const newPrice = snapshot.prices[region.code];
@@ -641,7 +654,8 @@ export function BulkPricingModal({
           old: currentPrice ? formatMoney(currentPrice) : 'None',
           new: formatMoney(newPrice),
           isRequired,
-          oldAmount: currentPrice ? moneyToNumber(currentPrice) : null,
+          // No percentage across currencies (ARS 9999 -> USD 4.99)
+          oldAmount: currentPrice && currentPrice.currencyCode === newPrice.currencyCode ? moneyToNumber(currentPrice) : null,
           newAmount: moneyToNumber(newPrice),
         });
       } else {
@@ -1036,6 +1050,15 @@ export function BulkPricingModal({
             </p>
           </div>
 
+          {platform === 'google' && (
+            <RegionCurrencyNotice prices={normalizedPrices} currencies={googleLive}>
+              <p className="mt-2">
+                The preview prices {currencyChanges.map((c) => c.region).join(', ')} in the new currency from the base price. Keep{' '}
+                {currencyChanges.length === 1 ? 'it' : 'them'} selected: Google Play refuses this update while any is still in the old currency.
+              </p>
+            </RegionCurrencyNotice>
+          )}
+
           {/* Preview Table */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
@@ -1165,6 +1188,7 @@ export function BulkPricingModal({
                             <Badge variant="outline">
                               {calculated.regionCode}
                             </Badge>
+                            {changedTo.has(calculated.regionCode) && <RegionCurrencyBadge to={changedTo.get(calculated.regionCode)!} />}
                           </TableCell>
                           <TableCell className="text-sm">
                             <div className="flex flex-col">
@@ -1249,6 +1273,7 @@ export function BulkPricingModal({
                               </TooltipContent>
                             </Tooltip>
                             )}
+                            <RegionPriceWarnings warnings={priceWarnings(calculated)} />
                           </TableCell>
                           {platform === 'apple' && (
                             <TableCell className="text-right text-xs">
@@ -1265,7 +1290,9 @@ export function BulkPricingModal({
                             </TableCell>
                           )}
                           <TableCell className="text-right">
-                            {currentPrice ? (
+                            {currentPrice && currentPrice.currencyCode !== calculated.currencyCode ? (
+                              <span className="text-xs text-change">{currentPrice.currencyCode} → {calculated.currencyCode}</span>
+                            ) : currentPrice ? (
                               <span
                                 className={
                                   calculated.change > 0
@@ -1324,7 +1351,7 @@ export function BulkPricingModal({
             after: item.new,
             beforeAmount: item.oldAmount,
             afterAmount: item.newAmount,
-            note: item.isRequired ? 'Base region' : undefined,
+            note: item.isRequired ? 'Base region' : changedTo.has(item.regionCode) ? `Currency change: billing now in ${changedTo.get(item.regionCode)}` : undefined,
           }))}
           unchangedCount={updateSummary?.staying.length}
           warning={reviewStale ? STALE_REVIEW_MESSAGE : undefined}

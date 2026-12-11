@@ -114,7 +114,7 @@ pricingkit apply offers-plan.json --confirm <hash from diff>`}
               store resource per territory) resume territory by territory, and territories with an overlapping introductory offer are left out.
             </li>
             <li>
-              The planner refuses what App Store Connect would refuse: an 11th promotional offer, changing an existing offer&apos;s duration, mode or
+              The planner refuses what App Store Connect would refuse: an 11th promotional offer on a subscription (counting the ones the same plan creates), changing an existing offer&apos;s duration, mode or
               periods, or re-pricing an offer code or win-back offer.
             </li>
             <li>
