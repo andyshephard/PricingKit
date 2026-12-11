@@ -111,7 +111,7 @@ function BasePlanPricingSection({
   const setBulkPricingOpen = onBulkPricingOpenChange ?? setBulkPricingOpenState;
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
 
-  const deleteMutation = useDeleteBasePlanRegionPrice();
+  const deleteMutation = useDeleteBasePlanRegionPrice('google');
 
   const currentConfigs = useMemo(() => {
     const configs = new Map<string, RegionalBasePlanConfig>();
