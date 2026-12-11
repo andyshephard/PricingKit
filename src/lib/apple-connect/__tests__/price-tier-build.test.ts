@@ -73,13 +73,24 @@ describe('price tier regeneration', () => {
     expect(() => updateTierModuleDate('nothing here', new Date())).toThrow(TierBuildError);
   });
 
-  it('the committed table has the shape the build writes', () => {
-    const data = JSON.parse(readFileSync(join(__dirname, '../price-tier-data.json'), 'utf8')) as Record<string, Array<[number, string]>>;
-    for (const rows of Object.values(data)) {
-      for (const [price, tier] of rows) {
-        expect(typeof price).toBe('number');
-        expect(tier).toMatch(/^\d+$/);
+  // Tens of thousands of rows: checked in a plain loop with one assertion at the end (two
+  // expects per row made this time out under load, PRI-53/56/143), with a generous timeout as well
+  it('the committed table has the shape the build writes', { timeout: 30_000 }, () => {
+    const data = JSON.parse(readFileSync(join(__dirname, '../price-tier-data.json'), 'utf8')) as Record<string, unknown>;
+    const problems: string[] = [];
+    let rowCount = 0;
+    for (const [currency, rows] of Object.entries(data)) {
+      if (!Array.isArray(rows)) {
+        problems.push(`${currency}: not an array`);
+        continue;
       }
+      rows.forEach((row: unknown, i) => {
+        rowCount++;
+        const ok = Array.isArray(row) && row.length === 2 && typeof row[0] === 'number' && typeof row[1] === 'string' && /^\d+$/.test(row[1]);
+        if (!ok && problems.length < 20) problems.push(`${currency} row ${i}: ${JSON.stringify(row)}`);
+      });
     }
+    expect(problems).toEqual([]);
+    expect(rowCount).toBeGreaterThan(0);
   });
 });
