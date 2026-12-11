@@ -117,6 +117,7 @@ PricingKit has no tagged releases yet; everything below is on its way to `main`.
 
 ### Fixed
 
+- **Custom multipliers are no longer raised to an index minimum price.** The `custom` strategy used to lift a territory's price to the built-in PPP index's minimum without saying so (a 0.99 USD base with `TR: 0.3` became 19 TRY instead of 12.89 TRY), in plans and in the web bulk pricing dialogs. Your table is now the price. The PPP, Big Mac, Netflix and direct strategies still keep the minimum, and a plan now warns when it raised a price (`Raised to the minimum price 19.00 TRY (was 4.34 TRY)`).
 - `pricingkit apply` wrote its default run log (`<plan>.run.json`) to the current working directory instead of next to the plan file, so `apply plans/x.json` run from elsewhere left `x.run.json` in the wrong place (and a second apply from another directory didn't see it). It is now written next to the plan. `pricingkit undo`'s default `<plan>.undo.json` had the same problem and is fixed too. `--run-out` and `--out` still resolve against the working directory.
 - A failed Google access-token request is now thrown as a `GooglePlayApiError` (a real `Error`, still `code: 401` with reason `invalidCredentials`, not retried) instead of a plain object, so anything that prints it shows Google's message instead of `[object Object]`.
 - Plan, state and run files that aren't valid JSON are refused with "not valid JSON" only. The parser's message, which can quote the file's contents, is no longer passed on.

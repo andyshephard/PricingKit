@@ -88,6 +88,11 @@ export const pricingStrategies: DocPage = {
               The built-in indexes and fallback exchange rates make a plan reproducible offline. <code>exchangeRates</code> (units per US dollar, for
               example <code>{'{ "EUR": "0.92" }'}</code>) overrides rates, and <code>exchangeRatesAsOf</code> dates them.
             </li>
+            <li>
+              <code>ppp</code>, <code>bigmac</code>, <code>netflix</code> and <code>direct</code> never go below the built-in index&apos;s minimum
+              price for a territory (in its local currency, converted when the territory bills in another). A price raised to it gets a plan warning
+              such as <code>Raised to the minimum price 19.00 TRY (was 4.34 TRY)</code>. <code>custom</code> has no minimum.
+            </li>
           </ul>
         </>
       ),
@@ -100,7 +105,7 @@ export const pricingStrategies: DocPage = {
           <p>
             The <code>custom</code> strategy prices each territory as the base price converted to its currency, times{' '}
             <code>multipliers[territory] / multipliers[base territory]</code> (the base territory&apos;s own defaults to 1). Multipliers must be between
-            0.01 and 10.
+            0.01 and 10. The result is never raised to an index minimum price: the table is the price you get.
           </p>
           <CodeBlock
             example
