@@ -4,7 +4,9 @@ import { requireAppleAuth } from '@/middleware/auth';
 import {
   getInAppPurchase,
   getBaseTerritoryForProduct,
-  getInAppPurchasePrices,
+  listInAppPurchasePriceEntries,
+  inAppPurchasePriceView,
+  type NormalizedAppleProduct,
   replaceInAppPurchaseManualPrices,
   toAppleTerritoryId,
   resolvePPPPricesToPricePoints,
@@ -19,6 +21,27 @@ import {
 } from '@/lib/validation';
 import { RequestBudget } from '@/lib/utils/request-budget';
 import { rejectCrossSite, readJsonBody, LARGE_BODY_LIMIT } from '@/lib/request-guard';
+import type { RequestContext } from '@/lib/utils/request-budget';
+
+// Prices and base territory through the strict reader (every page, territory,
+// price point and currency from relationships only): current and scheduled
+// prices apart, unreadable ones listed in priceProblems rather than guessed
+async function readPricesInto(
+  connection: Parameters<typeof getInAppPurchase>[0],
+  product: NormalizedAppleProduct,
+  ctx: RequestContext = {}
+): Promise<void> {
+  const [{ entries, warnings }, baseTerritory] = await Promise.all([
+    listInAppPurchasePriceEntries(connection, product.id, ctx),
+    getBaseTerritoryForProduct(connection, product.id, ctx),
+  ]);
+  const view = inAppPurchasePriceView(entries, warnings, new Date().toISOString().slice(0, 10));
+  if (view.priceProblems.length > 0) console.error('Apple in-app purchase: unreadable prices:', view.priceProblems);
+  product.prices = view.prices;
+  product.scheduledPrices = view.scheduledPrices;
+  if (view.priceProblems.length > 0) product.priceProblems = view.priceProblems;
+  product.baseTerritory = baseTerritory ?? undefined;
+}
 
 // GET /api/apple/products/[id] - Get a single product with prices
 export async function GET(
@@ -54,13 +77,7 @@ export async function GET(
       );
     }
 
-    // Fetch prices and base territory in parallel
-    const [prices, baseTerritory] = await Promise.all([
-      getInAppPurchasePrices(connection, product.id),
-      getBaseTerritoryForProduct(connection, product.id),
-    ]);
-    product.prices = prices;
-    product.baseTerritory = baseTerritory ?? undefined;
+    await readPricesInto(connection, product);
 
     return NextResponse.json({ product });
   } catch (error) {
@@ -263,14 +280,7 @@ export async function PATCH(
     let refreshError: string | undefined;
     try {
       updatedProduct = await getInAppPurchase(connection, productId, ctx);
-      if (updatedProduct) {
-        const [updatedPrices, updatedBaseTerritory] = await Promise.all([
-          getInAppPurchasePrices(connection, updatedProduct.id, ctx),
-          getBaseTerritoryForProduct(connection, updatedProduct.id, ctx),
-        ]);
-        updatedProduct.prices = updatedPrices;
-        updatedProduct.baseTerritory = updatedBaseTerritory ?? undefined;
-      }
+      if (updatedProduct) await readPricesInto(connection, updatedProduct, ctx);
     } catch (error) {
       console.error('Error refreshing Apple product after update:', error);
       updatedProduct = null;

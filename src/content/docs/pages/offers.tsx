@@ -114,7 +114,7 @@ pricingkit apply offers-plan.json --confirm <hash from diff>`}
               store resource per territory) resume territory by territory, and territories with an overlapping introductory offer are left out.
             </li>
             <li>
-              The planner refuses what App Store Connect would refuse: an 11th promotional offer, changing an existing offer&apos;s duration, mode or
+              The planner refuses what App Store Connect would refuse: an 11th promotional offer on a subscription (counting the ones the same plan creates), changing an existing offer&apos;s duration, mode or
               periods, or re-pricing an offer code or win-back offer.
             </li>
             <li>
@@ -368,7 +368,9 @@ pricingkit plan --spec pricing.json --rules offer-rules.json --out plan.json # b
           <p>
             <code>plan --rules</code> re-derives every <code>syncWithBase</code> offer against the current base prices and plans{' '}
             <code>updateOfferPrices</code> for the ones out of step, for example right after base prices changed.{' '}
-            <strong>A plan with no ops means every synced offer is in step.</strong>
+            <strong>A plan with no ops and no manual actions means every synced offer is in step.</strong> A territory the rule can&apos;t price (no
+            readable base price, price points in another currency, no price point below the base) keeps its offer price and is listed as a
+            <code>RULE_NOT_APPLICABLE</code> manual action naming it, so the plan exits 2 rather than 0.
           </p>
           <p>
             With a base-price spec, one plan holds the base-price ops, then offer ops re-derived against the prices that plan sets (not today&apos;s).

@@ -174,6 +174,8 @@ export interface AppleInAppPurchaseInput {
   productId: string;
   baseTerritory?: string;
   prices: Record<string, AppleProductPrice>;
+  /** Future prices by territory (one per territory, from the strict reader) */
+  scheduledPrices?: Record<string, AppleProductPrice>;
 }
 
 export function appleInAppPurchaseToExport(
@@ -192,7 +194,7 @@ export function appleInAppPurchaseToExport(
       storeId: product.id,
       ...(product.baseTerritory ? { baseTerritory: toAlpha2(product.baseTerritory) } : {}),
     },
-    prices: applePricesToExport(product.prices, undefined),
+    prices: applePricesToExport(product.prices, product.scheduledPrices),
   };
 }
 

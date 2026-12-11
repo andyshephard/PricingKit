@@ -54,6 +54,7 @@ import {
   type PlayPhaseRegionPrice,
   type PlayTargeting,
 } from './play-offers';
+import { describeCurrencyChange, territoryCurrencyChange } from './currency-change';
 import { currencyScale } from './rounding';
 import { deviationRatio } from './snap';
 
@@ -161,6 +162,8 @@ export function playPercentTargets(input: Pick<PlayDerivationInput, 'pricing' | 
   for (const region of playDerivationRegions(input)) {
     const current = input.base.territories[region]?.current;
     if (!current || input.base.territories[region]?.problems?.current) continue;
+    // Billed in a new currency now: no target in the old one (the derivation says why)
+    if (territoryCurrencyChange(input.base.territories[region])) continue;
     out[region] = { currency: current.currency, amount: roundDecimal(exactTarget(current.amount, factor), currencyScale(current.currency) + 2) };
   }
   return out;
@@ -237,6 +240,24 @@ export function derivePlayPhasePrices(input: PlayDerivationInput): PlayPreviewRo
     const scale = currencyScale(currency);
     row.currency = currency;
     row.basePrice = current;
+    // The store moved the region to a new billing currency and the base plan
+    // still has its old-currency price: an amount in either currency would be
+    // a guess, and Play refuses the old one at the current regions version.
+    const moved = territoryCurrencyChange(state);
+    if (moved && pricing.type !== 'free' && pricing.type !== 'play.relativeDiscount') {
+      row.currency = moved.to;
+      row.flags.push(
+        flag(
+          'CURRENCY_MISMATCH',
+          'error',
+          `${describeCurrencyChange(moved)}. The base plan has no ${moved.to} price yet, so the offer can't be priced here: re-price the base plan in ${moved.to} first (pricingkit plan with a ${moved.to} target for ${region}), then plan the offer again`
+        )
+      );
+      return row;
+    }
+    if (moved) {
+      row.flags.push(flag('CURRENCY_MISMATCH', 'warning', `${describeCurrencyChange(moved)}. The base plan still has its ${moved.from} price; Play refuses other edits to the base plan until it has a ${moved.to} one (pricingkit plan)`));
+    }
     if (ratio) row.proratedBase = divideDecimal(multiplyDecimal(current, String(ratio.numerator)), String(ratio.denominator), TARGET_SCALE);
     else row.flags.push(flag('SPAN_NOT_COMPARABLE', 'warning', `A ${input.phase.duration} phase can't be compared with the ${input.billingPeriod} base price over the same time; the estimate is left out`));
 
@@ -329,6 +350,50 @@ export function derivePlayPhasePrices(input: PlayDerivationInput): PlayPreviewRo
   });
 }
 
+/** An offer region priced in a currency Play no longer bills the region in */
+export interface PlayOfferCurrencyMismatch {
+  region: string;
+  /** 1-based phase */
+  phase: number;
+  /** The currency of the offer's price or amount off */
+  currency: string;
+  /** The currency Play bills the region in now */
+  expected: string;
+  amount: Decimal;
+}
+
+/**
+ * Regions of `offer` whose price or amount off is in another currency than
+ * the one Play bills the region in now (`base.territories[r].currency`, read
+ * from Play's live data). Play refuses the whole offer when one is sent at
+ * the current regions version. Regions the base state doesn't know are not
+ * judged.
+ */
+export function playOfferCurrencyMismatches(offer: PlayOfferState, base: ProductPriceState): PlayOfferCurrencyMismatch[] {
+  const out: PlayOfferCurrencyMismatch[] = [];
+  offer.phases.forEach((phase, i) => {
+    for (const region of Object.keys(phase.regions).sort()) {
+      const config = phase.regions[region];
+      if (config.type !== 'price' && config.type !== 'absoluteDiscount') continue;
+      const expected = base.territories[region]?.currency;
+      if (expected && expected !== config.currency) out.push({ region, phase: i + 1, currency: config.currency, expected, amount: config.amount });
+    }
+  });
+  return out;
+}
+
+/** "AR: billing now in USD (the offer has ARS 4999 in phase 1)" for each mismatch */
+export function describePlayOfferCurrencyMismatches(mismatches: PlayOfferCurrencyMismatch[]): string {
+  return mismatches.map((m) => `${m.region}: billing now in ${m.expected} (the offer has ${m.currency} ${m.amount} in phase ${m.phase})`).join('; ');
+}
+
+/** The base state as stored: each region's currency is the one its price is in (for a pinned older regions version) */
+function storedCurrencies(base: ProductPriceState): ProductPriceState {
+  const territories: ProductPriceState['territories'] = {};
+  for (const [region, state] of Object.entries(base.territories)) territories[region] = state.current ? { ...state, currency: state.current.currency } : state;
+  return { ...base, territories };
+}
+
 // ---------------------------------------------------------------------------
 // Planning from specs
 
@@ -364,6 +429,12 @@ export interface PlayOfferPlanInput {
   snapped?: PlayDerivationInput['snapped'];
   /** regionsVersion.version for create and patch (spec.play.regionsVersion wins) */
   regionsVersion?: string;
+  /**
+   * Play's current regions version, the one `base`'s region currencies
+   * (`territories[r].currency`) were read at. When the spec pins another
+   * version, region currencies aren't checked against Play's current ones.
+   */
+  currentRegionsVersion?: string;
   deviationThreshold?: Decimal;
 }
 
@@ -466,6 +537,13 @@ function planPlayOne(input: PlayOfferPlanInput): { entry: OfferPlanEntry; op?: O
   const regionsVersion = spec.play?.regionsVersion ?? input.regionsVersion;
   if (!regionsVersion) return refuse('MISSING_SETTINGS', "Play needs a regionsVersion to create or change an offer and none could be read; set play.regionsVersion in the spec (the version your base plan's regions use, e.g. \"2025/03\")");
 
+  // Region currencies are known for Play's current regions version only
+  const pinnedOther = input.currentRegionsVersion !== undefined && regionsVersion !== input.currentRegionsVersion;
+  const base = pinnedOther ? storedCurrencies(input.base) : input.base;
+  if (pinnedOther) {
+    entry.warnings.push(`play.regionsVersion ${regionsVersion} is not Play's current regions version (${input.currentRegionsVersion}); region billing currencies are not checked against it, so Play refuses the offer if a region's currency differs at ${regionsVersion}.`);
+  }
+
   const phase = playSpecPhase(spec);
   const pricing = spec.pricing as PlayPhasePricing;
   const problem = playPricingProblem(pricing, phase, input.billingPeriod);
@@ -476,7 +554,7 @@ function planPlayOne(input: PlayOfferPlanInput): { entry: OfferPlanEntry; op?: O
     pricing,
     phase,
     billingPeriod: input.billingPeriod,
-    base: input.base,
+    base,
     territories: spec.territories,
     ...(input.snapped ? { snapped: input.snapped } : {}),
     ...(spec.play?.deviationThreshold ?? input.deviationThreshold ? { deviationThreshold: spec.play?.deviationThreshold ?? input.deviationThreshold } : {}),
@@ -549,6 +627,7 @@ function planPlayOne(input: PlayOfferPlanInput): { entry: OfferPlanEntry; op?: O
     regions: { ...target.regions, ...current.regions },
   };
   entry.play = previewOf(merged, rows, regionsVersion, current);
+  const stale = playOfferCurrencyMismatches(merged, base);
   const { added, removed } = entry.play.tagChanges;
   if (removed.length > 0 && !spec.play?.allowTagRemoval) {
     return refuse(
@@ -560,6 +639,9 @@ function planPlayOne(input: PlayOfferPlanInput): { entry: OfferPlanEntry; op?: O
   for (const tag of added) entry.warnings.push(`adds tag ${tag}`);
   if (entry.play.eligibilityChange) entry.warnings.push(`eligibility ${entry.play.eligibilityChange.from} → ${entry.play.eligibilityChange.to}`);
   if (samePlayOfferContent(current, merged)) {
+    if (stale.length > 0) {
+      entry.warnings.push(`${describePlayOfferCurrencyMismatches(stale)}. Google Play bills these regions in a new currency now; any later change to this offer's prices needs a price in it there first.`);
+    }
     if (target.state === 'ACTIVE' && current.state !== 'ACTIVE') {
       entry.action = 'activate';
       entry.play.state = 'ACTIVE';
@@ -570,6 +652,14 @@ function planPlayOne(input: PlayOfferPlanInput): { entry: OfferPlanEntry; op?: O
     entry.action = 'none';
     for (const r of ok) skipped.push({ product, territory: r.region, offerKey: spec.id, reason: 'ALREADY_AT_TARGET' });
     return { entry, skipped, warnings: entry.warnings };
+  }
+  // A patch sends every region of the offer: one kept in a currency Play no longer bills it in fails the whole patch
+  if (stale.length > 0) {
+    const regions = [...new Set(stale.map((m) => m.region))];
+    return refuse(
+      'REGION_CURRENCY_CHANGED',
+      `Google Play bills ${regions.join(', ')} in a new currency now, and the Play offer "${spec.id}" still prices ${regions.length > 1 ? 'them' : 'it'} in the old one: ${describePlayOfferCurrencyMismatches(stale)}. A change sends the whole offer, so Play would refuse it. Re-price the base plan in the new currency first (pricingkit plan), then include ${regions.join(', ')} in this spec's territories so the offer gets a price in it.`
+    );
   }
   const pricesOnly = sameTargeting(current.targeting, targeting) && added.length === 0 && removed.length === 0;
   if (!pricesOnly) {
