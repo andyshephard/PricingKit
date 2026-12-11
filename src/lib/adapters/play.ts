@@ -80,7 +80,7 @@ import {
 import { deleteBasePlanRegionPrice, getSubscription, updateBasePlanPrices } from '@/lib/google-play/subscriptions';
 import { deleteRegionPrice, getInAppProductRaw, updateInAppProductPrices } from '@/lib/google-play/products';
 import { convertRegionPrices, type ConvertRegionPricesResponse } from '@/lib/google-play/pricing';
-import { fetchLiveRegions, type LiveRegions } from '@/lib/google-play/region-currencies';
+import { assertRegionCurrencies, explainInvalidCurrency, fetchLiveRegions, REGION_CURRENCY_CHANGED, type LiveRegions } from '@/lib/google-play/region-currencies';
 import { ApiError, getErrorStatus } from '@/lib/utils/api-error';
 import { isBudgetExceeded, type RequestBudget } from '@/lib/utils/request-budget';
 
@@ -491,7 +491,9 @@ export class PlayAdapter implements PlatformAdapter {
         const targets = playPercentTargets({ pricing: spec.pricing as PlayPhasePricing, phase: playSpecPhase(spec), billingPeriod: data.billingPeriod, base: data.base, territories: spec.territories });
         snapped = await this.snap(product, targets);
       }
-      const regionsVersion = spec.play?.regionsVersion ?? (await this.fetchRegionsVersion());
+      // fetchState already read Play's live regions (version and currencies): no extra request
+      const currentRegionsVersion = await this.fetchRegionsVersion();
+      const regionsVersion = spec.play?.regionsVersion ?? currentRegionsVersion;
       inputs.push({
         spec,
         billingPeriod: data.billingPeriod,
@@ -499,6 +501,7 @@ export class PlayAdapter implements PlatformAdapter {
         existing: data.offers,
         ...(snapped ? { snapped } : {}),
         ...(regionsVersion ? { regionsVersion } : {}),
+        ...(currentRegionsVersion ? { currentRegionsVersion } : {}),
         ...(input.deviationThreshold ? { deviationThreshold: input.deviationThreshold } : {}),
       });
     }
@@ -586,17 +589,61 @@ export class PlayAdapter implements PlatformAdapter {
    */
   offerRequestsNeeded(op: AnyOfferOp, context: OfferApplyContext): number {
     if (!isPlayOfferOp(op)) return 1;
+    // Creates and patches check region currencies against Play's live ones first (one read, once per adapter)
+    const live = this.liveRegionsRead ? 0 : 1;
+    if (op.kind === 'updateOffer' || op.kind === 'updateOfferPrices') return 1 + live;
     if (op.kind !== 'createOffer') return 1;
     if (context.pending?.includes('activate')) return 1;
-    return op.after?.state === 'ACTIVE' ? 3 : 2;
+    return (op.after?.state === 'ACTIVE' ? 3 : 2) + live;
   }
 
   async applyOffer(op: AnyOfferOp, context: OfferApplyContext): Promise<OpResponse> {
     if (!isPlayOfferOp(op)) throw unsupported('The Play adapter applies Google Play offer ops only');
+    const sendsRegions = op.kind === 'updateOffer' || op.kind === 'updateOfferPrices' || (op.kind === 'createOffer' && !context.pending?.includes('activate'));
+    if (sendsRegions) await this.assertOfferCurrencies(op);
     try {
       return await this.applyPlayOffer(op, context);
     } catch (error) {
-      throw explainPlayOfferRefusal(error, op);
+      // Google's raw "Invalid currency for region code AR ..." names the region instead, keeping what was
+      // sent and the client's attempt count (toOpError reads attempts one cause deep: a retried write is never "refused")
+      const explained = explainInvalidCurrency(error);
+      if (explained !== error) {
+        const { partialResponse, attempts } = (error ?? {}) as { partialResponse?: unknown; attempts?: unknown };
+        if (partialResponse) Object.assign(explained as object, { partialResponse });
+        if (typeof attempts === 'number') Object.assign(explained as object, { attempts });
+      }
+      throw explainPlayOfferRefusal(explained, op);
+    }
+  }
+
+  /**
+   * Refuse, before sending, an offer create or patch that would send a region
+   * in a currency Play no longer bills it in at the regions version sent
+   * (Play would refuse the whole offer). Checked only when the op sends Play's
+   * current regions version: the live currencies are for that version.
+   */
+  private async assertOfferCurrencies(op: PlayOfferOp): Promise<void> {
+    const after = op.after;
+    if (!after) return;
+    const live = await this.liveRegions();
+    if (!live.version || op.regionsVersion !== live.version) return;
+    const configs = after.phases.flatMap((phase) =>
+      Object.entries(phase.regions).flatMap(([regionCode, config]) =>
+        config.type === 'price' || config.type === 'absoluteDiscount' ? [{ regionCode, price: toMoney(config.currency, config.amount) }] : []
+      )
+    );
+    const changed = new Set(op.before ? changedPlayRegions(op.before, after) : Object.keys(after.regions));
+    try {
+      assertRegionCurrencies(configs, live, changed);
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+      throw new ApiError(`The Play offer "${op.target.offer.key}" was not sent. ${error.message}`, {
+        status: error.status,
+        ...(error.code !== undefined ? { code: error.code } : {}),
+        platform: 'google',
+        retryable: false,
+        details: error.details,
+      });
     }
   }
 
@@ -691,7 +738,9 @@ const PLAY_VERBS: Record<PlayOfferOp['kind'], string> = {
   deleteOffer: 'delete',
 };
 
-function playRefusalHint(op: PlayOfferOp, status: number | undefined): string | undefined {
+function playRefusalHint(op: PlayOfferOp, status: number | undefined, code?: string): string | undefined {
+  // The message already names the regions and what to do
+  if (code === REGION_CURRENCY_CHANGED) return undefined;
   if (status !== 400 && status !== 409 && status !== 412 && status !== 422) return undefined;
   switch (op.kind) {
     case 'createOffer':
@@ -713,7 +762,7 @@ function playRefusalHint(op: PlayOfferOp, status: number | undefined): string | 
  */
 export function explainPlayOfferRefusal(error: unknown, op: PlayOfferOp): unknown {
   if (isBudgetExceeded(error) || !(error instanceof ApiError) || error.code === 'UNSUPPORTED_OPERATION') return error;
-  const hint = playRefusalHint(op, error.status);
+  const hint = playRefusalHint(op, error.status, typeof error.code === 'string' ? error.code : undefined);
   const explained = new ApiError(`Google Play refused to ${PLAY_VERBS[op.kind]} the Play offer "${op.target.offer.key}": ${error.message}${hint ? `. ${hint}.` : ''}`, {
     status: error.status,
     ...(error.code !== undefined ? { code: error.code } : {}),
