@@ -50,7 +50,7 @@ vi.mock('@/lib/adapters/play', () => ({
 vi.mock('@/lib/apple-connect', () => ({
   getInAppPurchase: vi.fn(),
   getBaseTerritoryForProduct: vi.fn(),
-  getInAppPurchasePrices: vi.fn(),
+  listInAppPurchasePriceEntries: vi.fn(),
   getSubscription: google.appleSubscription,
   getSubscriptionById: vi.fn(),
   getSubscriptionPrices: vi.fn(),

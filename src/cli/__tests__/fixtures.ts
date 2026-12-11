@@ -124,6 +124,8 @@ type Money = { currencyCode: string; units: string; nanos?: number };
 const REGIONS: Record<string, { currency: string; perUsd: number }> = {
   US: { currency: 'USD', perUsd: 1 },
   GB: { currency: 'GBP', perUsd: 0.8 },
+  // Play bills Argentina in USD now (ARS before regions version 2025/03)
+  AR: { currency: 'USD', perUsd: 1 },
 };
 
 function money(currency: string, amount: number): Money {
