@@ -88,6 +88,12 @@ export const pricingStrategies: DocPage = {
               The built-in indexes and fallback exchange rates make a plan reproducible offline. <code>exchangeRates</code> (units per US dollar, for
               example <code>{'{ "EUR": "0.92" }'}</code>) overrides rates, and <code>exchangeRatesAsOf</code> dates them.
             </li>
+            <li>
+              <code>ppp</code>, <code>bigmac</code>, <code>netflix</code> and <code>direct</code> never go below the built-in index&apos;s minimum
+              price for a territory (in its local currency, converted when the territory bills in another). A price raised to it gets a plan warning
+              such as <code>Raised to the minimum price 19.00 TRY (was 4.34 TRY)</code>, also shown under the new price in the web bulk pricing
+              dialogs&apos; preview. <code>custom</code> has no minimum.
+            </li>
           </ul>
         </>
       ),
@@ -100,7 +106,7 @@ export const pricingStrategies: DocPage = {
           <p>
             The <code>custom</code> strategy prices each territory as the base price converted to its currency, times{' '}
             <code>multipliers[territory] / multipliers[base territory]</code> (the base territory&apos;s own defaults to 1). Multipliers must be between
-            0.01 and 10.
+            0.01 and 10. The result is never raised to an index minimum price: the table is the price you get.
           </p>
           <CodeBlock
             example
@@ -176,7 +182,8 @@ export const plans: DocPage = {
           <li>
             <strong>Idempotent.</strong> Before writing, PricingKit reads each product and compares every territory with its op: one already at{' '}
             <code>after</code> is skipped, one at <code>before</code> is applied, anything else fails with <code>STATE_CHANGED</code> and nothing is
-            sent. Applying a plan twice changes nothing the second time.
+            sent. On Google Play the write checks again on its own read just before sending: a price changed in the meantime fails with{' '}
+            <code>PRICE_CHANGED</code> and nothing is sent. Applying a plan twice changes nothing the second time.
           </li>
           <li>
             <strong>Resumable.</strong> The run log is saved before every write (marking the op as attempted) and after it, so a log saved before a
@@ -192,7 +199,9 @@ export const plans: DocPage = {
             planner skips it and the executor refuses ops on it.
           </li>
           <li>
-            <strong>Safe with scheduled prices.</strong> An App Store scheduled price is deleted only after its replacement exists.
+            <strong>Safe with scheduled prices.</strong> An App Store scheduled price is deleted only after its replacement exists. If that
+            delete fails, the op fails and the run stops incomplete (exit 1): the territory then has two scheduled prices, and
+            you delete one of them before resuming.
           </li>
         </ul>
       ),
@@ -205,7 +214,9 @@ export const plans: DocPage = {
           <p>
             <code>pricingkit undo &lt;plan.json&gt; &lt;run.json&gt;</code> writes the plan that reverses a run, newest first, from the{' '}
             <code>before</code> prices. It is itself a plan to review and apply. It runs offline and lists what can&apos;t be reversed: the App Store
-            can&apos;t remove a territory&apos;s current price, so an op that added one is not reversible; redeemed offer codes stay redeemed.
+            can&apos;t remove a territory&apos;s current price, so an op that added one is not reversible; redeemed offer codes stay redeemed. An App
+            Store scheduled-price replacement whose delete failed (anything but a 404) is listed too: the territory holds two scheduled
+            prices, so delete one of them in App Store Connect before applying the undo, which refuses the territory as changed until then.
           </p>
           <p>
             Undo also reverts ops that failed after being sent, since a store write that answered with an error may have taken effect; if it
@@ -227,13 +238,76 @@ export const plans: DocPage = {
           <p>
             Google Play bulk updates are two requests: a preview (<code>dryRun: true</code>) that writes nothing, then the update carrying the
             previewed prices (<code>expectedPrices</code>). A region whose price changed in between is left alone and reported, and the write
-            re-checks the previewed prices against a fresh read just before sending (<code>PRICE_CHANGED</code>). &quot;Set fixed price&quot; names its
-            currency and changes only regions billed in it: it is never converted. Items selected twice, or a subscription and one of its base plans,
+            re-checks the previewed prices against a fresh read just before sending (<code>PRICE_CHANGED</code>). A percentage change is rounded half-up to the currency&apos;s decimals (USD 9.99 +10% is USD 10.99; whole
+            numbers for JPY, KRW and other zero-decimal currencies). &quot;Set fixed price&quot; names its
+            currency and changes only regions billed in it: it is never converted. A fixed price with more decimals than its currency has (USD 4.999, JPY 100.5) is
+            refused, not rounded. Items selected twice, or a subscription and one of its base plans,
             write each base plan once, and the results list what was left out.
           </p>
           <p>
             The web app keeps nothing server-side and can&apos;t resume or undo a run. The offer dialog offers its plan and run log for download so the
             command line can; for everything else, use plans and the command line when you need resume and undo.
+          </p>
+        </>
+      ),
+    },
+    {
+      id: 'billing-currency-changes',
+      title: 'When a store changes a region\'s currency',
+      body: (
+        <>
+          <p>
+            Stores sometimes move a region to a new billing currency (Google Play moved Argentina from ARS to USD). PricingKit reads each
+            region&apos;s currency from the store&apos;s live data every time, so nothing needs updating when that happens: on Google Play from a
+            read-only price conversion, on the App Store from each territory&apos;s price points. Its built-in region tables are only a fallback.
+          </p>
+          <p>
+            A Google Play price still stored in the old currency can&apos;t be sent back, and Play refuses every edit that includes it. PricingKit
+            never converts it for you:
+          </p>
+          <ul>
+            <li>
+              The product and base plan pages flag the region, e.g. <code>AR: billing now in USD (was ARS 9999)</code>. A new price you type for it is
+              in the new currency, and the pending change says <em>Currency change: ARS to USD</em> until you save it.
+            </li>
+            <li>
+              <code>pricingkit plan</code> prices it in the new currency from a strategy, or from a fixed price that names the currency (
+              <code>{'{ "amount": "4.99", "currency": "USD" }'}</code>; a bare amount or <code>percentOfCurrent</code> is skipped with{' '}
+              <code>CURRENCY_MISMATCH</code>, since either would mean the old currency). The op goes from <code>9999 ARS</code> to{' '}
+              <code>4.99 USD</code>, <code>diff</code> shows <code>currency ARS -&gt; USD</code> and a warning naming the region, and{' '}
+              <code>apply</code> writes it only with the plan&apos;s hash. A plan that leaves the region out warns that it still needs a price.
+              Undo can&apos;t restore the old currency&apos;s price: the undo plan lists it as not reversible.
+            </li>
+            <li>
+              The bulk pricing dialog on a product or base plan prices the region in the new currency from the base price and flags its row (
+              <code>ARS → USD</code> in the change column); it won&apos;t open the review while the region is deselected. The bulk update of
+              several products or subscriptions previews each such region (<code>AR: billing now in USD (was ARS 9999)</code>): a percentage or
+              rounding skips it (<code>CURRENCY_CHANGED</code>, either would stay in the old currency), a fixed price prices it only when given in the
+              new currency, and an item that would keep it in the old currency is left alone.
+            </li>
+            <li>
+              Any other edit of that product or base plan (editor, bulk update, plan) is refused before anything is sent, with{' '}
+              <code>REGION_CURRENCY_CHANGED</code> (409) naming each region, until the region has a price in its new currency. Include it in the same
+              edit and the edit goes through.
+            </li>
+            <li>
+              Google Play offers follow the base plan. While the base plan still has the old currency&apos;s price, an offer plan can&apos;t price the
+              region with <code>fixed</code>, <code>play.absoluteDiscount</code> or <code>percentOfCurrent</code>: a new offer leaves it out (skipped
+              with <code>CURRENCY_MISMATCH</code>, naming the region), and a relative discount or free trial gets a warning. An existing offer that
+              still prices the region in the old currency can&apos;t be changed at all, because a change sends every region: the plan refuses it (
+              <code>REGION_CURRENCY_CHANGED</code>), and sync lists it as a <code>REGION_CURRENCY_CHANGED</code> manual action instead of an op.
+              Re-price the base plan in the new currency first (or in the same <code>plan --spec --rules</code> run, so the offer is derived from
+              it), then include the region in the offer. <code>apply</code> checks again before sending. Undo of an offer change that moved a region
+              to the new currency, or that replaced its old-currency price with a relative discount (which <code>apply</code> records in the run
+              log), restores the other regions and keeps that region at its new price (listed in the undo plan), since Play refuses the old
+              currency.
+            </li>
+          </ul>
+          <p>
+            The App Store subscription bulk pricing dialog prices each territory in the currency its current price is in (the built-in table only
+            for a territory with no price yet). On Apply, a territory Apple now bills in another currency than the review is skipped with{' '}
+            <code>CURRENCY_MISMATCH</code>, and if any territory&apos;s live price point isn&apos;t exactly the price the review showed (another
+            amount or currency), nothing is sent: deselect those territories or review again.
           </p>
         </>
       ),

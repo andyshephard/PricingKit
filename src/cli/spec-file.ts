@@ -22,6 +22,7 @@ import {
   PricesCsvError,
   productKey,
   productRefSchema,
+  REFERENCE_DATA_IDS,
   type AppRef,
   type CsvPrices,
   type OfferKind,
@@ -41,13 +42,12 @@ const INTEGER_KEYS = new Set([
   'minimum',
   'maximum',
   'waitBetweenOffersInMonths',
-  // pricing spec: pppStaleness.maxAgeYears and freshness.maxAgeDays.<data set>
+  // pricing spec: pppStaleness.maxAgeYears
   'maxAgeYears',
-  'ppp',
-  'bigmac',
-  'netflix',
-  'fallbackExchangeRates',
-  'appleTiers',
+  // pricing spec: freshness.maxAgeDays.<data set>, every id so a new data set
+  // can't be missed. Safe for exchangeRates: a strategy target's table
+  // (`exchangeRates: { EUR: 0.92 }`) has the currency as each number's key.
+  ...REFERENCE_DATA_IDS,
 ]);
 
 export function isYamlPath(path: string): boolean {

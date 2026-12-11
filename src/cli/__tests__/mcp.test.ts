@@ -140,6 +140,11 @@ describe('MCP tools', () => {
     const other = await tool('apply_command', { plan: 'other.json', resume: 'del.run.json' });
     expect(other.isError).toBe(true);
     expect(other.content[0].text).toMatch(/^resume: /);
+    // ...without either plan's confirm hash (the refusal names both hashes before masking)
+    const otherHash = changeSetHash(parseChangeSet(readFileSync(join(tmp.dir, 'other.json'), 'utf8')));
+    expect(other.content[0].text).not.toContain(otherHash);
+    expect(other.content[0].text).not.toContain(hash);
+    expect(other.content[0].text).not.toMatch(/[0-9a-f]{32}/);
   });
 
   it('refuses apply, unknown arguments, flag injection and paths outside the working directory', async () => {
@@ -268,6 +273,20 @@ describe('MCP hash masking', () => {
 });
 
 describe('MCP notifications and output files', () => {
+  it("masks hash-shaped runs in the server's own stderr tee too", async () => {
+    const logged: string[] = [];
+    server = new McpServer({ cwd: tmp.dir, env, log: (t) => logged.push(t) });
+    const digest = 'ab'.repeat(16);
+    const fake = appleApiRequest.getMockImplementation()!;
+    appleApiRequest.mockImplementation((...args: unknown[]) => {
+      console.error(`upstream said ${digest}`);
+      return fake(...args);
+    });
+    await tool('offers', { bundleId: BUNDLE, subscription: A });
+    expect(logged.join('')).toMatch(/upstream said \[run "pricingkit diff" yourself/);
+    expect(logged.join('')).not.toContain(digest);
+  });
+
   it('refuses a plan sent as a notification (no answer would say it wrote a file); read-only tools still run', async () => {
     const logged: string[] = [];
     server = new McpServer({ cwd: tmp.dir, env, log: (t) => logged.push(t) });

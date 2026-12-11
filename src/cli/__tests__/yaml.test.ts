@@ -13,7 +13,7 @@ vi.mock('@/lib/apple-connect/client', async (importOriginal) => {
 });
 
 import { FakeOfferStore } from '@/lib/adapters/__tests__/fake-apple-offer-store';
-import { parseChangeSet, parseOfferPlanSpec, parseOfferRules, parsePricingSpec } from '@/lib/pricing';
+import { parseChangeSet, parseOfferPlanSpec, parseOfferRules, parsePricingSpec, REFERENCE_DATA_IDS } from '@/lib/pricing';
 import { isYamlPath, yamlToJson, YamlSpecError } from '../spec-file';
 import { fakeAppleEnv, run, tempDir } from './fixtures';
 
@@ -104,6 +104,40 @@ offers:
   it('caps aliases (no alias bombs)', () => {
     const bomb = ['a: &a [x, x, x, x, x, x, x, x, x]', 'b: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a]', 'c: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b]', 'd: &d [*c, *c, *c, *c, *c, *c, *c, *c, *c]', 'e: [*d, *d, *d, *d, *d, *d, *d, *d, *d]'].join('\n');
     expect(() => yamlToJson(bomb)).toThrow(YamlSpecError);
+  });
+
+  it('keeps freshness.maxAgeDays.exchangeRates a number', () => {
+    expect(JSON.parse(yamlToJson('freshness:\n  maxAgeDays:\n    exchangeRates: 7\n'))).toEqual({ freshness: { maxAgeDays: { exchangeRates: 7 } } });
+  });
+
+  it('keeps every freshness.maxAgeDays data set a number, and a strategy exchangeRates table as text', () => {
+    const yaml = `kind: pricingkit.spec
+schemaVersion: 1
+app: { bundleId: ${BUNDLE} }
+freshness:
+  maxAgeDays:
+${REFERENCE_DATA_IDS.map((id, i) => `    ${id}: ${i + 1}`).join('\n')}
+products:
+  - product: { platform: apple, type: subscription, id: ${A} }
+    targets:
+      type: strategy
+      strategy: direct
+      base: { territory: US, amount: 4.99 }
+      exchangeRates: { EUR: 0.920, GBP: 7 }
+`;
+    const json = JSON.parse(yamlToJson(yaml));
+    expect(json.freshness.maxAgeDays).toEqual(Object.fromEntries(REFERENCE_DATA_IDS.map((id, i) => [id, i + 1])));
+    // the pair key of each rate is the currency, so the rates keep their text
+    expect(json.products[0].targets.exchangeRates).toEqual({ EUR: '0.920', GBP: '7' });
+    // and the YAML spec parses exactly like the same spec in JSON
+    const asJson = {
+      kind: 'pricingkit.spec',
+      schemaVersion: 1,
+      app: { bundleId: BUNDLE },
+      freshness: { maxAgeDays: Object.fromEntries(REFERENCE_DATA_IDS.map((id, i) => [id, i + 1])) },
+      products: [{ product: { platform: 'apple', type: 'subscription', id: A }, targets: { type: 'strategy', strategy: 'direct', base: { territory: 'US', amount: '4.99' }, exchangeRates: { EUR: '0.920', GBP: '7' } } }],
+    };
+    expect(parsePricingSpec(yamlToJson(yaml))).toEqual(parsePricingSpec(JSON.stringify(asJson)));
   });
 
   it('knows YAML files by extension', () => {
