@@ -252,6 +252,18 @@ describe('AppleAdapter with the executor', () => {
     expect(server.writes()).toEqual([]);
   });
 
+  it.each([500, 403, 409])('undo covers the created price after a failed delete (%i)', async (status) => {
+    const adapter = new AppleAdapter(connection);
+    const changeSet = await plan({ DE: { currency: 'EUR', amount: '31.99', startDate: '2099-07-01' } });
+    server.failDelete = status;
+    const run = await applyChangeSet(changeSet, { adapter });
+    expect(run.ops[0]).toMatchObject({ status: 'failed', attempts: 1, error: { status } });
+    const undo = buildUndoChangeSet(changeSet, run);
+    // The new scheduled price exists, so undo must not treat the op as refused
+    expect(undo.ops).toHaveLength(1);
+    expect(undo.ops[0]).toMatchObject({ kind: 'schedulePrice', target: { territory: 'DE' } });
+  });
+
   it('records the created price on a budget refusal of the delete', async () => {
     const budget = new RequestBudget({ limit: 5 });
     const adapter = new AppleAdapter({ ...connection, budget });
