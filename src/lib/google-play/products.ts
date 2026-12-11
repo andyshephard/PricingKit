@@ -4,6 +4,8 @@ import type { InAppProduct, Money } from './types';
 import type { TokenSource } from '../token-source';
 import { isZeroDecimalCurrency, roundDownToPriceEnding } from '../pricing/rounding';
 import { assertExpectedPrices } from './expected-prices';
+import { assertRegionCurrencies, explainInvalidCurrency, fetchLiveRegions, type LiveRegions } from './region-currencies';
+import { ApiError } from '../utils/api-error';
 
 // Type for regional pricing config
 interface RegionalPricingConfig {
@@ -43,20 +45,36 @@ interface OneTimeProductListResponse {
 }
 
 /**
- * Fallback regions version, used ONLY when the fetched product has no
- * `regionsVersion` of its own. We always prefer the product's own version so
- * a price edit never silently migrates it onto a newer region set.
+ * The regions version a one-time product PATCH sends. The product's own
+ * version is kept, so an edit never silently moves it onto a newer region set,
+ * unless the edit sets a region in the currency Play bills it in now while
+ * its stored price is in another (a billing currency change being applied):
+ * that needs Play's current version. A product without a version gets Play's
+ * current one; none at all refuses the edit (no hard-coded guess).
  */
-export const FALLBACK_PRODUCT_REGIONS_VERSION = '2022/02';
-
-function resolveRegionsVersion(product: OneTimeProduct, productId: string): string {
-  if (product.regionsVersion?.version) {
-    return product.regionsVersion.version;
+function resolveRegionsVersion(
+  product: OneTimeProduct,
+  stored: RegionalPricingConfig[],
+  configs: RegionalPricingConfig[],
+  changed: ReadonlySet<string>,
+  live: LiveRegions
+): string {
+  const storedCurrency = new Map(stored.map((c) => [c.regionCode, c.price?.currencyCode]));
+  const adoptsNewCurrency = configs.some((c) => {
+    if (!c.regionCode || !changed.has(c.regionCode)) return false;
+    const now = live.currencies[c.regionCode];
+    return Boolean(now) && c.price?.currencyCode === now && storedCurrency.get(c.regionCode) !== undefined && storedCurrency.get(c.regionCode) !== now;
+  });
+  const version = adoptsNewCurrency ? live.version : product.regionsVersion?.version || live.version;
+  if (!version) {
+    throw new ApiError('Google Play reported no regions version, which a one-time product price edit needs; nothing was changed', {
+      status: 422,
+      code: 'NO_REGIONS_VERSION',
+      platform: 'google',
+      retryable: false,
+    });
   }
-  console.warn(
-    `Product ${productId} has no regionsVersion; falling back to ${FALLBACK_PRODUCT_REGIONS_VERSION}`
-  );
-  return FALLBACK_PRODUCT_REGIONS_VERSION;
+  return version;
 }
 
 // Convert Google's OneTimeProduct to our InAppProduct type
@@ -217,7 +235,7 @@ export async function updateInAppProductPrices(
   prices: Record<string, Money>,
   _defaultPrice?: Money,
   ctx: RequestContext = {},
-  options: { expected?: Record<string, Money> } = {}
+  options: { expected?: Record<string, Money>; liveRegions?: LiveRegions } = {}
 ): Promise<InAppProduct> {
   // Fetch current product to preserve untouched fields and existing availability.
   const currentProduct = await getInAppProductRaw(tokens, packageName, productId, ctx);
@@ -268,7 +286,7 @@ export async function updateInAppProductPrices(
 
   purchaseOptions[0].regionalPricingAndAvailabilityConfigs = updatedConfigs;
 
-  return patchPurchaseOptions(tokens, packageName, productId, currentProduct, ctx);
+  return patchPurchaseOptions(tokens, packageName, productId, currentProduct, existingConfigs, new Set(Object.keys(prices)), ctx, options.liveRegions);
 }
 
 /**
@@ -285,7 +303,8 @@ export async function deleteRegionPrice(
   packageName: string,
   productId: string,
   regionCode: string,
-  ctx: RequestContext = {}
+  ctx: RequestContext = {},
+  options: { liveRegions?: LiveRegions } = {}
 ): Promise<InAppProduct> {
   const currentProduct = await getInAppProductRaw(tokens, packageName, productId, ctx);
 
@@ -306,7 +325,7 @@ export async function deleteRegionPrice(
     config => config.regionCode !== regionCode
   );
 
-  return patchPurchaseOptions(tokens, packageName, productId, currentProduct, ctx);
+  return patchPurchaseOptions(tokens, packageName, productId, currentProduct, existingConfigs, new Set<string>(), ctx, options.liveRegions);
 }
 
 async function patchPurchaseOptions(
@@ -314,23 +333,39 @@ async function patchPurchaseOptions(
   packageName: string,
   productId: string,
   product: OneTimeProduct,
-  ctx: RequestContext = {}
+  stored: RegionalPricingConfig[],
+  changed: ReadonlySet<string>,
+  ctx: RequestContext = {},
+  liveRegions?: LiveRegions
 ): Promise<InAppProduct> {
+  // One price conversion: Play's current version and each region's billing currency
+  const live = liveRegions ?? (await fetchLiveRegions(tokens, packageName, ctx));
+  const configs = product.purchaseOptions?.[0]?.regionalPricingAndAvailabilityConfigs ?? [];
+  const regionsVersion = resolveRegionsVersion(product, stored, configs, changed, live);
+  // At Play's current version every region must be in the currency Play bills
+  // it in now: refuse naming the region rather than let Google refuse with its
+  // raw "Invalid currency for region code". Older versions can't be judged.
+  if (live.version && regionsVersion === live.version) assertRegionCurrencies(configs, live, changed);
   // Google's discovery doc lists the PATCH path as lowercase `onetimeproducts`,
   // even though every other one-time-product method is camelCase. Don't "fix" this.
-  const response = await googlePlayFetch<OneTimeProduct>(
-    tokens,
-    `/androidpublisher/v3/applications/${encodeURIComponent(packageName)}/onetimeproducts/${encodeURIComponent(productId)}`,
-    {
-      budget: ctx.budget,
-      method: 'PATCH',
-      query: {
-        'regionsVersion.version': resolveRegionsVersion(product, productId),
-        updateMask: 'purchaseOptions',
-      },
-      body: product,
-    }
-  );
+  let response: OneTimeProduct;
+  try {
+    response = await googlePlayFetch<OneTimeProduct>(
+      tokens,
+      `/androidpublisher/v3/applications/${encodeURIComponent(packageName)}/onetimeproducts/${encodeURIComponent(productId)}`,
+      {
+        budget: ctx.budget,
+        method: 'PATCH',
+        query: {
+          'regionsVersion.version': regionsVersion,
+          updateMask: 'purchaseOptions',
+        },
+        body: product,
+      }
+    );
+  } catch (error) {
+    throw explainInvalidCurrency(error);
+  }
 
   const converted = convertOneTimeProduct(response);
   converted.packageName = packageName;

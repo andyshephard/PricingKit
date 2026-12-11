@@ -161,6 +161,9 @@ describe('pricingkit export --in-app (Google Play)', () => {
           ],
         };
       }
+      if (path.endsWith('/pricing:convertRegionPrices')) {
+        return { regionVersion: { version: '2025/03' }, convertedRegionPrices: { US: { regionCode: 'US', price: { currencyCode: 'USD', units: '1' } }, JP: { regionCode: 'JP', price: { currencyCode: 'JPY', units: '150' } } } };
+      }
       throw new Error(`unexpected ${path}`);
     });
     const env = {
@@ -171,6 +174,7 @@ describe('pricingkit export --in-app (Google Play)', () => {
     const snapshot = parseStateSnapshot(r.stdout);
     expect(snapshot.products[0].product).toEqual({ platform: 'google', type: 'inapp', productId: 'coins' });
     expect(snapshot.products[0].territories).toMatchObject({ US: { current: { currency: 'USD', amount: '0.99' } }, JP: { current: { currency: 'JPY', amount: '160' } } });
-    expect(calls).toEqual(['GET /androidpublisher/v3/applications/com.example.app/oneTimeProducts/coins']);
+    // the product, and Play's live region currencies (a read-only price conversion)
+    expect(calls).toEqual(['POST /androidpublisher/v3/applications/com.example.app/pricing:convertRegionPrices', 'GET /androidpublisher/v3/applications/com.example.app/oneTimeProducts/coins']);
   });
 });
