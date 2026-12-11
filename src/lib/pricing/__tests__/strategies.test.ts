@@ -500,6 +500,17 @@ describe('calculateNewPrice', () => {
     expect(result.nanos).toBe(990_000_000);
   });
 
+  it('fixed: exact decimal, no float drift (0.29 stays 0.29, 1.15 stays 1.15)', () => {
+    expect(calculateNewPrice(baseMoney(50), { type: 'fixed', value: 0.29 })).toEqual({ currencyCode: 'USD', units: '0', nanos: 290_000_000 });
+    expect(calculateNewPrice(baseMoney(50), { type: 'fixed', value: 1.15 })).toEqual({ currencyCode: 'USD', units: '1', nanos: 150_000_000 });
+    expect(calculateNewPrice(baseMoney(1000, 'JPY'), { type: 'fixed', value: 480 })).toEqual({ currencyCode: 'JPY', units: '480', nanos: undefined });
+  });
+
+  it('fixed: refuses an amount with more decimals than the currency has, never rounds it', () => {
+    expect(() => calculateNewPrice(baseMoney(50), { type: 'fixed', value: 4.999 })).toThrow(/USD.*2 decimals/);
+    expect(() => calculateNewPrice(baseMoney(1000, 'JPY'), { type: 'fixed', value: 100.5 })).toThrow(/JPY.*no decimals/);
+  });
+
   it('percentage +10 on $50 → $55', () => {
     const result = calculateNewPrice(baseMoney(50), { type: 'percentage', value: 10 });
     expect(result.units).toBe('55');

@@ -359,6 +359,25 @@ describe('POST /api/bulk', () => {
         expect(res.status, JSON.stringify(operation)).toBe(400);
       }
     });
+
+    it('are refused with more decimals than the currency has, never rounded (USD 4.999, JPY 100.5)', async () => {
+      getInAppProduct.mockResolvedValue(product);
+      for (const [value, currency, message] of [[4.999, 'USD', /USD has 2 decimals/], [100.5, 'JPY', /JPY has no decimals/]] as const) {
+        const res = await POST(bulkRequest({ items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'fixed', value, currency }, targetRegions: ['US', 'JP'], dryRun: true }));
+        expect(res.status, currency).toBe(400);
+        const body = await res.json();
+        expect(body.details).toEqual([expect.objectContaining({ path: ['operation', 'value'], message: expect.stringMatching(message) })]);
+      }
+      expect(getInAppProduct).not.toHaveBeenCalled();
+    });
+
+    it('in a zero-decimal currency are written as whole amounts', async () => {
+      getInAppProduct.mockResolvedValue(product);
+      const body = await (
+        await POST(bulkRequest({ items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'fixed', value: 480, currency: 'JPY' }, targetRegions: ['JP'], dryRun: true }))
+      ).json();
+      expect(body.results[0].changes).toEqual([{ regionCode: 'JP', oldPrice: 'JPY 1234', newPrice: 'JPY 480' }]);
+    });
   });
 
   it('validates product IDs, base plan IDs and regions', async () => {

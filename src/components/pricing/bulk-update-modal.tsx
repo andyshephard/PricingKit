@@ -40,6 +40,7 @@ import { GOOGLE_PLAY_REGIONS } from '@/lib/google-play/types';
 import { cn } from '@/lib/utils';
 import { ReviewDialog, type ReviewChange } from './review-dialog';
 import { apiFetch } from '@/lib/web/client';
+import { amountInCurrency } from '@/lib/pricing/rounding';
 
 const bulkUpdateFormSchema = z
   .object({
@@ -53,6 +54,11 @@ const bulkUpdateFormSchema = z
     if (data.operationType === 'fixed') {
       if (data.value === undefined || data.value < 0) ctx.addIssue({ code: 'custom', path: ['value'], message: 'Enter a price of 0 or more' });
       if (!/^[A-Z]{3}$/.test(data.currency ?? '')) ctx.addIssue({ code: 'custom', path: ['currency'], message: 'Enter a currency code, e.g. USD' });
+      // The server refuses these too: more decimals than the currency has is never rounded
+      else if (data.value !== undefined && data.value >= 0) {
+        const fixed = amountInCurrency(data.value, data.currency ?? '');
+        if ('error' in fixed) ctx.addIssue({ code: 'custom', path: ['value'], message: fixed.error });
+      }
     }
   });
 
