@@ -29,6 +29,8 @@ import {
 } from '@/components/ui/table';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { ReviewDialog } from '@/components/pricing/review-dialog';
+import { priceWarnings } from '@/components/pricing/price-warnings';
+import { RegionPriceWarnings } from '@/components/pricing/region-price-warnings';
 import {
   describeResolvedMismatch,
   isReviewStale,
@@ -170,6 +172,8 @@ interface PreviewPrice {
   multiplierSource?: 'world-bank' | 'big-mac' | 'netflix' | 'static' | 'custom' | 'direct';
   /** Why no price could be calculated (e.g. missing exchange rate); never applied */
   error?: string;
+  /** Non-fatal notes on the calculated price (e.g. raised to the index minimum) */
+  warnings?: string[];
 }
 
 export function AppleSubscriptionBulkPricingModal({
@@ -444,6 +448,7 @@ export function AppleSubscriptionBulkPricingModal({
         noTierData: !closestTier,
         multiplier: calculated.multiplier,
         multiplierSource: calculated.multiplierSource,
+        warnings: calculated.warnings,
       };
     });
   }, [custom, basePriceNum, targetRegions, strategy, rounding, pppData, actualCurrencies, exchangeRates, subscription.prices, baseRegion, baseCurrency]);
@@ -1292,6 +1297,7 @@ export function AppleSubscriptionBulkPricingModal({
                                     </TooltipContent>
                                   </Tooltip>
                                 )}
+                                {!preview.noTierData && <RegionPriceWarnings warnings={priceWarnings(preview)} />}
                               </TableCell>
                               <TableCell className="text-right">
                                 {preview.priceChange !== null ? (

@@ -28,6 +28,8 @@ import {
 } from '@/components/ui/table';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { ReviewDialog } from '@/components/pricing/review-dialog';
+import { priceWarnings } from '@/components/pricing/price-warnings';
+import { RegionPriceWarnings } from '@/components/pricing/region-price-warnings';
 import { isReviewStale, selectedRegionPrices, STALE_REVIEW_MESSAGE, takeReviewSnapshot, type ReviewSnapshot } from '@/components/pricing/review-snapshot';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -987,6 +989,7 @@ export function SubscriptionBulkPricingModal({
                                 </TooltipContent>
                               </Tooltip>
                               )}
+                              <RegionPriceWarnings warnings={priceWarnings(calculated)} />
                             </TableCell>
                             <TableCell className="text-right">
                               {currentPrice && currentPrice.currencyCode !== calculated.currencyCode ? (
