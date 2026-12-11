@@ -210,14 +210,40 @@ describe('resume, partial writes and conflicts', () => {
     const run = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash });
     expect(run.ops[0]).toMatchObject({ status: 'ok', response: { foundAfterConflict: true, activated: true } });
 
-    // A 409 for an offer that differs is a real conflict: nothing else is sent
+    // A 409 for an offer that differs is a real conflict: nothing else is sent. The offer appears after the
+    // executor's read (applyOffer directly), so the POST goes out and the 409 branch decides.
     const other = new FakePlayOffers();
     fetchMock.mockImplementation(other.handle as never);
     const plan2 = await adapter().planOffers({ app, offers: [retentionSpec], createdAt: NOW });
     other.seed('annual', { ...retentionOfferResource('DRAFT'), offerTags: [] });
-    const conflict = await applyChangeSet(plan2.changeSet, { adapter: adapter(), confirm: plan2.hash });
-    expect(conflict.ops[0]).toMatchObject({ status: 'failed', error: { code: 'STATE_CHANGED', message: expect.stringMatching(/already exists with other phases/) } });
-    expect(other.writes()).toEqual([]);
+    await expect(adapter().applyOffer(plan2.changeSet.ops[0] as PlayOfferOp, { observed: null })).rejects.toMatchObject({ status: 409, partialResponse: { createSent: true, activationSent: false } });
+    expect(other.writes().filter((w) => w.endsWith('/offers'))).toHaveLength(1);
+    expect(other.writes().filter((w) => w.endsWith(':activate'))).toEqual([]);
+  });
+
+  it('a 409 counts as created only for a fresh, fully readable draft matching the plan', async () => {
+    const plan = await adapter().planOffers({ app, offers: [retentionSpec], createdAt: NOW });
+    const op = plan.changeSet.ops[0] as PlayOfferOp;
+    // Appears after the executor's read: same content, but deactivated (or already active)
+    for (const state of ['INACTIVE', 'ACTIVE']) {
+      store = new FakePlayOffers();
+      fetchMock.mockImplementation(store.handle as never);
+      store.seed('annual', retentionOfferResource(state));
+      await expect(adapter().applyOffer(op, { observed: null })).rejects.toMatchObject({ status: 409 });
+      expect(store.writes().filter((w) => w.endsWith(':activate'))).toEqual([]);
+      expect(store.offer('annual', 'annual-half-off')!.state).toBe(state);
+    }
+
+    // A matching draft PricingKit can't fully read (an unknown field in a region's offer-level config)
+    store = new FakePlayOffers();
+    fetchMock.mockImplementation(store.handle as never);
+    const odd = retentionOfferResource('DRAFT');
+    const configs = odd.regionalConfigs as Array<Record<string, unknown>>;
+    configs[0] = { ...configs[0], somethingNew: true };
+    store.seed('annual', odd);
+    await expect(adapter().applyOffer(op, { observed: null })).rejects.toMatchObject({ status: 409 });
+    expect(store.writes().filter((w) => w.endsWith(':activate'))).toEqual([]);
+    expect(store.offer('annual', 'annual-half-off')!.state).toBe('DRAFT');
   });
 
   it('a create that failed after taking effect is confirmed on resume, never sent twice', async () => {
