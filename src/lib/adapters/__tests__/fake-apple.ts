@@ -46,6 +46,8 @@ export class FakeAppleServer {
   dropPointRelationship = new Set<string>();
   /** Fail every DELETE with this status */
   failDelete?: number;
+  /** Answer a successful POST /subscriptionPrices without `data.id` */
+  omitCreatedId = false;
 
   constructor() {
     for (const [, t] of Object.entries(TERRITORIES)) {
@@ -142,7 +144,7 @@ export class FakeAppleServer {
       const id = b64({ s: SUB_ID, c: alpha2, n: ++this.counter });
       this.prices.unshift({ id, alpha2, pricePointId: body.data.relationships.subscriptionPricePoint.data.id, startDate });
       if (ghost) throw new AppleApiError(ghost, 'UNEXPECTED_ERROR', 'Server error', 'Gateway timeout after the create');
-      return { data: { id, type: 'subscriptionPrices' } };
+      return { data: this.omitCreatedId ? { type: 'subscriptionPrices' } : { id, type: 'subscriptionPrices' } };
     }
 
     if (method === 'DELETE' && endpoint.startsWith('/subscriptionPrices/')) {
