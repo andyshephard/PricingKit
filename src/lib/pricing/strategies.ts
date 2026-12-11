@@ -7,7 +7,7 @@ import { getBigMacMultiplier } from './indexes/big-mac';
 import { getNetflixMultiplier } from './indexes/netflix';
 import { FALLBACK_EXCHANGE_RATES } from './indexes/exchange-rates';
 import { alpha3ToAlpha2 } from '../apple-connect/territories';
-import { applyRounding, type GetTiersForCurrency, type RoundingMode } from './rounding';
+import { applyRounding, currencyScale, type GetTiersForCurrency, type RoundingMode } from './rounding';
 
 export {
   applyRounding,
@@ -342,13 +342,13 @@ export function calculateRegionalPrice(
     tiersForCurrency
   );
 
-  // Enforce minimum price (minPrice is in local currency, convert if billing currency differs)
-  // Get the local currency to check if minPrice needs conversion
+  // Enforce the index's minimum price (minPrice is in local currency, convert if billing currency differs).
+  // Never for custom: the user's own table is the price they asked for (PRI-43).
   const minPriceLocalCurrency = getLocalCurrencyForRegion(alpha2Code);
-  let adjustedMinPrice: number | undefined = minPrice;
+  let adjustedMinPrice: number | undefined = strategy === 'custom' ? undefined : minPrice;
   const warnings: string[] = [];
 
-  if (currencyCode !== minPriceLocalCurrency) {
+  if (adjustedMinPrice !== undefined && currencyCode !== minPriceLocalCurrency) {
     // Convert minPrice from local currency to billing currency
     const minPriceLocalRate = getExchangeRate(minPriceLocalCurrency, dynamicExchangeRates);
     if (minPriceLocalRate === undefined) {
@@ -361,8 +361,13 @@ export function calculateRegionalPrice(
     }
   }
 
-  if (adjustedMinPrice !== undefined) {
-    calculatedPrice = Math.max(calculatedPrice, adjustedMinPrice);
+  if (adjustedMinPrice !== undefined && calculatedPrice < adjustedMinPrice) {
+    // Say so: the plan's target is no longer what the strategy gave
+    const scale = currencyScale(currencyCode);
+    warnings.push(
+      `Raised to the minimum price ${adjustedMinPrice.toFixed(scale)} ${currencyCode} (was ${calculatedPrice.toFixed(scale)} ${currencyCode})`
+    );
+    calculatedPrice = adjustedMinPrice;
   }
 
   // The PPP-adjusted USD price before currency conversion

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireGoogleAuth } from '@/middleware/auth';
+import { googleRefusedTokenResponse } from '@/app/api/_lib/google-error';
 import { PlayAdapter } from '@/lib/adapters/play';
 import { getErrorStatus, toApiError } from '@/lib/utils/api-error';
 import { RequestBudget } from '@/lib/utils/request-budget';
@@ -37,8 +38,10 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     return NextResponse.json({ offers });
   } catch (error) {
     console.error('Error fetching Play subscription offers:', error);
+    const refused = googleRefusedTokenResponse(error);
+    if (refused) return refused;
     const status = getErrorStatus(error);
-    if (status === 401 || status === 403 || status === 404 || status === 429) {
+    if (status === 403 || status === 404 || status === 429) {
       return NextResponse.json({ error: toApiError(error, 'google').message }, { status });
     }
     return NextResponse.json({ error: 'Failed to fetch offers' }, { status: 500 });

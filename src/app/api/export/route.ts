@@ -1,17 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { requireAppleAuth, requireGoogleAuth } from '@/middleware/auth';
+import { requireAppleAuth, requireGoogleAuth, storeRefusedTokenResponse } from '@/middleware/auth';
+import { GOOGLE_REFUSED_TOKEN_MESSAGE } from '@/app/api/_lib/google-error';
 import { APP_MISMATCH, assertSubscriptionInApp } from '@/lib/apple-connect/ownership';
 import { getInAppProductRaw } from '@/lib/google-play/products';
 import { getSubscription as getGoogleSubscription } from '@/lib/google-play/subscriptions';
 import {
   getInAppPurchase,
   getBaseTerritoryForProduct,
-  getInAppPurchasePrices,
+  listInAppPurchasePriceEntries,
   getSubscription as getAppleSubscription,
   getSubscriptionById as getAppleSubscriptionById,
   getSubscriptionPrices as getAppleSubscriptionPrices,
 } from '@/lib/apple-connect';
+import { inAppPurchaseTerritoryStates } from '@/lib/apple-connect/iap-price-state';
+import type { AppleProductPrice } from '@/lib/apple-connect/types';
+import type { PriceValue } from '@/lib/pricing';
 import {
   appleInAppPurchaseToExport,
   appleSubscriptionToExport,
@@ -66,6 +70,8 @@ const querySchema = z
   });
 
 type ExportQuery = z.infer<typeof querySchema>;
+
+const APPLE_REFUSED_TOKEN_MESSAGE = 'App Store Connect refused the access token. Connect again if this keeps happening.';
 
 class ExportHttpError extends Error {
   constructor(public status: number, message: string) {
@@ -128,6 +134,23 @@ const APPLE_EMPTY_PRICES_ERROR =
 const APPLE_BASE_TERRITORY_ERROR =
   'Could not read the base territory for this product from App Store Connect. Nothing was exported.';
 
+function appleUnreadablePricesError(problems: string[]): string {
+  const shown = problems.slice(0, 5).join('; ');
+  const more = problems.length > 5 ? ` (and ${problems.length - 5} more)` : '';
+  return `App Store Connect returned prices that could not be read exactly: ${shown}${more}. Nothing was exported.`;
+}
+
+function appleProductPrice(territory: string, price: PriceValue): AppleProductPrice {
+  return {
+    territoryCode: territory,
+    currency: price.currency,
+    customerPrice: price.amount,
+    proceeds: price.proceeds ?? '',
+    pricePointId: price.pricePointId ?? '',
+    ...(price.startDate ? { startDate: price.startDate } : {}),
+  };
+}
+
 // The base territory is part of the export, so a failed lookup fails the
 // whole export rather than guessing (it used to fall back to USA silently).
 async function getAppleBaseTerritory(
@@ -157,19 +180,41 @@ async function buildAppleExport(request: Request, query: ExportQuery): Promise<P
     const product = await getInAppPurchase(connection, query.id);
     if (!product) throw new ExportHttpError(404, 'Product not found');
 
-    const [prices, baseTerritory] = await Promise.all([
-      getInAppPurchasePrices(connection, product.id),
+    // The strict reader: every page, territory / price point / currency from
+    // relationships only, dated entries kept with their dates
+    const [{ entries, warnings: readWarnings }, baseTerritory] = await Promise.all([
+      listInAppPurchasePriceEntries(connection, product.id),
       getAppleBaseTerritory(connection, product.id),
     ]);
-    if (Object.keys(prices).length === 0) throw new ExportHttpError(502, APPLE_EMPTY_PRICES_ERROR);
+    if (entries.length === 0) throw new ExportHttpError(502, APPLE_EMPTY_PRICES_ERROR);
     // Prices exist, so a price schedule (and its base territory) must too
     if (!baseTerritory) throw new ExportHttpError(502, APPLE_BASE_TERRITORY_ERROR);
+
+    const today = new Date().toISOString().slice(0, 10);
+    const { territories, warnings } = inAppPurchaseTerritoryStates(entries, today);
+    const problems = [...readWarnings, ...warnings];
+    // A partial or guessed snapshot served as a backup is worse than none
+    if (problems.length > 0) {
+      console.error('Price export: unreadable in-app purchase prices:', problems);
+      throw new ExportHttpError(502, appleUnreadablePricesError(problems));
+    }
+
+    const prices: Record<string, AppleProductPrice> = {};
+    const scheduledPrices: Record<string, AppleProductPrice> = {};
+    for (const [territory, state] of Object.entries(territories)) {
+      if (state.current) prices[territory] = appleProductPrice(territory, state.current);
+      if (state.scheduled) scheduledPrices[territory] = appleProductPrice(territory, state.scheduled);
+    }
+    if (Object.keys(prices).length === 0 && Object.keys(scheduledPrices).length === 0) {
+      throw new ExportHttpError(502, APPLE_EMPTY_PRICES_ERROR);
+    }
 
     return appleInAppPurchaseToExport(connection.bundleId, {
       id: product.id,
       productId: product.productId,
       baseTerritory,
       prices,
+      scheduledPrices,
     });
   }
 
@@ -230,6 +275,13 @@ export async function GET(request: NextRequest) {
       },
     });
   } catch (error) {
+    // The store refused the token (also from the base territory lookup):
+    // STORE_REFUSED_TOKEN with a Date header, like every other store refusal
+    const status = error instanceof ExportHttpError ? error.status : errorStatus(error);
+    if (status === 401) {
+      if (!(error instanceof ExportHttpError)) console.error('Price export error:', error);
+      return storeRefusedTokenResponse(query.platform === 'google' ? GOOGLE_REFUSED_TOKEN_MESSAGE : APPLE_REFUSED_TOKEN_MESSAGE);
+    }
     if (error instanceof ExportHttpError) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }
@@ -242,9 +294,8 @@ export async function GET(request: NextRequest) {
     }
 
     console.error('Price export error:', error);
-    // Store errors keep their status (401/403/404/429/5xx) so the client can
-    // tell auth, missing-product and rate-limit failures apart.
-    const status = errorStatus(error) ?? 500;
-    return NextResponse.json({ error: 'Failed to export prices' }, { status });
+    // Other store errors keep their status (403/404/429/5xx) so the client can
+    // tell permission, missing-product and rate-limit failures apart.
+    return NextResponse.json({ error: 'Failed to export prices' }, { status: status ?? 500 });
   }
 }
