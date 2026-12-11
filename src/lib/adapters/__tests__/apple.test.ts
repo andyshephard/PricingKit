@@ -279,6 +279,29 @@ describe('AppleAdapter with the executor', () => {
     // The new scheduled price exists, so undo must not treat the op as refused
     expect(undo.ops).toHaveLength(1);
     expect(undo.ops[0]).toMatchObject({ kind: 'schedulePrice', target: { territory: 'DE' } });
+    expect(undo.notReversible).toEqual([{ opId: 'op-0001', reason: expect.stringMatching(/two scheduled prices in DE.*Delete one/) }]);
+  });
+
+  it('undo lists the two scheduled prices after a budget refusal of the delete', async () => {
+    const budget = new RequestBudget({ limit: 5 });
+    const adapter = new AppleAdapter({ ...connection, budget });
+    const changeSet = await plan({ DE: { currency: 'EUR', amount: '31.99', startDate: '2099-07-01' } });
+    const run = await applyChangeSet(changeSet, { adapter });
+    expect(run.ops[0].response).toMatchObject({ createdPriceId: expect.any(String), replacedPriceId: expect.any(String) });
+    const undo = buildUndoChangeSet(changeSet, run);
+    expect(undo.ops).toHaveLength(1);
+    expect(undo.notReversible).toEqual([{ opId: 'op-0001', reason: expect.stringMatching(/two scheduled prices in DE.*Delete one/) }]);
+  });
+
+  it('undo keeps a half-done replacement whose create returned no ID', async () => {
+    const adapter = new AppleAdapter(connection);
+    const changeSet = await plan({ DE: { currency: 'EUR', amount: '31.99', startDate: '2099-07-01' } });
+    server.failDelete = 403;
+    const run = await applyChangeSet(changeSet, { adapter });
+    run.ops[0] = { ...run.ops[0], response: { ...run.ops[0].response, createdPriceId: null } };
+    const undo = buildUndoChangeSet(changeSet, run);
+    expect(undo.ops).toHaveLength(1);
+    expect(undo.notReversible?.[0].reason).toMatch(/^The new scheduled price was created but .* two scheduled prices in DE/);
   });
 
   it('records the created price on a budget refusal of the delete', async () => {

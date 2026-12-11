@@ -389,7 +389,8 @@ export class AppleAdapter implements PlatformAdapter {
           // two scheduled prices and the replaced one can still go live; the op
           // fails (run incomplete), the run log records the created price, and a
           // resume reports the two prices rather than guessing which to keep.
-          const partialResponse = { createdPriceId: created.id ?? null };
+          // replacedPriceId marks the half-done replacement, so undo lists the two scheduled prices
+          const partialResponse = { createdPriceId: created.id ?? null, replacedPriceId: replacedId };
           const failure = isBudgetExceeded(error)
             ? new ApiError(
                 `New scheduled price ${created.id ?? ''} created in ${territory}, but the request budget ran out before the one it replaces (${replacedId}) could be deleted. Delete one of the two scheduled prices.`,
