@@ -36,6 +36,8 @@ export {
   getInAppPurchase,
   getBaseTerritoryForProduct,
   getInAppPurchasePrices,
+  listInAppPurchasePriceEntries,
+  type InAppPurchasePriceEntry,
   getAvailablePricePoints,
   updateInAppPurchasePrice,
   updateInAppPurchasePrices,

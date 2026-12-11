@@ -28,10 +28,17 @@ const subscription = {
 
 let regionVersion: { version: string } | undefined;
 let subscriptionExists: boolean;
+/** Each region's billing currency, as Play's price conversion reports it */
+let liveCurrencies: Record<string, string>;
 
 function fakeGoogle(_tokens: unknown, path: string, options: { method?: string } = {}) {
   const method = options.method ?? 'GET';
-  if (path.endsWith(':convertRegionPrices')) return Promise.resolve(regionVersion ? { regionVersion } : {});
+  if (path.endsWith(':convertRegionPrices')) {
+    const convertedRegionPrices = Object.fromEntries(
+      Object.entries(liveCurrencies).map(([regionCode, currencyCode]) => [regionCode, { regionCode, price: { currencyCode, units: '1' } }])
+    );
+    return Promise.resolve({ convertedRegionPrices, ...(regionVersion ? { regionVersion } : {}) });
+  }
   if (method === 'GET') {
     if (!subscriptionExists) return Promise.reject(new GooglePlayApiError({ code: 404, message: 'Requested entity was not found.' }));
     return Promise.resolve(structuredClone(subscription));
@@ -60,6 +67,7 @@ beforeEach(() => {
   googlePlayFetch.mockImplementation(fakeGoogle);
   regionVersion = { version: '2022/02' };
   subscriptionExists = true;
+  liveCurrencies = { US: 'USD', GB: 'GBP' };
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
@@ -91,6 +99,17 @@ describe('PATCH /api/subscriptions/[id]', () => {
     const body = await response.json();
     expect(body.code).toBe('NO_REGIONS_VERSION');
     expect(body.error).toMatch(/^Google Play reported no regions version/);
+    expect(patches()).toHaveLength(0);
+  });
+
+  it('refuses a region whose billing currency changed with 409 REGION_CURRENCY_CHANGED and the regions', async () => {
+    liveCurrencies = { US: 'USD', GB: 'EUR' };
+    const response = await PATCH(request('PATCH', { basePlanId: 'monthly', regionalConfigs: usPrice }), params);
+    expect(response.status).toBe(409);
+    const body = await response.json();
+    expect(body.code).toBe('REGION_CURRENCY_CHANGED');
+    expect(Array.isArray(body.regions)).toBe(true);
+    expect(JSON.stringify(body.regions)).toContain('GB');
     expect(patches()).toHaveLength(0);
   });
 

@@ -3,7 +3,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { generateKeyPairSync } from 'node:crypto';
 import { appleHeaders, googleHeaders } from './helpers';
-import { CONNECT_CHECKS_PER_WINDOW, resetConnectLimitForTests } from '../_lib/connect-limit';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
 
 import { readJsonBody, rejectCrossSite } from '@/lib/request-guard';
 import { isAcceptedServiceAccountKey, rsaPrivateKeyBits } from '@/lib/google-play/client';
@@ -136,19 +137,32 @@ describe('connect routes', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('limit connect checks per instance, across both stores', async () => {
-    resetConnectLimitForTests();
+  // Board decision on PRI-17: no app-level connect limit. A per-instance
+  // counter could be bypassed through any other store route and let anyone
+  // lock everyone out of Connect. The stores' own rate limits are the brake;
+  // a per-visitor limit belongs in a Cloudflare rate-limiting rule.
+  it('have no app-level limit: every well-formed connect check reaches the store', async () => {
     const statuses: number[] = [];
-    for (let i = 0; i < CONNECT_CHECKS_PER_WINDOW; i++) {
+    for (let i = 0; i < 400; i++) {
       const route = i % 2 === 0 ? appleAuthPOST : authPOST;
       const headers = i % 2 === 0 ? appleHeaders(null) : googleHeaders();
       statuses.push((await route(new Request('http://localhost/api/x', { method: 'POST', headers }) as never)).status);
     }
     expect(statuses.every((s) => s === 401)).toBe(true);
-    const over = await appleAuthPOST(new Request('http://localhost/api/apple/auth', { method: 'POST', headers: appleHeaders(null) }) as never);
-    expect(over.status).toBe(429);
-    expect(over.headers.get('retry-after')).toBeTruthy();
-    expect(fetchMock).toHaveBeenCalledTimes(CONNECT_CHECKS_PER_WINDOW);
-    resetConnectLimitForTests();
+    expect(fetchMock).toHaveBeenCalledTimes(400);
+  });
+
+  it('no store route or helper uses an app-level request limiter', () => {
+    const SRC = join(__dirname, '../../..');
+    const files = (dir: string): string[] =>
+      readdirSync(dir).flatMap((name) => {
+        const full = join(dir, name);
+        if (statSync(full).isDirectory()) return name === '__tests__' ? [] : files(full);
+        return /\.tsx?$/.test(name) ? [full] : [];
+      });
+    const offenders = [...files(join(SRC, 'app/api')), ...files(join(SRC, 'middleware'))]
+      .filter((file) => /attempt-limiter|AttemptLimiter|connect-limit|limitConnectCheck|TOO_MANY_CONNECT_CHECKS/.test(readFileSync(file, 'utf8')))
+      .map((file) => relative(SRC, file));
+    expect(offenders).toEqual([]);
   });
 });

@@ -322,6 +322,7 @@ describe('introductory offers', () => {
     const first = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash });
     expect(first.ops[0]).toMatchObject({ status: 'failed', error: { message: expect.stringMatching(/after 1 of 4 territories were written \(DE\).*Resume/) } });
     expect(store.intros.map((i) => i.alpha3)).toEqual(['DEU']);
+    expect(first.ops[0].response).toMatchObject({ sentTerritories: ['DE', 'GB'] }); // JP and US were never sent
 
     appleApiRequest.mockImplementation(store.handle);
     const resumed = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash, run: first });
@@ -338,6 +339,21 @@ describe('introductory offers', () => {
     const { changeSetHash } = await import('@/lib/pricing');
     await applyChangeSet(undo, { adapter: adapter(), confirm: changeSetHash(undo) });
     expect(store.intros.every((i) => i.attributes.endDate === null)).toBe(true);
+  });
+
+  it.each([
+    ['a 409 refusal', async () => new (await import('@/lib/apple-connect/client')).AppleApiError(409, 'ENTITY_ERROR', 'Conflict', 'exists')],
+    ['a local budget refusal', async () => new (await import('@/lib/utils/api-error')).ApiError('Budget spent', { status: 429, code: 'BUDGET_EXCEEDED', platform: 'apple', retryable: false })],
+  ])('after %s part-way, the refused territory is not recorded as sent', async (_name, makeError) => {
+    const plan = await adapter().planOffers({ app, offers: [freeWeek] });
+    let n = 0;
+    appleApiRequest.mockImplementation(async (c: unknown, endpoint: string, options: Record<string, unknown> = {}) => {
+      if (options.method === 'POST' && ++n === 2) throw await makeError();
+      return store.handle(c, endpoint, options);
+    });
+    const first = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash });
+    expect(first.ops[0].status).toBe('failed');
+    expect(first.ops[0].response).toMatchObject({ createdIds: { DE: expect.any(String) }, sentTerritories: ['DE'] }); // GB refused, JP and US never sent
   });
 
   it('budgets every territory of an intro create before starting it', async () => {

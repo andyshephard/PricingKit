@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireGoogleAuth } from '@/middleware/auth';
+import { googleRefusedTokenResponse } from '@/app/api/_lib/google-error';
 import { getInAppProduct, updateInAppProductPrices, deleteRegionPrice } from '@/lib/google-play/products';
 import { GOOGLE_PRICING_WRITE_DENIED_ERROR } from '@/lib/google-play/errors';
 import {
@@ -10,6 +11,7 @@ import {
   regionCodeSchema,
 } from '@/lib/validation';
 import { rejectCrossSite, readJsonBody, LARGE_BODY_LIMIT } from '@/lib/request-guard';
+import { googleWriteRefusalResponse } from '@/app/api/_lib/google-write-refusal';
 
 const updatePricesSchema = z.object({
   prices: z.record(regionCodeSchema, moneySchema),
@@ -59,6 +61,8 @@ export async function GET(
     return NextResponse.json({ product });
   } catch (error: unknown) {
     console.error('Product get error:', error);
+    const refused = googleRefusedTokenResponse(error);
+    if (refused) return refused;
     const err = error as { code?: number };
 
     if (err.code === 404) {
@@ -125,7 +129,11 @@ export async function PATCH(
     return NextResponse.json({ product: updatedProduct });
   } catch (error: unknown) {
     console.error('Product update error:', error);
+    const refused = googleRefusedTokenResponse(error);
+    if (refused) return refused;
     const err = error as { code?: number; message?: string };
+    const refusal = googleWriteRefusalResponse(error);
+    if (refusal) return refusal;
 
     if (err.code === 403) {
       return NextResponse.json(GOOGLE_PRICING_WRITE_DENIED_ERROR, { status: 403 });
@@ -194,14 +202,12 @@ export async function DELETE(
     return NextResponse.json({ product: updatedProduct });
   } catch (error: unknown) {
     console.error('Region price delete error:', error);
+    const refused = googleRefusedTokenResponse(error);
+    if (refused) return refused;
     const err = error as { code?: number; message?: string };
+    const refusal = googleWriteRefusalResponse(error);
+    if (refusal) return refusal;
 
-    if (err.code === 401) {
-      return NextResponse.json(
-        { error: 'Authentication expired. Please reconnect.' },
-        { status: 401 }
-      );
-    }
     if (err.code === 403) {
       return NextResponse.json(GOOGLE_PRICING_WRITE_DENIED_ERROR, { status: 403 });
     }
