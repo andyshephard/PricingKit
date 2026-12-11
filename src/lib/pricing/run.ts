@@ -206,6 +206,9 @@ export function assertRunMatches(changeSet: ChangeSet, run: ApplyRun): void {
  * request was sent are reversed too, because they may have taken effect (a
  * create that answered 5xx, or an intro offer created in some territories),
  * except ones the store refused with a 4xx and nothing recorded as written.
+ * Base-price ops are treated the same way; a recorded `createdPriceId` (an
+ * App Store scheduled price created before deleting the one it replaces
+ * failed) counts as written, so a 4xx on that delete keeps the op in undo.
  * Intro creates are undone only for the resources the run recorded creating.
  * Dependencies are reversed: where an offer op depended on base-price ops
  * (a sync plan), the base-price reverts depend on the offer's revert, so
@@ -235,9 +238,18 @@ export function buildUndoChangeSet(
     // It is left out only when its one and only attempt was refused (4xx) with nothing recorded as
     // written: after a timeout, a later 409 may mean the first attempt took effect.
     // Something recorded as (possibly) written is never "refused": intro resources created, or a Play
-    // create that was sent (it may have applied whatever the answer). Nor is a 4xx that followed
-    // client-side retries (an earlier request may have taken effect).
-    const wrote = Boolean(createdIds) || record.response?.created === true || record.response?.createSent === true;
+    // create that was sent (it may have applied whatever the answer), or a base price created before
+    // a later step failed (an App Store scheduled price whose replaced price couldn't be deleted).
+    // Nor is a 4xx that followed client-side retries (an earlier request may have taken effect).
+    // An App Store scheduled-price replacement whose create succeeded but whose delete failed records
+    // `replacedPriceId`: the create took effect even when Apple returned no ID for it.
+    const halfReplaced = record.status === 'failed' && typeof record.response?.replacedPriceId === 'string';
+    const wrote =
+      Boolean(createdIds) ||
+      halfReplaced ||
+      record.response?.created === true ||
+      record.response?.createSent === true ||
+      (record.response?.createdPriceId !== undefined && record.response.createdPriceId !== null);
     const clientRetried = (record.error?.clientAttempts ?? 1) > 1;
     const refused =
       record.attempts === 1 && record.error?.status !== undefined && record.error.status >= 400 && record.error.status < 500 && !wrote && !clientRetried;
@@ -260,6 +272,13 @@ export function buildUndoChangeSet(
       continue;
     }
     const inverse = invertOp(op as BasePriceOp);
+    if (halfReplaced) {
+      const created = record.response?.createdPriceId;
+      notReversible.push({
+        opId: op.id,
+        reason: `The new scheduled price${typeof created === 'string' ? ` (${created})` : ''} was created but the one it replaces (${String(record.response?.replacedPriceId)}) was not deleted, so there are two scheduled prices in ${op.target.territory}. Delete one of them in App Store Connect; until then this undo refuses the territory as changed.`,
+      });
+    }
     if ('notReversible' in inverse) notReversible.push({ opId: op.id, reason: record.status === 'failed' ? `If it took effect: ${inverse.notReversible}` : inverse.notReversible });
     else {
       if (inverse.warning) caveats.push({ index: inverses.length, message: inverse.warning });

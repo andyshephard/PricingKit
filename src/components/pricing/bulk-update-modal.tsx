@@ -40,6 +40,8 @@ import { GOOGLE_PLAY_REGIONS } from '@/lib/google-play/types';
 import { cn } from '@/lib/utils';
 import { ReviewDialog, type ReviewChange } from './review-dialog';
 import { apiFetch } from '@/lib/web/client';
+import { currencyChangeLines } from './region-currency';
+import { amountInCurrency } from '@/lib/pricing/rounding';
 
 const bulkUpdateFormSchema = z
   .object({
@@ -53,6 +55,11 @@ const bulkUpdateFormSchema = z
     if (data.operationType === 'fixed') {
       if (data.value === undefined || data.value < 0) ctx.addIssue({ code: 'custom', path: ['value'], message: 'Enter a price of 0 or more' });
       if (!/^[A-Z]{3}$/.test(data.currency ?? '')) ctx.addIssue({ code: 'custom', path: ['currency'], message: 'Enter a currency code, e.g. USD' });
+      // The server refuses these too: more decimals than the currency has is never rounded
+      else if (data.value !== undefined && data.value >= 0) {
+        const fixed = amountInCurrency(data.value, data.currency ?? '');
+        if ('error' in fixed) ctx.addIssue({ code: 'custom', path: ['value'], message: fixed.error });
+      }
     }
   });
 
@@ -69,6 +76,8 @@ interface BulkUpdateResult {
     newPrice: string;
   }>;
   skippedRegions?: Array<{ regionCode: string; reason: string }>;
+  /** Regions Google Play moved to a new billing currency; `priced` when this update prices them in it */
+  currencyChanges?: Array<{ regionCode: string; billedIn: string; storedPrice: string; priced: boolean }>;
 }
 
 /** Items or base plans the route dropped because the request already covers them */
@@ -133,18 +142,32 @@ function DuplicatesNote({ duplicates }: { duplicates: BulkDuplicate[] }) {
   );
 }
 
-function PreviewWarnings({ failures, skippedRegions, duplicates }: { failures: BulkUpdateResult[]; skippedRegions: number; duplicates: BulkDuplicate[] }) {
+function PreviewWarnings({ failures, skippedRegions, duplicates, currencyChanges }: { failures: BulkUpdateResult[]; skippedRegions: number; duplicates: BulkDuplicate[]; currencyChanges: string[] }) {
   return (
     <div className="space-y-1">
+      {currencyChanges.length > 0 && (
+        <div>
+          <p>Google Play changed the billing currency of a region. A percentage or rounding never prices it; a fixed price in the new currency does:</p>
+          <ul className="mt-1 font-mono text-xs">
+            {currencyChanges.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       {failures.length > 0 && (
         <p>
           {failures.length} {failures.length === 1 ? 'item' : 'items'} can&apos;t be changed and will be left alone:{' '}
-          {failures.map((f) => `${itemLabel(f)} (${f.error ?? 'failed'})`).join('; ')}.
+          {failures
+            .map((f) => `${itemLabel(f)} (${f.currencyChanges?.some((c) => !c.priced) ? 'billing currency changed, see above' : f.error ?? 'failed'})`)
+            .join('; ')}
+          .
         </p>
       )}
       {skippedRegions > 0 && (
         <p>
-          {skippedRegions} target {skippedRegions === 1 ? 'region is' : 'regions are'} skipped (no current price, or billed in another currency).
+          {skippedRegions} target {skippedRegions === 1 ? 'region is' : 'regions are'} skipped (no current price, billed in another currency, or
+          its billing currency changed).
         </p>
       )}
       {duplicates.length > 0 && <p>{duplicates.length} repeated {duplicates.length === 1 ? 'selection is' : 'selections are'} applied once.</p>}
@@ -283,6 +306,7 @@ export function BulkUpdateModal({
   const reviewChanges = useMemo(() => (preview ? reviewChangesFrom(preview.results) : []), [preview]);
   const previewFailures = preview?.results.filter((r) => !r.success) ?? [];
   const previewSkippedRegions = preview?.results.reduce((n, r) => n + (r.skippedRegions?.length ?? 0), 0) ?? 0;
+  const previewCurrencyChanges = useMemo(() => (preview ? currencyChangeLines(preview.results) : []), [preview]);
   const fixedCurrency = preview?.request.operation.type === 'fixed' ? preview.request.operation.currency : undefined;
 
   const handleClose = () => {
@@ -606,8 +630,13 @@ export function BulkUpdateModal({
           changes={reviewChanges}
           noun={{ one: 'region price', other: 'region prices' }}
           warning={
-            previewFailures.length > 0 || previewSkippedRegions > 0 || (preview?.duplicates.length ?? 0) > 0 ? (
-              <PreviewWarnings failures={previewFailures} skippedRegions={previewSkippedRegions} duplicates={preview?.duplicates ?? []} />
+            previewFailures.length > 0 || previewSkippedRegions > 0 || previewCurrencyChanges.length > 0 || (preview?.duplicates.length ?? 0) > 0 ? (
+              <PreviewWarnings
+                failures={previewFailures}
+                skippedRegions={previewSkippedRegions}
+                duplicates={preview?.duplicates ?? []}
+                currencyChanges={previewCurrencyChanges}
+              />
             ) : undefined
           }
           note={

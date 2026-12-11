@@ -39,6 +39,8 @@ import { isOfferOp } from './offer-ops';
 import type { StoreOffer } from './offers';
 import {
   derivePlayPhasePrices,
+  describePlayOfferCurrencyMismatches,
+  playOfferCurrencyMismatches,
   playPercentTargets,
   playPricingProblem,
   type PlayPhasePricing,
@@ -240,11 +242,12 @@ export function planPlayOfferSync(input: PlanPlayOfferSyncInput): OfferSyncPlan 
     const scope = ruleScope(rule, state);
     const used = baseOps.filter((op) => productKey(op.target.product) === pk && op.kind === 'setPrice' && scope.includes(op.target.territory));
     if (used.length > 0) entry.pricedAgainst = 'planTargets';
+    const baseNow = projected.get(pk) ?? data.base;
     const rows = derivePlayPhasePrices({
       pricing,
       phase: state.phases[phase.index],
       billingPeriod: data.billingPeriod,
-      base: projected.get(pk) ?? data.base,
+      base: baseNow,
       territories: scope,
       ...(input.snaps?.[playRuleKey(rule)] ? { snapped: input.snaps[playRuleKey(rule)] } : {}),
       ...(rule.deviationThreshold ? { deviationThreshold: rule.deviationThreshold } : {}),
@@ -262,7 +265,9 @@ export function planPlayOfferSync(input: PlanPlayOfferSyncInput): OfferSyncPlan 
         const detail = row.flags.filter((f) => f.severity === 'error').map((f) => f.message).join('; ');
         const reason: PlanSkip['reason'] = row.flags.some((f) => f.code === 'NO_CURRENT_PRICE')
           ? 'NOT_CONFIGURED'
-          : row.flags.some((f) => f.code === 'NO_PLAY_PRICE')
+          : row.flags.some((f) => f.code === 'CURRENCY_MISMATCH' && f.severity === 'error')
+            ? 'CURRENCY_MISMATCH'
+            : row.flags.some((f) => f.code === 'NO_PLAY_PRICE')
             ? 'UNRESOLVED_PRICE_POINT'
             : row.flags.some((f) => f.code === 'DEVIATION_ABOVE_THRESHOLD')
               ? 'DEVIATION_ABOVE_THRESHOLD'
@@ -283,6 +288,18 @@ export function planPlayOfferSync(input: PlanPlayOfferSyncInput): OfferSyncPlan 
       ...state,
       phases: state.phases.map((p, i) => (i === phase.index ? { ...p, regions: { ...p.regions, ...derived } } : p)),
     };
+    // A patch sends every region of the offer (all phases): one still priced in
+    // a currency Play no longer bills it in makes Play refuse the whole patch
+    const stale = playOfferCurrencyMismatches(after, baseNow);
+    if (stale.length > 0) {
+      const regions = [...new Set(stale.map((m) => m.region))];
+      manual(
+        'REGION_CURRENCY_CHANGED',
+        `Google Play bills ${listOf(regions)} in a new currency now, and the Play offer "${rule.key}" still prices ${regions.length > 1 ? 'them' : 'it'} in the old one: ${describePlayOfferCurrencyMismatches(stale)}. Play refuses any change to the offer until it has a price in the new currency there, so this plan doesn't change it. Re-price the base plan there in the new currency (pricingkit plan --spec with --rules, so the offer is derived from it), or give the offer a price in it with an offer plan spec.`,
+        regions
+      );
+      continue;
+    }
     const changed = changedPlayRegions(state, after);
     entry.play = {
       rule: rule.pricing,

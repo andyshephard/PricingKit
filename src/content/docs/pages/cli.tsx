@@ -478,8 +478,10 @@ parity:
               next to it); <code>--force</code> replaces them. One request budget covers the whole run.
             </li>
             <li>
-              Planning again into the same <code>--out-dir</code> needs <code>--force</code>; earlier run logs and undo plans are moved aside to{' '}
-              <code>&lt;file&gt;.stale-&lt;timestamp&gt;</code>, never deleted.
+              Planning again into the same <code>--out-dir</code> needs <code>--force</code>; an earlier plan with a run log or undo plan is moved
+              aside together with them (and the earlier index), under one stamp: <code>&lt;id&gt;.stale-&lt;timestamp&gt;.json</code>,{' '}
+              <code>&lt;id&gt;.stale-&lt;timestamp&gt;.run.json</code>, never deleted. The output prints the <code>pricingkit undo</code> line for
+              each moved run.
             </li>
             <li>
               <code>undo --workspace-plan &lt;index&gt;</code> writes an undo plan per applied plan, newest first, and <code>&lt;index&gt;.undo.json</code>{' '}

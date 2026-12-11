@@ -51,6 +51,10 @@ function make(op: BasePriceOp, kind: BasePriceOp['kind'], before: BasePriceOp['b
 export function invertOp(op: BasePriceOp): InverseResult {
   switch (op.kind) {
     case 'setPrice':
+      if (op.before && op.after && op.before.currency !== op.after.currency) {
+        // A billing currency change (Play): the store no longer takes the old currency
+        return { notReversible: `${op.target.territory} is billed in ${op.after.currency} now; its old price ${op.before.amount} ${op.before.currency} can't be restored (set another ${op.after.currency} price instead)` };
+      }
       if (op.before) return make(op, 'setPrice', op.after, op.before);
       if (op.platform === 'google') return make(op, 'removePrice', op.after, null);
       return { notReversible: `Apple can't remove the current price ${op.after?.amount} ${op.after?.currency} in ${op.target.territory}; set a different price instead` };
