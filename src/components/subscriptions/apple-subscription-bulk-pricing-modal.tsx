@@ -1,5 +1,6 @@
 'use client';
 
+import { pppSourceLabel, pppSourceSummary, type PppSourceInfo } from '@/components/pricing/ppp-source';
 import { ReferenceDataBadges, referenceDataFor } from '@/components/pricing/reference-data-badges';
 import type { FreshnessEntry } from '@/lib/pricing';
 import { ExistingSubscribersCell } from '@/components/pricing/existing-subscribers';
@@ -110,6 +111,7 @@ interface PPPApiResponse {
     baseYear: number | null;
     fetchedAt: string;
     worldBankRegions: number;
+    pppSources?: PppSourceInfo[];
     totalRegions: number;
     fallback?: boolean;
     error?: string;
@@ -169,7 +171,7 @@ interface PreviewPrice {
   priceChange: number | null; // Percentage change from current
   noTierData: boolean; // True if no tier data available for this currency
   multiplier: number; // Pricing multiplier applied to base
-  multiplierSource?: 'world-bank' | 'big-mac' | 'netflix' | 'static' | 'custom' | 'direct';
+  multiplierSource?: 'imf-weo' | 'world-bank' | 'big-mac' | 'netflix' | 'static' | 'custom' | 'direct';
   /** Why no price could be calculated (e.g. missing exchange rate); never applied */
   error?: string;
   /** Non-fatal notes on the calculated price (e.g. raised to the index minimum) */
@@ -984,18 +986,18 @@ export function AppleSubscriptionBulkPricingModal({
                           className="sr-only"
                         />
                         <TrendingDown className="h-4 w-4 shrink-0" />
-                        <span className="text-sm font-medium truncate">PPP (World Bank)</span>
+                        <span className="text-sm font-medium truncate">PPP (IMF / World Bank)</span>
                       </label>
                     </TooltipTrigger>
                     <TooltipContent side="bottom" className="max-w-xs">
                       <p className="font-medium">PPP-Adjusted (Recommended)</p>
                       <p className="text-xs text-muted-foreground">
-                        Lower prices for lower-income regions based on World Bank purchasing power parity data.
+                        Lower prices for lower-income regions based on purchasing power parity: IMF World Economic Outlook (current-year estimate), else World Bank, else the built-in index.
                         Figures are used as they are; a region whose figure looks off gets a warning, never a different price.
                       </p>
-                      {pppMetadata && pppMetadata.worldBankRegions > 0 && (
+                      {pppSourceSummary(pppMetadata?.pppSources) && (
                         <p className="text-xs text-muted-foreground mt-1">
-                          Data: World Bank ({pppMetadata.baseYear}) &bull; {pppMetadata.worldBankRegions} regions
+                          Data: {pppSourceSummary(pppMetadata?.pppSources)}
                         </p>
                       )}
                     </TooltipContent>
@@ -1237,7 +1239,7 @@ export function AppleSubscriptionBulkPricingModal({
                                   </TooltipTrigger>
                                   <TooltipContent side="top">
                                     <p className="text-xs">
-                                      {preview.multiplierSource === 'world-bank' && 'World Bank PPP data'}
+                                      {pppSourceLabel(preview.multiplierSource, pppData?.[preview.territoryCode])}
                                       {preview.multiplierSource === 'big-mac' && 'Big Mac Index'}
                                       {preview.multiplierSource === 'netflix' && 'Netflix Price Index'}
                                       {preview.multiplierSource === 'static' && 'Static fallback data'}

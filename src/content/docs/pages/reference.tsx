@@ -139,8 +139,8 @@ export const security: DocPage = {
           </li>
           <li>
             The public endpoints (<code>/api/ppp</code>, <code>/api/exchange-rates</code>, <code>/index-checker</code>) need no sign-in. Exchange
-            rates are never refreshed on request. Refreshing World Bank PPP data with <code>/api/ppp?refresh=true</code> needs a store token header
-            (<code>403</code> otherwise); that is a speed bump, not authentication, and World Bank data is refreshed at most every 10 minutes.
+            rates are never refreshed on request. Refreshing PPP data (IMF and World Bank) with <code>/api/ppp?refresh=true</code> needs a store token header
+            (<code>403</code> otherwise); that is a speed bump, not authentication, and each source is refreshed at most every 10 minutes.
           </li>
         </ul>
       ),

@@ -17,7 +17,7 @@ export const pricingStrategies: DocPage = {
             caption="Pricing strategies"
             head={['Strategy', 'Uses', 'Data']}
             rows={[
-              ['PPP', 'World Bank purchasing power parity (PPP conversion factor over the market exchange rate)', 'Static snapshot synced 2026-02-01 (2024 data assumed); the web app can also use live World Bank data'],
+              ['PPP', 'Purchasing power parity: national currency per international dollar over the market exchange rate', 'Web app: live IMF World Economic Outlook figures (current-year estimate), else live World Bank, else the static snapshot. CLI and specs: the static World Bank snapshot synced 2026-02-01 (2024 data assumed)'],
               ['Big Mac', "The Economist's Big Mac index", '2025 (month not recorded)'],
               ['Netflix', "Netflix's standard plan price in each country", 'Snapshot of 2026-04-09'],
               ['Direct', 'Exchange rates only: the same price everywhere, converted', 'Live rates with an Open Exchange Rates key, otherwise fallback rates of 2026-02-01'],
@@ -36,6 +36,34 @@ export const pricingStrategies: DocPage = {
           </p>
           <p>
             Compare the strategies for any base price on the public <Link href="/index-checker">index checker</Link>.
+          </p>
+        </>
+      ),
+    },
+    {
+      id: 'ppp-sources',
+      title: 'PPP data sources',
+      body: (
+        <>
+          <p>The web app (bulk pricing dialogs, index checker) picks each country&apos;s PPP figure from the first source that has one:</p>
+          <DocTable
+            caption="PPP sources, in order"
+            head={['Source', 'Figure', 'Updated']}
+            rows={[
+              [
+                'IMF World Economic Outlook',
+                'Implied PPP conversion rate (PPPEX), national currency per international dollar: this year’s estimate, else the latest year before it',
+                'Each April and October. On Cloudflare Workers a daily job keeps a copy and keeps the last good one if the IMF can’t be reached',
+              ],
+              ['World Bank', 'PPP conversion factor, GDP (PA.NUS.PPP): the latest year published, usually 1-2 years behind', 'Yearly'],
+              ['Built-in index', 'The static snapshot synced 2026-02-01', 'With PricingKit releases'],
+            ]}
+          />
+          <p>
+            Each country&apos;s source and data year show in the multiplier tooltip, and the stale-data policy (<DocLink to="reference-data#stale-ppp-factors">stale PPP factors</DocLink>)
+            applies to whichever figure is used, by its year. Nine territories have no IMF figure (Anguilla, Bermuda, Gibraltar, the Cayman Islands,
+            Monaco, Montserrat, the Turks and Caicos Islands, Vatican City and the British Virgin Islands) and use the World Bank or the built-in index.
+            The CLI and spec files use the built-in index only, so plans are reproducible offline.
           </p>
         </>
       ),
@@ -568,6 +596,7 @@ export const referenceData: DocPage = {
           head={['Data', 'As of', 'Stale after (default)']}
           rows={[
             ['PPP snapshot (World Bank)', 'Synced 2026-02-01; 2024 data assumed (per-country years weren’t recorded)', '913 days'],
+            ['Live PPP (IMF World Economic Outlook, web app)', 'The edition’s last-modified date', '240 days'],
             ['Big Mac index', '2025 (month not recorded)', '400 days'],
             ['Netflix price index', '2026-04-09', '400 days'],
             ['Fallback exchange rates', '2026-02-01', '45 days'],
@@ -622,7 +651,7 @@ export const referenceData: DocPage = {
             </li>
           </ul>
           <p>
-            The web app&apos;s <code>/api/ppp</code> applies the same policy per country with live World Bank years (
+            The web app&apos;s <code>/api/ppp</code> applies the same policy per country to whichever live figure it uses, by that figure&apos;s year (
             <code>?pppStale=cap|inflate&amp;pppMaxAge=3</code>): capped countries use the static index, and inflate uses World Bank CPI (FP.CPI.TOTL)
             relative to the US.
           </p>

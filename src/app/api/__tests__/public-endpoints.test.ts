@@ -15,6 +15,11 @@ vi.mock('@/lib/world-bank/ppp', () => ({
   getPPPMultipliers: (...args: unknown[]) => getPPPMultipliersMock(...args),
 }));
 
+const getImfPppMock = vi.fn();
+vi.mock('@/lib/imf/client', () => ({
+  getImfPpp: (...args: unknown[]) => getImfPppMock(...args),
+}));
+
 import { GET as settingsGET } from '../settings/exchange-rates/route';
 import { GET as exchangeRatesGET } from '../exchange-rates/route';
 import { GET as pppGET } from '../ppp/route';
@@ -32,6 +37,7 @@ describe('public data endpoints', () => {
   beforeEach(() => {
     getExchangeRatesMock.mockReset().mockResolvedValue(RATES);
     getPPPMultipliersMock.mockReset().mockRejectedValue(new Error('World Bank down: internal detail'));
+    getImfPppMock.mockReset().mockRejectedValue(new Error('IMF down: internal detail'));
     vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.spyOn(console, 'warn').mockImplementation(() => {});
   });
@@ -78,6 +84,7 @@ describe('public data endpoints', () => {
       const res = await pppGET(new Request('http://localhost/api/ppp?refresh=true'));
       expect(res.status).toBe(403);
       expect(getPPPMultipliersMock).not.toHaveBeenCalled();
+      expect(getImfPppMock).not.toHaveBeenCalled();
       expect(getExchangeRatesMock).not.toHaveBeenCalled();
     });
 
@@ -88,12 +95,13 @@ describe('public data endpoints', () => {
       }
     });
 
-    it('a store token header allows a PPP refresh (World Bank only; exchange rates are never refreshed on request)', async () => {
+    it('a store token header allows a PPP refresh (IMF and World Bank only; exchange rates are never refreshed on request)', async () => {
       for (const headers of [googleHeaders(null), appleHeaders(null)]) {
         const res = await pppGET(new Request('http://localhost/api/ppp?refresh=true', { headers: { ...headers, 'x-pk-oer-key': '0123456789abcdef0123456789abcdef' } }));
         expect(res.status).toBe(200);
       }
       expect(getPPPMultipliersMock).toHaveBeenCalledWith(true);
+      expect(getImfPppMock).toHaveBeenCalledWith(true);
       for (const call of getExchangeRatesMock.mock.calls) expect(call).toEqual([]);
     });
   });

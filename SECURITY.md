@@ -93,9 +93,9 @@ Other data:
   operator who wants a per-visitor limit sets a Cloudflare rate-limiting rule (or the
   equivalent at a proxy that sets a trustworthy client IP).
 - The public endpoints (`/api/ppp`, `/api/exchange-rates`, `/index-checker`) need no
-  sign-in. Exchange rates are never refreshed on request. Refreshing World Bank PPP data
-  with `/api/ppp?refresh=true` needs a store token header (`403` otherwise); that is a speed
-  bump, not authentication, and World Bank data is refreshed at most every 10 minutes.
+  sign-in. Exchange rates are never refreshed on request. Refreshing PPP data (IMF and
+  World Bank) with `/api/ppp?refresh=true` needs a store token header (`403` otherwise); that
+  is a speed bump, not authentication, and each source is refreshed at most every 10 minutes.
 
 ## Command line and agents
 

@@ -9,7 +9,7 @@ Free, open-source regional pricing tool for the App Store and Google Play. Set P
 ## Features
 
 - **Both stores** - In-app purchases, App Store subscriptions and Google Play base plans, priced by region or territory
-- **Pricing strategies** - PPP (World Bank), Big Mac index, Netflix index, plain currency conversion, or your own per-territory multipliers ([Pricing strategies](https://pricing-kit.com/docs/pricing-strategies))
+- **Pricing strategies** - PPP (IMF World Economic Outlook, World Bank as fallback), Big Mac index, Netflix index, plain currency conversion, or your own per-territory multipliers ([Pricing strategies](https://pricing-kit.com/docs/pricing-strategies))
 - **Review before apply** - Every bulk change shows each country before and after; plan files apply only with their hash, idempotently, and can be resumed and undone ([Plans, confirm and undo](https://pricing-kit.com/docs/plans))
 - **Existing subscribers** - Every change says what existing subscribers see: a lower price, nothing, a notice, or a request for consent ([Existing subscribers](https://pricing-kit.com/docs/existing-subscribers))
 - **Pricing quality** - Target proceeds instead of the customer price; reference data shows its age; stale PPP data is capped or inflated
@@ -89,7 +89,7 @@ src/
 │   ├── adapters/         # App Store and Google Play adapters for the executor
 │   ├── apple-connect/    # App Store Connect API client
 │   ├── google-play/      # Google Play Developer API client
-│   └── ...               # exchange rates, World Bank PPP, export, utils
+│   └── ...               # exchange rates, IMF and World Bank PPP, export, utils
 ├── hooks/                # React Query hooks
 └── store/                # Zustand stores
 ```

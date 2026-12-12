@@ -19,7 +19,7 @@ export const introduction: DocPage = {
             territory.
           </li>
           <li>
-            <strong>Pricing strategies.</strong> PPP (World Bank), the Big Mac index, a Netflix price index, plain currency conversion, or your own
+            <strong>Pricing strategies.</strong> PPP (IMF World Economic Outlook, World Bank as fallback), the Big Mac index, a Netflix price index, plain currency conversion, or your own
             multiplier per country. See <DocLink to="pricing-strategies">Pricing strategies</DocLink>.
           </li>
           <li>
