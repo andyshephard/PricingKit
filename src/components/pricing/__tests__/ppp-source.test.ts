@@ -2,7 +2,7 @@
 import { describe, it, expect } from 'vitest';
 import { pppSourceLabel, pppSourceSummary } from '../ppp-source';
 
-const entry = (pppYear?: number, pppStale?: boolean) => ({ pppMultiplier: 1, minPrice: 0.99, suggestedRounding: 0.99, source: 'imf-weo' as const, pppYear, pppStale });
+const entry = (pppYear?: number, pppStale?: boolean) => ({ pppMultiplier: 1, source: 'imf-weo' as const, pppYear, pppStale });
 
 describe('pppSourceLabel', () => {
   it('names the live source and its year; nothing for other sources', () => {

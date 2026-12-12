@@ -126,10 +126,9 @@ export const pricingStrategies: DocPage = {
               example <code>{'{ "EUR": "0.92" }'}</code>) overrides rates, and <code>exchangeRatesAsOf</code> dates them.
             </li>
             <li>
-              <code>ppp</code>, <code>bigmac</code>, <code>netflix</code> and <code>direct</code> never go below the built-in index&apos;s minimum
-              price for a territory (in its local currency, converted when the territory bills in another). A price raised to it gets a plan warning
-              such as <code>Raised to the minimum price 19.00 TRY (was 4.34 TRY)</code>, also shown under the new price in the web bulk pricing
-              dialogs&apos; preview. <code>custom</code> has no minimum.
+              No strategy has a minimum price of its own: a price is the index figure, then rounding and snapping. The stores&apos; own minimums
+              apply: on the App Store a target below the lowest price point snaps up to it (<code>nearest</code> or <code>ceil</code> snapping;
+              with <code>floor</code> there is no price point at or below it, so that territory isn&apos;t priced).
             </li>
           </ul>
         </>
@@ -143,7 +142,7 @@ export const pricingStrategies: DocPage = {
           <p>
             The <code>custom</code> strategy prices each territory as the base price converted to its currency, times{' '}
             <code>multipliers[territory] / multipliers[base territory]</code> (the base territory&apos;s own defaults to 1). Multipliers must be between
-            0.01 and 10. The result is never raised to an index minimum price: the table is the price you get.
+            0.01 and 10. The table is the price you get.
           </p>
           <CodeBlock
             example

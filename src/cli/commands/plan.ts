@@ -136,7 +136,7 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
 
   const changeSet = buildChangeSet({ app: spec.app, ...(spec.description ? { description: spec.description } : {}), products, createdAt });
   const skipped = [...(changeSet.skipped ?? []), ...unresolvedSkips];
-  // Strategy notes (e.g. a minimum price not enforced) go on the op they concern, or on "-" when that territory needs no change
+  // Strategy notes (e.g. a suspect index figure) go on the op they concern, or on "-" when that territory needs no change
   const warnings = [
     ...(changeSet.warnings ?? []),
     ...strategyWarnings.map((w) => {

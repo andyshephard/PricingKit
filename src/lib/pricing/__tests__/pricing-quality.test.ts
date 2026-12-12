@@ -135,8 +135,8 @@ describe('custom strategy', () => {
     expect(halved.targets.US).toEqual({ currency: 'USD', amount: '10' });
   });
 
-  it('the table is not raised to the index minimum price (PRI-43)', () => {
-    // 0.99 x 0.3 x 43.41 = 12.89 TRY, below PRICING_INDEX.TR.minPrice (19); 1.99 x 0.3 x 0.73 = 0.44 GBP, below 0.79
+  it('the table is not raised to a minimum price (PRI-43, PRI-179)', () => {
+    // 0.99 x 0.3 x 43.41 = 12.89 TRY (the old index minimum was 19); 1.99 x 0.3 x 0.73 = 0.44 GBP (was 0.79)
     const tr = specTargets({ product: appleSub, targets: { type: 'strategy', strategy: 'custom', base: { territory: 'US', amount: '0.99' }, multipliers: { TR: '0.3' } } as PricingSpecProduct['targets'] }, state(appleSub));
     expect(tr.targets.TR).toEqual({ currency: 'TRY', amount: '12.89' });
     expect(tr.warnings).toBeUndefined();
@@ -144,10 +144,10 @@ describe('custom strategy', () => {
     expect(Number(gb.targets.GB.amount)).toBeLessThan(0.79);
   });
 
-  it('an index strategy raised to the minimum says so in the plan warnings', () => {
+  it('an index strategy is not raised to a minimum either, and adds no plan warning (PRI-179)', () => {
     const result = specTargets({ product: appleSub, targets: { type: 'strategy', strategy: 'direct', base: { territory: 'US', amount: '0.1' }, territories: ['TR'] } as PricingSpecProduct['targets'] }, state(appleSub));
-    expect(result.targets.TR).toEqual({ currency: 'TRY', amount: '19' });
-    expect(result.warnings).toEqual([{ territory: 'TR', message: 'Raised to the minimum price 19.00 TRY (was 4.34 TRY)' }]);
+    expect(result.targets.TR).toEqual({ currency: 'TRY', amount: '4.34' });
+    expect(result.warnings).toBeUndefined();
   });
 
   it('"all" or a list skips territories without a multiplier', () => {

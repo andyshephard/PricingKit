@@ -373,7 +373,7 @@ export interface SpecTargetResult {
   targets: Record<string, ResolveTarget>;
   /** Territories the spec names that get no target, and why */
   skipped: PlanSkip[];
-  /** Strategy targets: the strategy's own notes per territory (e.g. a minimum price not enforced) */
+  /** Strategy targets: the strategy's own notes per territory (e.g. a suspect index figure) */
   warnings?: Array<{ territory: string; message: string }>;
 }
 
@@ -514,7 +514,7 @@ function strategyTargets(
         const entry = getPricingIndexEntry(territory);
         // Used as it is (no clamp): calculateRegionalPrice warns when it looks suspect
         const multiplier = entry.pppMultiplier * adjustment.factorRatio;
-        dynamicPPP = { [territory]: { pppMultiplier: multiplier, minPrice: entry.minPrice, suggestedRounding: entry.suggestedRounding, source: 'static' } };
+        dynamicPPP = { [territory]: { pppMultiplier: multiplier, source: 'static' } };
         warnings.push({ territory, message: adjustment.note });
       }
     }
