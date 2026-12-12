@@ -156,4 +156,7 @@ export const FALLBACK_EXCHANGE_RATES: Record<string, number> = {
   ZAR: 16.12,
   ZMW: 19.78,
   ZWL: 322,
+  // Not in the 2026-02-01 snapshot. World Bank PA.NUS.FCRF, Zimbabwe 2025 (official rate,
+  // annual average, ZiG per USD), read 2026-12-12.
+  ZWG: 26.6,
 };
