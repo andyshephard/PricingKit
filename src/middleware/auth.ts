@@ -24,8 +24,6 @@ import { bundleIdSchema, packageNameSchema } from '@/lib/validation';
 export const APPLE_TOKEN_HEADER = 'x-pk-apple-token';
 export const GOOGLE_TOKEN_HEADER = 'x-pk-google-token';
 export const APP_HEADER = 'x-pk-app';
-/** The user's own Open Exchange Rates app ID (optional; never stored server-side) */
-export const OER_KEY_HEADER = 'x-pk-oer-key';
 
 export const APPLE_AUDIENCE = 'appstoreconnect-v1';
 /** Apple refuses tokens that live longer than 20 minutes */
@@ -271,20 +269,11 @@ export function requireGoogleAuth(request: Request, options: Pick<RequireOptions
  * True when the request carries a store token that passes the shape checks.
  * NOT authentication (the token isn't verified): a cheap speed bump in front
  * of optional upstream refreshes on public endpoints, which have their own
- * caps (see exchange-rates/client.ts and world-bank/ppp.ts).
+ * caps (see world-bank/ppp.ts).
  */
 export function hasStoreTokenHeader(request: Request): boolean {
   const apple = header(request, APPLE_TOKEN_HEADER);
   if (apple && checkAppleToken(apple, Math.floor(Date.now() / 1000)).ok) return true;
   const google = header(request, GOOGLE_TOKEN_HEADER);
   return Boolean(google && google.length >= MIN_GOOGLE_TOKEN_CHARS && google.length <= MAX_HEADER_TOKEN_CHARS && /^[\x21-\x7e]+$/.test(google));
-}
-
-/** Open Exchange Rates app IDs are 32 hex characters; this is the shape the Settings page accepts */
-const OER_KEY_PATTERN = /^[A-Za-z0-9]{8,64}$/;
-
-/** The user's Open Exchange Rates app ID from X-PK-OER-Key, when well formed */
-export function readUserOerKey(request: Request): string | undefined {
-  const value = header(request, OER_KEY_HEADER);
-  return value && OER_KEY_PATTERN.test(value) ? value : undefined;
 }

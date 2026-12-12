@@ -2,7 +2,6 @@
 // else Open Exchange Rates with the operator's key, with caching.
 // API Documentation: https://docs.openexchangerates.org/
 
-import { AttemptLimiter } from '../utils/attempt-limiter';
 import { ratesKv } from './kv';
 import { fetchOpenExchangeRates, isFresh, isRatesData, readRatesSnapshot, SNAPSHOT_MAX_AGE_MS, type ExchangeRatesData } from './snapshot';
 
@@ -12,7 +11,7 @@ const CACHE_DURATION_MS = 6 * 60 * 60 * 1000; // 6 hours (free tier updates hour
 
 export class NoApiKeyError extends Error {
   constructor() {
-    super('No API key available. Please add your Open Exchange Rates API key in Settings.');
+    super('Live exchange rates are not configured on this server (OPEN_EXCHANGE_RATES_APP_ID).');
     this.name = 'NoApiKeyError';
   }
 }
@@ -34,55 +33,17 @@ export const SNAPSHOT_MEMO_MS = 10 * 60 * 1000;
 let snapshotMemo: { data: ExchangeRatesData | null; readAt: number } | null = null;
 const SHARED_CACHE_URL = 'https://pricingkit.invalid/cache/exchange-rates/v1';
 
-/**
- * Upstream requests with users' own keys, per isolate: a user key can be any
- * caller's (the header isn't authenticated), so this server can't be used as
- * an unlimited Open Exchange Rates proxy. Each key gets at most
- * USER_KEY_FETCHES_PER_KEY_PER_MINUTE, so one caller can't take the whole
- * budget with one key; the routes only pass a user key along with a store
- * token header (see readUserOerKey's callers). Someone forging tokens and
- * rotating keys can still use up the per-isolate total, but the cost of that
- * is bounded and harmless: everyone is served the cached operator rates for
- * the rest of the minute (or the request fails when there are none).
- */
-export const USER_KEY_FETCHES_PER_MINUTE = 20;
-export const USER_KEY_FETCHES_PER_KEY_PER_MINUTE = 5;
-function userKeyLimiter(): AttemptLimiter {
-  return new AttemptLimiter({ limit: USER_KEY_FETCHES_PER_KEY_PER_MINUTE, globalLimit: USER_KEY_FETCHES_PER_MINUTE, windowMs: 60_000 });
-}
-
-/** A limiter key for a user's Open Exchange Rates key, so the key itself isn't kept in the limiter's map (FNV-1a, 32 bits) */
-function limiterKey(apiKey: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < apiKey.length; i++) {
-    hash ^= apiKey.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash.toString(16);
-}
-let userKeyFetches = userKeyLimiter();
-
-export class UserKeyRateLimitedError extends Error {
-  constructor() {
-    super('Too many exchange-rate requests with a personal key. Try again in a minute.');
-    this.name = 'UserKeyRateLimitedError';
-  }
-}
-
-/** Test-only: forget every cached result, failure and in-flight request, and the user-key limit */
+/** Test-only: forget every cached result, failure and in-flight request */
 export function resetExchangeRatesCacheForTests(): void {
   memoryCache = null;
   snapshotMemo = null;
   inFlight = null;
   lastFailure = null;
-  userKeyFetches = userKeyLimiter();
 }
 
-/**
- * Get the API key from provided value or environment variables
- */
-function getApiKey(providedKey?: string): string | null {
-  return providedKey || process.env.OPEN_EXCHANGE_RATES_APP_ID || null;
+/** The operator's Open Exchange Rates key (OPEN_EXCHANGE_RATES_APP_ID), the only key ever used */
+function getApiKey(): string | null {
+  return process.env.OPEN_EXCHANGE_RATES_APP_ID || null;
 }
 
 /**
@@ -203,8 +164,8 @@ async function staleCached(): Promise<ExchangeRatesData | null> {
 /**
  * Fetch latest exchange rates from Open Exchange Rates API
  */
-async function fetchFromApi(providedApiKey?: string): Promise<ExchangeRatesData> {
-  const apiKey = getApiKey(providedApiKey);
+async function fetchFromApi(): Promise<ExchangeRatesData> {
+  const apiKey = getApiKey();
   if (!apiKey) throw new NoApiKeyError();
   return fetchOpenExchangeRates(apiKey);
 }
@@ -238,50 +199,18 @@ async function fetchWithOperatorKey(): Promise<ExchangeRatesData> {
 }
 
 /**
- * One upstream request with a user's own key (kept in their browser, sent in
- * X-PK-OER-Key). Its result goes to that caller only: it never fills the
- * memory, platform or disk caches, so data fetched with a key anyone can
- * send never reaches other visitors. It never shares a promise with other
- * requests or touches the operator key's failure memory either. Limited per
- * key and per isolate (see USER_KEY_FETCHES_PER_MINUTE); over the limit,
- * cached operator data is served.
- */
-async function fetchWithUserKey(apiKey: string): Promise<ExchangeRatesData> {
-  if (!userKeyFetches.attempt(limiterKey(apiKey)).allowed) {
-    const stale = await staleCached();
-    if (stale) return stale;
-    throw new UserKeyRateLimitedError();
-  }
-  try {
-    return await fetchFromApi(apiKey);
-  } catch (error) {
-    const stale = await staleCached();
-    if (stale) return stale;
-    throw error;
-  }
-}
-
-/**
  * Exchange rates: the daily KV snapshot when it is under SNAPSHOT_MAX_AGE_MS
- * old (Workers), else a cache when one is fresh (6 hours).
- *
- * With the user's own key (`apiKey`, from X-PK-OER-Key) a miss, or a
- * `forceRefresh`, goes upstream with that key, on its own and rate limited,
- * and the result is returned to that caller without being cached. Otherwise the
- * operator's key (OPEN_EXCHANGE_RATES_APP_ID) is used: concurrent misses
+ * old (Workers), else a cache when one is fresh (6 hours), else one request
+ * with the operator's key (OPEN_EXCHANGE_RATES_APP_ID): concurrent misses
  * share one upstream request, and after a failure no request is sent for 5
  * minutes (stale data, if any, is served meanwhile; else the same error).
- * `forceRefresh` never spends the operator key: without a user key it is
- * served from the caches like any other request.
+ * Nothing a visitor sends changes where rates come from or forces a refresh.
  */
-export async function getExchangeRates(forceRefresh = false, apiKey?: string): Promise<ExchangeRatesData> {
-  if (!(forceRefresh && apiKey)) {
-    const daily = await freshSnapshot();
-    if (daily) return daily;
-    const cached = await freshCached();
-    if (cached) return cached;
-  }
-  if (apiKey) return fetchWithUserKey(apiKey);
+export async function getExchangeRates(): Promise<ExchangeRatesData> {
+  const daily = await freshSnapshot();
+  if (daily) return daily;
+  const cached = await freshCached();
+  if (cached) return cached;
 
   // A missing key fails without contacting anyone; it isn't cached (a key may be added any moment)
   if (!getApiKey()) {

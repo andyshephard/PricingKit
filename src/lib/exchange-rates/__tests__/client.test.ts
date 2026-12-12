@@ -1,6 +1,6 @@
-// Open Exchange Rates: one in-flight request, failures remembered, refresh
-// only with the caller's own key, a shared cache when the platform has one,
-// and a timeout. fetch and the disk cache are stubbed: nothing leaves the process.
+// Exchange rates: the daily KV snapshot first; else Open Exchange Rates with
+// the operator key only: one in-flight request, failures remembered, a shared
+// cache when the platform has one, and a timeout. fetch and the disk cache are stubbed: nothing leaves the process.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 vi.mock('fs/promises', () => ({
@@ -15,7 +15,7 @@ vi.mock('../kv', () => ({ ratesKv: () => kvMock.current }));
 
 import { SNAPSHOT_KV_KEY, SNAPSHOT_MAX_AGE_MS } from '../snapshot';
 import { SNAPSHOT_MEMO_MS } from '../client';
-import { FAILURE_CACHE_MS, getExchangeRates, NoApiKeyError, resetExchangeRatesCacheForTests, USER_KEY_FETCHES_PER_KEY_PER_MINUTE, USER_KEY_FETCHES_PER_MINUTE, UserKeyRateLimitedError } from '../client';
+import { FAILURE_CACHE_MS, getExchangeRates, NoApiKeyError, resetExchangeRatesCacheForTests } from '../client';
 
 const NOW = new Date('2030-06-01T00:00:00Z');
 const ratesBody = () => new Response(JSON.stringify({ disclaimer: '', license: '', timestamp: 1, base: 'USD', rates: { USD: 1, EUR: 0.9 } }));
@@ -95,77 +95,18 @@ describe('getExchangeRates', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('?refresh=true never spends the operator key: with only that key it is served from the cache', async () => {
-    await getExchangeRates();
-    for (let i = 0; i < 20; i++) await getExchangeRates(true);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("a refresh with the user's own key goes upstream with that key", async () => {
-    await getExchangeRates();
-    await getExchangeRates(true, 'userkey00000000');
-    await getExchangeRates(true, 'userkey00000000');
-    expect(fetchMock.mock.calls.map(keyOf)).toEqual(['operatorkey0000', 'userkey00000000', 'userkey00000000']);
-  });
-
-  it("a user-key result is never cached for other visitors", async () => {
-    vi.stubEnv('OPEN_EXCHANGE_RATES_APP_ID', '');
-    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ disclaimer: '', license: '', timestamp: 1, base: 'USD', rates: { USD: 1, EUR: 0.5 } })));
-    await expect(getExchangeRates(false, 'userkey00000000')).resolves.toMatchObject({ rates: { EUR: 0.5 } });
-    // The next anonymous visitor gets nothing from it
-    await expect(getExchangeRates()).rejects.toBeInstanceOf(NoApiKeyError);
-    // And the same user key goes upstream again (no per-key cache either)
-    await getExchangeRates(false, 'userkey00000000');
-    expect(fetchMock.mock.calls.map(keyOf)).toEqual(['userkey00000000', 'userkey00000000']);
-  });
-
-  it('limits user-key upstream requests per key and per isolate, serving cached operator data over the limit', async () => {
-    await getExchangeRates(); // operator data cached
-    for (let i = 0; i < USER_KEY_FETCHES_PER_KEY_PER_MINUTE; i++) await getExchangeRates(true, 'userkey00000000');
-    // That key is spent; cached operator data is served
-    await expect(getExchangeRates(true, 'userkey00000000')).resolves.toMatchObject({ base: 'USD' });
-    expect(fetchMock).toHaveBeenCalledTimes(1 + USER_KEY_FETCHES_PER_KEY_PER_MINUTE);
-    // Another key still goes upstream
-    await getExchangeRates(true, 'otherkey0000000');
-    expect(fetchMock).toHaveBeenCalledTimes(2 + USER_KEY_FETCHES_PER_KEY_PER_MINUTE);
-
-    // The per-isolate total, across keys
-    resetExchangeRatesCacheForTests();
-    for (let i = 0; i < USER_KEY_FETCHES_PER_MINUTE; i++) await getExchangeRates(true, `userkey${String(i).padStart(8, '0')}`);
-    await expect(getExchangeRates(true, 'freshkey0000000')).rejects.toBeInstanceOf(UserKeyRateLimitedError);
-  });
-
-  it('without any key, fails without contacting anyone (and not remembered as an upstream failure)', async () => {
+  it('without the operator key, fails without contacting anyone (and not remembered as an upstream failure)', async () => {
     vi.stubEnv('OPEN_EXCHANGE_RATES_APP_ID', '');
     await expect(getExchangeRates()).rejects.toBeInstanceOf(NoApiKeyError);
     expect(fetchMock).not.toHaveBeenCalled();
-    await expect(getExchangeRates(false, 'userkey00000000')).resolves.toMatchObject({ base: 'USD' });
-  });
-
-  it("a bogus user key can't poison the operator key: its failure isn't remembered and its request isn't shared", async () => {
-    fetchMock.mockImplementation(async (url: string) =>
-      new URL(url).searchParams.get('app_id') === 'bogususerkey0000' ? new Response('{"error":true}', { status: 401 }) : ratesBody()
-    );
-    await expect(getExchangeRates(false, 'bogususerkey0000')).rejects.toThrow(/401/);
-    await expect(getExchangeRates(true, 'bogususerkey0000')).rejects.toThrow(/401/);
-    // The next visitor, on the operator key, still goes upstream and gets rates
+    vi.stubEnv('OPEN_EXCHANGE_RATES_APP_ID', 'operatorkey0000');
     await expect(getExchangeRates()).resolves.toMatchObject({ base: 'USD' });
-    expect(fetchMock.mock.calls.map(keyOf)).toEqual(['bogususerkey0000', 'bogususerkey0000', 'operatorkey0000']);
+    expect(fetchMock.mock.calls.map(keyOf)).toEqual(['operatorkey0000']);
   });
 
-  it('a user-key request never waits on, or hands its result to, an operator-key request in flight', async () => {
-    let release!: () => void;
-    fetchMock.mockImplementation((url: string) =>
-      new URL(url).searchParams.get('app_id') === 'operatorkey0000'
-        ? new Promise((resolve) => (release = () => resolve(ratesBody())))
-        : Promise.resolve(new Response('{"error":true}', { status: 401 }))
-    );
-    const operator = getExchangeRates();
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-    await expect(getExchangeRates(false, 'bogususerkey0000')).rejects.toThrow(/401/);
-    release();
-    await expect(operator).resolves.toMatchObject({ base: 'USD' });
-    expect(fetchMock.mock.calls.map(keyOf)).toEqual(['operatorkey0000', 'bogususerkey0000']);
+  it('a user opening the bulk modal again and again sends no more upstream requests (no per-user path at all)', async () => {
+    for (let i = 0; i < 20; i++) await getExchangeRates();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("shares results across isolates through the platform cache (Cloudflare's caches.default)", async () => {
@@ -196,7 +137,6 @@ describe('getExchangeRates with the daily KV snapshot (Workers)', () => {
     const get = useKv(snapshotAt(new Date(NOW.getTime() - 20 * 3600_000)));
     for (let i = 0; i < 10; i++) {
       await expect(getExchangeRates()).resolves.toMatchObject({ rates: { EUR: 0.8 } });
-      await expect(getExchangeRates(true)).resolves.toMatchObject({ rates: { EUR: 0.8 } });
     }
     expect(fetchMock).not.toHaveBeenCalled();
     // KV is read once per SNAPSHOT_MEMO_MS per isolate

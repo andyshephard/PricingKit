@@ -15,7 +15,7 @@ import { BIG_MAC_INDEX, DEFAULT_BIG_MAC_MULTIPLIER } from '@/lib/pricing/indexes
 import { NETFLIX_PRICE_INDEX, DEFAULT_NETFLIX_MULTIPLIER } from '@/lib/pricing/indexes/netflix';
 import { getExchangeRates } from '@/lib/exchange-rates/client';
 import { FALLBACK_EXCHANGE_RATES } from '@/lib/pricing/indexes/exchange-rates';
-import { hasStoreTokenHeader, readUserOerKey } from '@/middleware/auth';
+import { hasStoreTokenHeader } from '@/middleware/auth';
 
 const FALLBACK_RATES_SNAPSHOT_DATE = REFERENCE_DATA.fallbackExchangeRates.asOf;
 
@@ -56,20 +56,11 @@ export async function GET(request: Request) {
   }
   const now = new Date();
 
-  // The user's own Open Exchange Rates key (Settings), sent by the browser in
-  // X-PK-OER-Key and never stored here. It is used only on a request that
-  // also carries a store token header (the app's own requests do), so
-  // anonymous callers can't spend the per-isolate user-key budget. Rates
-  // fetched with it go back to this caller only: getExchangeRates never puts
-  // them in the memory, platform or disk caches, and limits such fetches per
-  // key and per isolate. Without it the operator key is used.
-  const userApiKey = hasStoreTokenHeader(request) ? readUserOerKey(request) : undefined;
-
-  // This endpoint is public (index checker), but ?refresh=true bypasses the
-  // caches. It needs a store token header that passes the shape checks: a
-  // speed bump, not authentication (the token isn't verified). The real
-  // limits are below: a refresh never spends the operator's Open Exchange
-  // Rates key, and World Bank refreshes run at most every 10 minutes.
+  // This endpoint is public (index checker), but ?refresh=true re-fetches
+  // World Bank PPP. It needs a store token header that passes the shape
+  // checks: a speed bump, not authentication (the token isn't verified). The
+  // real limit is in getPPPMultipliers: at most one refresh per 10 minutes.
+  // Exchange rates are never refreshed on request (daily snapshot / caches).
   if (forceRefresh && !hasStoreTokenHeader(request)) {
     return NextResponse.json(
       { success: false, error: 'Connect a store to force a refresh of PPP data.', code: 'REFRESH_NEEDS_STORE' },
@@ -81,7 +72,7 @@ export async function GET(request: Request) {
   // not nuke the entire response with static fallback.
   const [pppResult, ratesResult] = await Promise.allSettled([
     getPPPMultipliers(forceRefresh),
-    getExchangeRates(forceRefresh, userApiKey),
+    getExchangeRates(),
   ]);
 
   if (pppResult.status === 'rejected') {
@@ -130,7 +121,7 @@ export async function GET(request: Request) {
     : null;
 
   // Three-tier FX chain:
-  //   1. Live (openexchangerates.org) — handled inside getExchangeRates.
+  //   1. Live (daily KV snapshot, or Open Exchange Rates with the operator key) — inside getExchangeRates.
   //   2. Stale memory/disk cache — also handled inside getExchangeRates.
   //   3. Static snapshot — applied here when the helper still rejects.
   // This keeps realPPPMultiplier = pppFactor / marketRate working even with

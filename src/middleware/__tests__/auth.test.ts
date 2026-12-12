@@ -3,7 +3,6 @@ import {
   APPLE_LONG_MIN_REMAINING_SECONDS,
   checkAppleToken,
   hasStoreTokenHeader,
-  readUserOerKey,
   requireAppleAuth,
   requireGoogleAuth,
 } from '../auth';
@@ -187,11 +186,5 @@ describe('optional headers on public endpoints', () => {
     expect(hasStoreTokenHeader(request('GET', googleHeaders(null)))).toBe(true);
     expect(hasStoreTokenHeader(request('GET', appleHeaders(null, testAppleToken({ iat: now() - 3600 }))))).toBe(false);
     expect(hasStoreTokenHeader(request('GET', { 'x-pk-google-token': 'tiny' }))).toBe(false);
-  });
-
-  it('readUserOerKey returns a well-formed app ID only', () => {
-    expect(readUserOerKey(request('GET', { 'x-pk-oer-key': '0123456789abcdef0123456789abcdef' }))).toBe('0123456789abcdef0123456789abcdef');
-    expect(readUserOerKey(request('GET', { 'x-pk-oer-key': 'app_id=1&x=2' }))).toBeUndefined();
-    expect(readUserOerKey(request('GET', {}))).toBeUndefined();
   });
 });

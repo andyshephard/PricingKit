@@ -3,9 +3,8 @@
 // It adds what each route needs:
 // - store routes: X-PK-Apple-Token (a JWT signed in this browser) or
 //   X-PK-Google-Token (an access token this browser minted), and X-PK-App
-// - /api/ppp and /api/exchange-rates: the user's own Open Exchange Rates key
-//   (X-PK-OER-Key) when one is saved, and a store token with it or on
-//   ?refresh=true (the server ignores both without one)
+// - /api/ppp and /api/exchange-rates: a store token on ?refresh=true only
+//   (the server refreshes World Bank PPP only alongside one)
 //
 // Writes, applies, bulk updates and exports ask for a token with most of its
 // life left (APPLE_/GOOGLE_APPLY_MIN_VALID_SECONDS). On a 401 it retries
@@ -32,7 +31,6 @@ import { APPLE_APPLY_MIN_VALID_SECONDS, BrowserKeyError, GOOGLE_APPLY_MIN_VALID_
 export const APPLE_TOKEN_HEADER = 'X-PK-Apple-Token';
 export const GOOGLE_TOKEN_HEADER = 'X-PK-Google-Token';
 export const APP_HEADER = 'X-PK-App';
-export const OER_KEY_HEADER = 'X-PK-OER-Key';
 
 /** The parts of BrowserKeys apiFetch uses */
 export interface TokenProvider {
@@ -49,8 +47,6 @@ export interface ApiFetchDeps {
   activeApp: (platform: KeyPlatform) => string | null;
   /** The store the dashboard is showing, for public routes that take an optional token */
   activePlatform: () => KeyPlatform | null;
-  /** The user's own Open Exchange Rates app ID, or null */
-  oerKey: () => string | null;
   /** The store refused this browser's token twice, or no key is stored: prompt to connect */
   onAuthFailure: (platform: KeyPlatform) => void;
   now?: () => number;
@@ -195,11 +191,9 @@ export function createApiFetch(deps: ApiFetchDeps) {
     const headers = new Headers(requestInit.headers);
 
     if (plan.publicData) {
-      const oer = deps.oerKey();
-      if (oer) headers.set(OER_KEY_HEADER, oer);
-      // The server honours a refresh, and the user's own key, only alongside a
-      // store token (a speed bump against anonymous use); best effort
-      const wantsToken = Boolean(oer) || url.searchParams.get('refresh') === 'true';
+      // The server honours a refresh only alongside a store token (a speed
+      // bump against anonymous use); best effort
+      const wantsToken = url.searchParams.get('refresh') === 'true';
       const tokenPlatform = wantsToken ? deps.activePlatform() : null;
       if (tokenPlatform) {
         try {

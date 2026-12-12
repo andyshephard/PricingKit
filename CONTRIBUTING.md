@@ -89,8 +89,7 @@ Run a single file with `npm test -- src/lib/google-play/__tests__/currency.test.
   read-only paths (connecting, app switching, export).
 - Code must work both self-hosted (single user, Node or Workers) and on a shared hosted
   instance: no per-user state in module-level variables, nothing written to disk that the app
-  relies on, and nothing a user sends (a token, their own Open Exchange Rates key) cached for
-  other users.
+  relies on, and nothing a user sends (a token) cached for other users.
 - The web server never handles a store key. Store routes get their token only through
   `requireAppleAuth` / `requireGoogleAuth` (`src/middleware/auth.ts`); browser code calls
   `/api` routes only through `apiFetch` (`src/lib/web`). Never log tokens or request headers.
