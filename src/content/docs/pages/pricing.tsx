@@ -26,7 +26,9 @@ export const pricingStrategies: DocPage = {
           />
           <p>
             Each territory is priced in the currency it uses now: the base price is converted to that currency and multiplied by the territory&apos;s
-            factor relative to the base territory (not to the US directly). Index factors are clamped to 0.1–2.0, live World Bank PPP included.
+            factor relative to the base territory (not to the US directly). Index figures are used as they are, never clamped: a territory whose own figure
+            is under 0.1 or over 2.0 times the US level, whose PPP data is older than the staleness limit, or which has no PPP figure gets a
+            warning in the bulk review and in CLI plan warnings, and its price is left as calculated.
           </p>
           <p>
             A territory whose currency has no exchange rate is never priced as if one unit were one US dollar: it is shown as &quot;No exchange

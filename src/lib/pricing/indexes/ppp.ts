@@ -2,10 +2,12 @@
 // PPP multipliers synced from World Bank API on 2026-02-01
 // Source: PA.NUS.PPP indicator (PPP conversion factor, GDP)
 // Formula: pppMultiplier = PPP Conversion Factor / Market Exchange Rate
+// SL, LR and SO (which held the old clamp limits 0.10 / 2.00) recomputed from World Bank 2024 data on 2026-12-12;
+// VE removed (no figure). Figures are used as they are: no clamp (see SUSPECT_MULTIPLIER_RANGE in strategies.ts).
 
 export interface PricingIndexEntry {
   regionCode: string;
-  pppMultiplier: number;      // PPP adjustment (0.1 - 2.0)
+  pppMultiplier: number;      // PPP price level relative to the US (used as it is, no clamp)
   minPrice: number;           // Minimum price in local currency
   suggestedRounding: number;  // e.g., 0.99, 0.00, 9.00
 }
@@ -125,7 +127,8 @@ export const PRICING_INDEX: Record<string, PricingIndexEntry> = {
   CO: { regionCode: 'CO', pppMultiplier: 0.39, minPrice: 2900, suggestedRounding: 0 },
   PE: { regionCode: 'PE', pppMultiplier: 0.53, minPrice: 3, suggestedRounding: 0.90 },
   EC: { regionCode: 'EC', pppMultiplier: 0.43, minPrice: 0.99, suggestedRounding: 0.99 },
-  VE: { regionCode: 'VE', pppMultiplier: 0.10, minPrice: 0.99, suggestedRounding: 0.99 },
+  // VE: no entry. The World Bank has no PPP factor for Venezuela after 2011 (checked 2026-12-12);
+  // calculateRegionalPrice uses the default multiplier and warns.
   BO: { regionCode: 'BO', pppMultiplier: 0.34, minPrice: 6, suggestedRounding: 0.90 },
   PY: { regionCode: 'PY', pppMultiplier: 0.39, minPrice: 5000, suggestedRounding: 0 },
   UY: { regionCode: 'UY', pppMultiplier: 0.70, minPrice: 0.99, suggestedRounding: 0.99 },
@@ -195,13 +198,13 @@ export const PRICING_INDEX: Record<string, PricingIndexEntry> = {
   TG: { regionCode: 'TG', pppMultiplier: 0.37, minPrice: 0.99, suggestedRounding: 0.99 },
   GN: { regionCode: 'GN', pppMultiplier: 0.36, minPrice: 0.99, suggestedRounding: 0.99 },
   GW: { regionCode: 'GW', pppMultiplier: 0.36, minPrice: 0.99, suggestedRounding: 0.99 },
-  SL: { regionCode: 'SL', pppMultiplier: 0.10, minPrice: 0.99, suggestedRounding: 0.99 },
-  LR: { regionCode: 'LR', pppMultiplier: 0.10, minPrice: 0.99, suggestedRounding: 0.99 },
+  SL: { regionCode: 'SL', pppMultiplier: 0.23, minPrice: 0.99, suggestedRounding: 0.99 }, // 2024: PPP 5.165 / PA.NUS.ATLS 22.587 (new leone)
+  LR: { regionCode: 'LR', pppMultiplier: 0.45, minPrice: 0.99, suggestedRounding: 0.99 }, // 2024: PPP 0.454, in US dollars (World Bank: national accounts in USD)
   GM: { regionCode: 'GM', pppMultiplier: 0.23, minPrice: 0.99, suggestedRounding: 0.99 },
   CV: { regionCode: 'CV', pppMultiplier: 0.51, minPrice: 0.99, suggestedRounding: 0.99 },
   ER: { regionCode: 'ER', pppMultiplier: 0.33, minPrice: 0.99, suggestedRounding: 0.99 },
   DJ: { regionCode: 'DJ', pppMultiplier: 0.45, minPrice: 0.99, suggestedRounding: 0.99 },
-  SO: { regionCode: 'SO', pppMultiplier: 2.00, minPrice: 0.99, suggestedRounding: 0.99 },
+  SO: { regionCode: 'SO', pppMultiplier: 0.39, minPrice: 0.99, suggestedRounding: 0.99 }, // 2024: PPP 11033.7 / PA.NUS.ATLS 28117.8 (official SOS rate is not the one in use)
   KM: { regionCode: 'KM', pppMultiplier: 0.46, minPrice: 0.99, suggestedRounding: 0.99 },
 
   // Oceania & Pacific

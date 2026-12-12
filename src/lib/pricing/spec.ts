@@ -63,7 +63,7 @@ import { isCalendarDate, type AppRef, type ProductPriceState, type ProductRef } 
 import type { ResolveTarget } from './adapter';
 import { currencyScale } from './rounding';
 import type { SnapMode } from './snap';
-import { calculateRegionalPrice, MAX_MULTIPLIER, MIN_MULTIPLIER, type DynamicExchangeRates, type DynamicPPPData } from './strategies';
+import { calculateRegionalPrice, type DynamicExchangeRates, type DynamicPPPData } from './strategies';
 import type { TargetMeasure } from './adapter';
 import { DEFAULT_PPP_MAX_AGE_YEARS, pppStalenessAdjustment, REFERENCE_DATA, REFERENCE_DATA_IDS, type ReferenceDataId } from './freshness';
 import { getPricingIndexEntry } from './indexes/ppp';
@@ -512,7 +512,8 @@ function strategyTargets(
       }
       if (adjustment.stale) {
         const entry = getPricingIndexEntry(territory);
-        const multiplier = Math.max(MIN_MULTIPLIER, Math.min(MAX_MULTIPLIER, entry.pppMultiplier * adjustment.factorRatio));
+        // Used as it is (no clamp): calculateRegionalPrice warns when it looks suspect
+        const multiplier = entry.pppMultiplier * adjustment.factorRatio;
         dynamicPPP = { [territory]: { pppMultiplier: multiplier, minPrice: entry.minPrice, suggestedRounding: entry.suggestedRounding, source: 'static' } };
         warnings.push({ territory, message: adjustment.note });
       }

@@ -350,7 +350,7 @@ async function loadPPPMultipliers(): Promise<PPPMultipliers> {
       
       // For backward compatibility in this object, we still provide a US-relative multiplier
       const multiplier = usPPP.pppConversionFactor / data.pppConversionFactor;
-      multipliers[data.regionCode] = Math.max(0.1, Math.min(2.0, multiplier));
+      multipliers[data.regionCode] = multiplier; // as it is, no clamp
     }
 
     // Ensure US is exactly 1.0

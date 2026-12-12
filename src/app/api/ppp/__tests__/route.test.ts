@@ -50,6 +50,20 @@ describe('GET /api/ppp staleness and freshness', () => {
     expect(body.metadata.freshness.map((f) => `${f.id}:${f.stale}`)).toEqual(['ppp:false', 'bigmac:true', 'netflix:true', 'exchangeRates:false', 'appleTiers:true']);
   });
 
+  it('passes the real PPP multiplier through as it is, outside 0.1 to 2.0 too (no clamp, PRI-26)', async () => {
+    getPPPMultipliers.mockResolvedValue({
+      multipliers: { US: 1, GB: 1, IN: 1 },
+      // GB 4 / 0.8 = 5; IN 0.8 / 80 = 0.01
+      pppConversionFactors: { US: 1, GB: 4, IN: 0.8 },
+      years: { US: 2029, GB: 2029, IN: 2029 },
+      baseYear: 2029,
+      fetchedAt: NOW,
+    });
+    const { body } = await get();
+    expect(body.data.GB.pppMultiplier).toBeCloseTo(5, 9);
+    expect(body.data.IN.pppMultiplier).toBeCloseTo(0.01, 9);
+  });
+
   it('inflate: the old factor is carried forward by CPI relative to the US', async () => {
     const { body } = await get('?pppStale=inflate');
     expect(getCpiSeries).toHaveBeenCalledWith(2020, NOW);
