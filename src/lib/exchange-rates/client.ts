@@ -1,9 +1,13 @@
-// Open Exchange Rates API client with caching
+// Exchange rates: the daily KV snapshot on Cloudflare Workers (snapshot.ts),
+// else Open Exchange Rates with the operator's key, with caching.
 // API Documentation: https://docs.openexchangerates.org/
 
 import { AttemptLimiter } from '../utils/attempt-limiter';
+import { ratesKv } from './kv';
+import { fetchOpenExchangeRates, isFresh, isRatesData, readRatesSnapshot, SNAPSHOT_MAX_AGE_MS, type ExchangeRatesData } from './snapshot';
 
-const API_BASE_URL = 'https://openexchangerates.org/api';
+export type { ExchangeRatesData } from './snapshot';
+
 const CACHE_DURATION_MS = 6 * 60 * 60 * 1000; // 6 hours (free tier updates hourly)
 
 export class NoApiKeyError extends Error {
@@ -11,21 +15,6 @@ export class NoApiKeyError extends Error {
     super('No API key available. Please add your Open Exchange Rates API key in Settings.');
     this.name = 'NoApiKeyError';
   }
-}
-
-export interface ExchangeRatesData {
-  base: string;
-  rates: Record<string, number>;
-  timestamp: number;
-  fetchedAt: string;
-}
-
-interface OpenExchangeRatesResponse {
-  disclaimer: string;
-  license: string;
-  timestamp: number;
-  base: string;
-  rates: Record<string, number>;
 }
 
 // Caches, from cheapest to slowest: this isolate's memory, the platform's
@@ -40,8 +29,9 @@ let lastFailure: { at: number; error: unknown } | null = null;
 
 /** How long a failed upstream request is remembered (no new request meanwhile) */
 export const FAILURE_CACHE_MS = 5 * 60 * 1000;
-/** Upstream request timeout */
-export const FETCH_TIMEOUT_MS = 10_000;
+/** How long a KV snapshot read is kept in this isolate's memory before KV is read again */
+export const SNAPSHOT_MEMO_MS = 10 * 60 * 1000;
+let snapshotMemo: { data: ExchangeRatesData | null; readAt: number } | null = null;
 const SHARED_CACHE_URL = 'https://pricingkit.invalid/cache/exchange-rates/v1';
 
 /**
@@ -82,6 +72,7 @@ export class UserKeyRateLimitedError extends Error {
 /** Test-only: forget every cached result, failure and in-flight request, and the user-key limit */
 export function resetExchangeRatesCacheForTests(): void {
   memoryCache = null;
+  snapshotMemo = null;
   inFlight = null;
   lastFailure = null;
   userKeyFetches = userKeyLimiter();
@@ -92,12 +83,6 @@ export function resetExchangeRatesCacheForTests(): void {
  */
 function getApiKey(providedKey?: string): string | null {
   return providedKey || process.env.OPEN_EXCHANGE_RATES_APP_ID || null;
-}
-
-function isRatesData(value: unknown): value is ExchangeRatesData {
-  if (typeof value !== 'object' || value === null) return false;
-  const v = value as Record<string, unknown>;
-  return typeof v.base === 'string' && typeof v.fetchedAt === 'string' && typeof v.timestamp === 'number' && typeof v.rates === 'object' && v.rates !== null;
 }
 
 /**
@@ -169,8 +154,27 @@ async function saveShared(data: ExchangeRatesData): Promise<void> {
  * Check if cached data is still valid
  */
 function isCacheValid(data: ExchangeRatesData): boolean {
-  const age = Date.now() - new Date(data.fetchedAt).getTime();
-  return age < CACHE_DURATION_MS;
+  return isFresh(data, CACHE_DURATION_MS);
+}
+
+/**
+ * The daily snapshot from KV (Workers only; null on Node), however old. A
+ * read is kept in memory for SNAPSHOT_MEMO_MS, so KV is read at most once
+ * per 10 minutes per isolate.
+ */
+async function snapshot(): Promise<ExchangeRatesData | null> {
+  const kv = ratesKv();
+  if (!kv) return null;
+  if (snapshotMemo && Date.now() - snapshotMemo.readAt < SNAPSHOT_MEMO_MS) return snapshotMemo.data;
+  const data = await readRatesSnapshot(kv);
+  snapshotMemo = { data, readAt: Date.now() };
+  return data;
+}
+
+/** The snapshot when it is recent enough (the cron ran in the last SNAPSHOT_MAX_AGE_MS) */
+async function freshSnapshot(): Promise<ExchangeRatesData | null> {
+  const data = await snapshot();
+  return data && isFresh(data, SNAPSHOT_MAX_AGE_MS) ? data : null;
 }
 
 /** Fresh data from memory, the shared cache or disk, or null */
@@ -188,7 +192,12 @@ async function freshCached(): Promise<ExchangeRatesData | null> {
 
 /** The newest data we have, however old */
 async function staleCached(): Promise<ExchangeRatesData | null> {
-  return memoryCache ?? (await loadShared()) ?? (await loadFromDisk());
+  const candidates = [memoryCache, await snapshot(), memoryCache ? null : await loadShared(), memoryCache ? null : await loadFromDisk()];
+  let newest: ExchangeRatesData | null = null;
+  for (const data of candidates) {
+    if (data && (!newest || new Date(data.fetchedAt).getTime() > new Date(newest.fetchedAt).getTime())) newest = data;
+  }
+  return newest;
 }
 
 /**
@@ -196,34 +205,8 @@ async function staleCached(): Promise<ExchangeRatesData | null> {
  */
 async function fetchFromApi(providedApiKey?: string): Promise<ExchangeRatesData> {
   const apiKey = getApiKey(providedApiKey);
-
-  if (!apiKey) {
-    throw new NoApiKeyError();
-  }
-
-  const url = `${API_BASE_URL}/latest.json?app_id=${encodeURIComponent(apiKey)}`;
-
-  const response = await fetch(url, {
-    headers: {
-      'Accept': 'application/json',
-    },
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-  });
-
-  if (!response.ok) {
-    // The body may echo request details; it is not passed on
-    await response.body?.cancel().catch(() => {});
-    throw new Error(`Open Exchange Rates API error: ${response.status}`);
-  }
-
-  const data: OpenExchangeRatesResponse = await response.json();
-
-  return {
-    base: data.base,
-    rates: data.rates,
-    timestamp: data.timestamp,
-    fetchedAt: new Date().toISOString(),
-  };
+  if (!apiKey) throw new NoApiKeyError();
+  return fetchOpenExchangeRates(apiKey);
 }
 
 async function store(fresh: ExchangeRatesData): Promise<void> {
@@ -279,7 +262,8 @@ async function fetchWithUserKey(apiKey: string): Promise<ExchangeRatesData> {
 }
 
 /**
- * Exchange rates, from a cache when one is fresh (6 hours).
+ * Exchange rates: the daily KV snapshot when it is under SNAPSHOT_MAX_AGE_MS
+ * old (Workers), else a cache when one is fresh (6 hours).
  *
  * With the user's own key (`apiKey`, from X-PK-OER-Key) a miss, or a
  * `forceRefresh`, goes upstream with that key, on its own and rate limited,
@@ -292,6 +276,8 @@ async function fetchWithUserKey(apiKey: string): Promise<ExchangeRatesData> {
  */
 export async function getExchangeRates(forceRefresh = false, apiKey?: string): Promise<ExchangeRatesData> {
   if (!(forceRefresh && apiKey)) {
+    const daily = await freshSnapshot();
+    if (daily) return daily;
     const cached = await freshCached();
     if (cached) return cached;
   }

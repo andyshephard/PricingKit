@@ -10,6 +10,11 @@ vi.mock('fs/promises', () => ({
   writeFile: vi.fn(async () => {}),
 }));
 
+const kvMock = vi.hoisted(() => ({ current: null as null | { get: (key: string, type: 'text') => Promise<string | null>; put: (key: string, value: string) => Promise<void> } }));
+vi.mock('../kv', () => ({ ratesKv: () => kvMock.current }));
+
+import { SNAPSHOT_KV_KEY, SNAPSHOT_MAX_AGE_MS } from '../snapshot';
+import { SNAPSHOT_MEMO_MS } from '../client';
 import { FAILURE_CACHE_MS, getExchangeRates, NoApiKeyError, resetExchangeRatesCacheForTests, USER_KEY_FETCHES_PER_KEY_PER_MINUTE, USER_KEY_FETCHES_PER_MINUTE, UserKeyRateLimitedError } from '../client';
 
 const NOW = new Date('2030-06-01T00:00:00Z');
@@ -18,6 +23,7 @@ let fetchMock: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   resetExchangeRatesCacheForTests();
+  kvMock.current = null;
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(NOW);
   vi.stubEnv('OPEN_EXCHANGE_RATES_APP_ID', 'operatorkey0000');
@@ -175,5 +181,59 @@ describe('getExchangeRates', () => {
     resetExchangeRatesCacheForTests(); // another isolate: empty memory
     await getExchangeRates();
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('getExchangeRates with the daily KV snapshot (Workers)', () => {
+  const snapshotAt = (fetchedAt: Date, eur = 0.8) => JSON.stringify({ base: 'USD', rates: { USD: 1, EUR: eur }, timestamp: 1, fetchedAt: fetchedAt.toISOString() });
+  const useKv = (value: string | null) => {
+    const get = vi.fn(async (key: string) => (key === SNAPSHOT_KV_KEY ? value : null));
+    kvMock.current = { get, put: vi.fn(async () => {}) };
+    return get;
+  };
+
+  it('reads prefer the snapshot: no Open Exchange Rates request during user operations', async () => {
+    const get = useKv(snapshotAt(new Date(NOW.getTime() - 20 * 3600_000)));
+    for (let i = 0; i < 10; i++) {
+      await expect(getExchangeRates()).resolves.toMatchObject({ rates: { EUR: 0.8 } });
+      await expect(getExchangeRates(true)).resolves.toMatchObject({ rates: { EUR: 0.8 } });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    // KV is read once per SNAPSHOT_MEMO_MS per isolate
+    expect(get).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(NOW.getTime() + SNAPSHOT_MEMO_MS + 1);
+    await getExchangeRates();
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it('serves the snapshot even without an operator key on this request path', async () => {
+    vi.stubEnv('OPEN_EXCHANGE_RATES_APP_ID', '');
+    useKv(snapshotAt(new Date(NOW.getTime() - 3600_000)));
+    await expect(getExchangeRates()).resolves.toMatchObject({ rates: { EUR: 0.8 } });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('an empty KV falls back to the operator-key fetch and its caches', async () => {
+    useKv(null);
+    await expect(getExchangeRates()).resolves.toMatchObject({ rates: { EUR: 0.9 } });
+    await getExchangeRates();
+    expect(fetchMock.mock.calls.map(keyOf)).toEqual(['operatorkey0000']);
+  });
+
+  it('a snapshot the cron stopped refreshing falls back to the operator key, and is still used if that fails', async () => {
+    useKv(snapshotAt(new Date(NOW.getTime() - SNAPSHOT_MAX_AGE_MS - 1)));
+    await expect(getExchangeRates()).resolves.toMatchObject({ rates: { EUR: 0.9 } });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    resetExchangeRatesCacheForTests();
+    fetchMock.mockRejectedValue(new Error('network down'));
+    await expect(getExchangeRates()).resolves.toMatchObject({ rates: { EUR: 0.8 } });
+  });
+
+  it('a stale snapshot without an operator key is served rather than nothing', async () => {
+    vi.stubEnv('OPEN_EXCHANGE_RATES_APP_ID', '');
+    useKv(snapshotAt(new Date(NOW.getTime() - SNAPSHOT_MAX_AGE_MS - 1)));
+    await expect(getExchangeRates()).resolves.toMatchObject({ rates: { EUR: 0.8 } });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
