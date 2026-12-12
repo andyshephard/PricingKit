@@ -287,15 +287,6 @@ export function planPlayOfferSync(input: PlanPlayOfferSyncInput): OfferSyncPlan 
         tooLarge
       );
     }
-    // Regions the rule couldn't price were never compared with it: never "in step" (PRI-99, the Play side of PRI-48)
-    if (unchecked.length > 0) {
-      const regions = unchecked.map((u) => u.region).sort();
-      manual(
-        'RULE_NOT_APPLICABLE',
-        `The rule couldn't price ${regions.length} ${regions.length === 1 ? 'region' : 'regions'} of the Play offer "${rule.key}" (${listOf(unchecked.map((u) => u.detail), 3)}). They keep their current offer price and weren't checked against the rule, so they may be out of step. Fix them (or leave them out of the rule's territories) and sync again.`,
-        regions
-      );
-    }
     const after: PlayOfferState = {
       ...state,
       phases: state.phases.map((p, i) => (i === phase.index ? { ...p, regions: { ...p.regions, ...derived } } : p)),
@@ -303,6 +294,18 @@ export function planPlayOfferSync(input: PlanPlayOfferSyncInput): OfferSyncPlan 
     // A patch sends every region of the offer (all phases): one still priced in
     // a currency Play no longer bills it in makes Play refuse the whole patch
     const stale = playOfferCurrencyMismatches(after, baseNow);
+    // Regions the rule couldn't price were never compared with it: never "in step" (PRI-99, the Play side of PRI-48).
+    // A region REGION_CURRENCY_CHANGED already names keeps that more specific action only.
+    const staleRegions = new Set(stale.map((m) => m.region));
+    const uncheckedHere = unchecked.filter((u) => !staleRegions.has(u.region));
+    if (uncheckedHere.length > 0) {
+      const regions = uncheckedHere.map((u) => u.region).sort();
+      manual(
+        'RULE_NOT_APPLICABLE',
+        `The rule couldn't price ${regions.length} ${regions.length === 1 ? 'region' : 'regions'} of the Play offer "${rule.key}" (${listOf(uncheckedHere.map((u) => u.detail), 3)}). They keep their current offer price and weren't checked against the rule, so they may be out of step. Fix them (or leave them out of the rule's territories) and sync again.`,
+        regions
+      );
+    }
     if (stale.length > 0) {
       const regions = [...new Set(stale.map((m) => m.region))];
       manual(
