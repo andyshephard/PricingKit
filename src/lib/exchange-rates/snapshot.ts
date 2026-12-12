@@ -3,8 +3,9 @@
 // A Cron Trigger (wrangler.jsonc `triggers.crons`, handled by `scheduled` in
 // cloudflare-worker.ts) fetches the latest rates once a day with the
 // operator's key (OPEN_EXCHANGE_RATES_APP_ID) and writes them to the
-// EXCHANGE_RATES KV namespace. Requests only read that snapshot, so no Open
-// Exchange Rates request happens during a user's operation. KV holds public
+// EXCHANGE_RATES KV namespace. Requests normally only read that snapshot; if
+// it is missing or more than SNAPSHOT_MAX_AGE_MS old, client.ts fetches once
+// with the operator key (shared, cached 6 hours). KV holds public
 // rates only, never user data. On Node (`npm start`) there is no KV and the
 // client's memory/disk cache is used instead (see client.ts).
 

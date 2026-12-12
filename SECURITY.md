@@ -79,7 +79,9 @@ Other data:
 - Exchange rates come from the server, never from a key of yours. On Cloudflare Workers a
   daily Cron Trigger fetches them with the operator's key (`OPEN_EXCHANGE_RATES_APP_ID`) and
   writes them to Workers KV (`EXCHANGE_RATES`), which holds these public rates only, never
-  user data; requests only read that snapshot. On Node the operator key fills an in-memory
+  user data; requests normally only read that snapshot. If it is missing or more than 36
+  hours old (after a first deploy until the cron has run, or while the cron keeps failing),
+  the server fetches once with the operator key (shared, cached 6 hours). On Node the operator key fills an in-memory
   and on-disk cache. The operator key is never returned to clients. Earlier versions let
   users save their own key in Settings; it is deleted from the browser's local storage the
   next time the app loads.

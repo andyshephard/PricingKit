@@ -119,8 +119,8 @@ export const security: DocPage = {
           <li>
             Exchange rates come from the server, never from a key of yours: on Cloudflare Workers a daily scheduled job fetches them with the
             operator&apos;s key (<code>OPEN_EXCHANGE_RATES_APP_ID</code>) and stores them in Workers KV, which holds these public rates only and no
-            user data; on Node the operator key fills an in-memory and on-disk cache. Nothing you do triggers an Open Exchange Rates request on the
-            Workers deployment. The operator key is never returned to clients. Earlier versions let you save your own key in Settings; it is
+            user data; on Node the operator key fills an in-memory and on-disk cache. On Workers, requests normally only read that snapshot; if it is
+            missing or more than 36 hours old, the server fetches once with the operator key (shared, cached 6 hours). The operator key is never returned to clients. Earlier versions let you save your own key in Settings; it is
             deleted from this browser&apos;s local storage the next time the app loads.
           </li>
           <li>

@@ -301,7 +301,7 @@ npm run deploy    # build and deploy with wrangler`}
           <p>
             Exchange rates on Workers come from a daily snapshot. <code>wrangler.jsonc</code> sets the Worker entry to{' '}
             <code>cloudflare-worker.ts</code>, a KV namespace bound as <code>EXCHANGE_RATES</code> and a Cron Trigger (<code>0 1 * * *</code>, once
-            a day at 01:00 UTC). The cron fetches the rates with <code>OPEN_EXCHANGE_RATES_APP_ID</code> and writes them to KV; requests only read
+            a day at 01:00 UTC). The cron fetches the rates with <code>OPEN_EXCHANGE_RATES_APP_ID</code> and writes them to KV; requests normally only read
             that snapshot. The KV entry holds public rates only. The binding has no <code>id</code>, so wrangler creates the namespace on your
             first deploy; to use one you already have, add its <code>id</code>. No other secret is needed.
           </p>
