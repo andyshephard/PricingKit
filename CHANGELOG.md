@@ -72,6 +72,7 @@ PricingKit has no tagged releases yet; everything below is on its way to `main`.
 
 ### Changed
 
+- Docs: the CLI page no longer says a spent `--budget` never leaves a partial result. `apply` stops before the next op it can't finish; the ops already sent stay applied and are in the run log, so continue with `apply --resume`.
 - `PRICINGKIT_EXPECT_BUNDLE_ID` and `PRICINGKIT_EXPECT_PACKAGE` accept a comma-separated list of apps.
 - Strategy plans now warn when the built-in data they use is stale; the fallback exchange rates (2026-02-01) already are by the default 45-day limit. Give `exchangeRates` with `exchangeRatesAsOf` in the spec, or raise `freshness.maxAgeDays`. From 2028, PPP strategy plans skip territories unless the PPP snapshot is refreshed, `pppStaleness.maxAgeYears` is raised, or the inflate policy is used.
 - Plans now also record the age of the data the existing-subscriber notes rest on: Apple's price increase threshold table (`priceIncreaseThresholds`, transcribed 2026-10-27, stale after 180 days) when an App Store increase has `preserveCurrentPrice: false`, and the fallback exchange rates when a Google Play migration check converted 17 US cents a day with them (any spec target type, not only strategies). Stale data is a plan warning and `freshness.refuseStale` refuses it; raise `freshness.maxAgeDays.priceIncreaseThresholds` / `fallbackExchangeRates` to accept it.
