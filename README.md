@@ -41,7 +41,7 @@ npm run deploy    # build and deploy with wrangler
 
 | Variable | |
 | --- | --- |
-| `OPEN_EXCHANGE_RATES_APP_ID` | Optional operator key for live exchange rates; users can also save their own in Settings (kept in their browser). |
+| `OPEN_EXCHANGE_RATES_APP_ID` | Optional operator key for live exchange rates (users don't bring their own). On Workers a daily Cron Trigger uses it to write a KV snapshot (see `wrangler.jsonc` and the self-hosting docs). |
 | `NEXT_PUBLIC_SITE_URL` | Optional, read at build time. The site's address for canonical URLs, social previews, `sitemap.xml` and `robots.txt`. Defaults to `https://pricing-kit.com`; set it when you host on your own domain (or to `http://localhost:3000` in `.env.local`). |
 
 Put them in `.env.local` for `npm run dev` / `npm start`, as Worker secrets on Cloudflare (`npx --no-install wrangler secret put OPEN_EXCHANGE_RATES_APP_ID`), and in `.dev.vars` for `npm run preview`. `NEXT_PUBLIC_SITE_URL` goes in the build environment. `ENCRYPTION_KEY`, `SESSION_VERSION` and `TRUSTED_CLIENT_IP_HEADER` from earlier versions are no longer used and can be deleted.

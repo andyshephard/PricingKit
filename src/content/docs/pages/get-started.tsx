@@ -299,9 +299,23 @@ npm run deploy    # build and deploy with wrangler`}
             it in the build environment instead.
           </p>
           <p>
-            Exchange rates are cached for 6 hours in each isolate&apos;s memory (on Node also in <code>.exchange-rates.json</code>). On a Worker served
-            from a custom domain they are also kept in Cloudflare&apos;s Cache API, which holds entries per data center; Cloudflare doesn&apos;t
-            document that cache for <code>*.workers.dev</code> addresses, so count on the in-memory cache only there.
+            Exchange rates on Workers come from a daily snapshot. <code>wrangler.jsonc</code> sets the Worker entry to{' '}
+            <code>cloudflare-worker.ts</code>, a KV namespace bound as <code>EXCHANGE_RATES</code> and a Cron Trigger (<code>0 1 * * *</code>, once
+            a day at 01:00 UTC). The cron fetches the rates with <code>OPEN_EXCHANGE_RATES_APP_ID</code> and writes them to KV; requests normally only read
+            that snapshot. The KV entry holds public rates only. The binding has no <code>id</code>, so wrangler creates the namespace on your
+            first deploy; to use one you already have, add its <code>id</code>. No other secret is needed.
+          </p>
+          <CodeBlock
+            lang="jsonc"
+            example
+            code={`"kv_namespaces": [{ "binding": "EXCHANGE_RATES", "id": "<your namespace id>" }],
+"triggers": { "crons": ["0 1 * * *"] }`}
+          />
+          <p>
+            Until the cron has run, or if its snapshot is more than 36 hours old, requests fetch the rates with the operator key instead (cached
+            for 6 hours in each isolate&apos;s memory and, on a custom domain, in Cloudflare&apos;s Cache API). Without an operator key the app uses
+            its built-in fallback rates and says so. On Node (<code>npm start</code>) there is no KV or cron: the operator key fills a 6-hour cache
+            in memory and in <code>.exchange-rates.json</code>.
           </p>
         </>
       ),
@@ -317,9 +331,9 @@ npm run deploy    # build and deploy with wrangler`}
             [
               <code key="k">OPEN_EXCHANGE_RATES_APP_ID</code>,
               <>
-                Optional operator key for live exchange rates. Users can also save their own key in Settings, which stays in their browser and is sent
-                only to the exchange-rate routes. The operator key is never returned to clients, and a forced refresh never spends it (only a
-                user&apos;s own key).
+                Optional operator key for live exchange rates, the only Open Exchange Rates key the app uses (users don&apos;t bring their own).
+                On Workers the daily cron uses it to write the KV snapshot. It is never returned to clients, and no request can force a refresh
+                with it.
               </>,
             ],
             [

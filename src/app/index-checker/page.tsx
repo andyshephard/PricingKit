@@ -2,7 +2,6 @@
 
 import { ReferenceDataBadges, referenceDataFor } from '@/components/pricing/reference-data-badges';
 import { useEffect, useMemo, useState } from 'react';
-import Link from 'next/link';
 import { SiteHeader } from '@/components/site/site-header';
 import { SiteFooter } from '@/components/site/site-footer';
 import { AlertTriangle, ArrowUpDown, ChevronUp, ChevronDown, Hamburger, Globe, RefreshCw, Tv } from 'lucide-react';
@@ -211,15 +210,6 @@ export default function IndexCheckerPage() {
           >
             <strong className="font-medium">Heads up: </strong>
             {pppMetadata.warning}
-            {pppMetadata.exchangeRatesSnapshotDate && (
-              <>
-                {' '}Add an Open Exchange Rates API key in{' '}
-                <Link href="/dashboard/settings" className="font-semibold underline">
-                  Settings
-                </Link>{' '}
-                for live rates.
-              </>
-            )}
           </div>
         )}
 

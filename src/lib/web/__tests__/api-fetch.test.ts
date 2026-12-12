@@ -47,7 +47,6 @@ function setup(responses: Array<(sent: Sent) => Response>, overrides: Partial<Ap
     }),
     activeApp: (platform) => (platform === 'apple' ? 'com.example.ios' : 'com.example.android'),
     activePlatform: () => 'apple',
-    oerKey: () => null,
     onAuthFailure,
     now: () => NOW,
     ...overrides,
@@ -119,19 +118,14 @@ describe('apiFetch headers', () => {
     expect(keys.calls.map((c) => c.options.minValidSeconds)).toEqual([undefined, APPLE_APPLY_MIN_VALID_SECONDS, GOOGLE_APPLY_MIN_VALID_SECONDS, APPLE_APPLY_MIN_VALID_SECONDS]);
   });
 
-  it('public data routes get the OER key with a store token, and a store token on refresh', async () => {
-    const withKey = setup([], { oerKey: () => '0123456789abcdef0123456789abcdef' });
-    await withKey.apiFetch('/api/ppp');
-    expect(withKey.sent[0].headers.get('x-pk-oer-key')).toBe('0123456789abcdef0123456789abcdef');
-    expect(withKey.sent[0].headers.get('x-pk-apple-token')).toBe('apple-1');
-
-    const noKey = setup([]);
-    await noKey.apiFetch('/api/ppp');
-    await noKey.apiFetch('/api/exchange-rates?refresh=true');
-    expect(noKey.sent[0].headers.get('x-pk-apple-token')).toBeNull();
-    expect(noKey.sent[0].headers.get('x-pk-oer-key')).toBeNull();
-    expect(noKey.sent[1].headers.get('x-pk-apple-token')).toBe('apple-1');
-    expect(noKey.keys.calls).toHaveLength(1);
+  it('public data routes get a store token on refresh only, and never an exchange-rates key', async () => {
+    const { apiFetch, sent, keys } = setup([]);
+    await apiFetch('/api/ppp');
+    await apiFetch('/api/ppp?refresh=true');
+    expect(sent[0].headers.get('x-pk-apple-token')).toBeNull();
+    expect(sent[1].headers.get('x-pk-apple-token')).toBe('apple-1');
+    expect(keys.calls).toHaveLength(1);
+    for (const request of sent) expect(request.headers.get('x-pk-oer-key')).toBeNull();
   });
 
   it('leaves other routes alone', async () => {

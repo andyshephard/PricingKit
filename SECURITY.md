@@ -53,8 +53,7 @@ browser and sends the server only short-lived access tokens, and the server keep
    lacks pricing-write permission, you find out on your first edit.
 7. **Kept until you remove it.** The key stays in that browser profile until you **Sign
    out** or use **Forget this key** in Settings. Signing out deletes both store keys, the
-   saved Open Exchange Rates key, the selected apps and the list of recent apps, and signs
-   the other tabs out too. On a shared computer, always sign out.
+   selected apps and the list of recent apps, and signs the other tabs out too. On a shared computer, always sign out.
 
 Requests that change something (`POST`, `PUT`, `PATCH`, `DELETE`):
 
@@ -70,21 +69,22 @@ Requests that change something (`POST`, `PUT`, `PATCH`, `DELETE`):
   updates (`413`), by `Content-Length` and by the bytes actually read.
 
 Every response carries a Content-Security-Policy (no `eval` outside `next dev`, no `<base>`
-changes, forms only to this site, connections only to this site, Google's token endpoint and
-Open Exchange Rates, no plugins, no framing), `X-Frame-Options: DENY`, `nosniff`, a strict
+changes, forms only to this site, connections only to this site and Google's token
+endpoint, no plugins, no framing), `X-Frame-Options: DENY`, `nosniff`, a strict
 referrer policy and HSTS. Inline scripts and styles are still allowed (Next.js inlines its
 bootstrap code; a nonce-based policy is planned).
 
 Other data:
 
-- The optional Open Exchange Rates key entered in Settings is tested from your browser
-  against Open Exchange Rates, kept in this browser's local storage, and sent (in
-  `X-PK-OER-Key`) only with requests to `/api/exchange-rates` and `/api/ppp`. The server
-  uses it only on a request that also carries a store token. Rates fetched with it are
-  returned to you only, never cached for other visitors, and such fetches are rate limited
-  per key and per server instance; over the limit, the operator's cached rates are served.
-  Signing out deletes it. Settings only ever shows its last four characters. An operator key
-  set through `OPEN_EXCHANGE_RATES_APP_ID` is never returned to clients.
+- Exchange rates come from the server, never from a key of yours. On Cloudflare Workers a
+  daily Cron Trigger fetches them with the operator's key (`OPEN_EXCHANGE_RATES_APP_ID`) and
+  writes them to Workers KV (`EXCHANGE_RATES`), which holds these public rates only, never
+  user data; requests normally only read that snapshot. If it is missing or more than 36
+  hours old (after a first deploy until the cron has run, or while the cron keeps failing),
+  the server fetches once with the operator key (shared, cached 6 hours). On Node the operator key fills an in-memory
+  and on-disk cache. The operator key is never returned to clients. Earlier versions let
+  users save their own key in Settings; it is deleted from the browser's local storage the
+  next time the app loads.
 - The selected app (bundle ID or package name) and a list of recently used apps are kept in
   this browser's local storage. They aren't secret.
 - The server adds no request limit of its own to the store routes, the connect checks
@@ -93,10 +93,9 @@ Other data:
   operator who wants a per-visitor limit sets a Cloudflare rate-limiting rule (or the
   equivalent at a proxy that sets a trustworthy client IP).
 - The public endpoints (`/api/ppp`, `/api/exchange-rates`, `/index-checker`) need no
-  sign-in. Forcing an upstream refresh with `?refresh=true` needs a store token header
-  (`403` otherwise). That is a speed bump, not authentication: a refresh never spends the
-  operator's Open Exchange Rates key, and World Bank data is refreshed at most every 10
-  minutes.
+  sign-in. Exchange rates are never refreshed on request. Refreshing World Bank PPP data
+  with `/api/ppp?refresh=true` needs a store token header (`403` otherwise); that is a speed
+  bump, not authentication, and World Bank data is refreshed at most every 10 minutes.
 
 ## Command line and agents
 

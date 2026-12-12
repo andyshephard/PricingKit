@@ -7,7 +7,7 @@ import { toast } from 'sonner';
 import { useQueryClient } from '@tanstack/react-query';
 import { cn } from '@/lib/utils';
 import { useAuthStore } from '@/store/auth-store';
-import { forgetAllKeys, setOerKey } from '@/lib/web/client';
+import { forgetAllKeys } from '@/lib/web/client';
 import { Breadcrumbs } from './breadcrumbs';
 
 interface HeaderProps {
@@ -40,8 +40,8 @@ export function Header({
   const [signingOut, setSigningOut] = useState(false);
 
   // Signing out deletes both store keys from this browser (IndexedDB), the
-  // saved Open Exchange Rates key, the app selection and the app history. If the keys can't be
-  // deleted that is reported, never treated as signed out.
+  // app selection and the app history. If the keys can't be deleted that is
+  // reported, never treated as signed out.
   const handleLogout = async () => {
     setSigningOut(true);
     try {
@@ -51,7 +51,6 @@ export function Header({
       toast.error("Sign-out failed: this browser could not delete the stored keys. Try again, or clear this site's data in the browser settings.");
       return;
     }
-    setOerKey(null);
     queryClient.clear();
     signOut();
     setSigningOut(false);

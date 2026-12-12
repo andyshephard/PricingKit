@@ -337,11 +337,10 @@ export function BulkPricingModal({
     }
   };
 
-  const fetchExchangeRates = async (forceRefresh = false) => {
+  const fetchExchangeRates = async () => {
     setExchangeRatesLoading(true);
     try {
-      const url = forceRefresh ? '/api/exchange-rates?refresh=true' : '/api/exchange-rates';
-      const response = await apiFetch(url);
+      const response = await apiFetch('/api/exchange-rates');
       const data: ExchangeRatesApiResponse = await response.json();
 
       if (data.success) {
@@ -351,7 +350,7 @@ export function BulkPricingModal({
           fetchedAt: data.data.fetchedAt,
         });
       } else if (data.noApiKey) {
-        toast.info('Add an Open Exchange Rates API key in Settings for live exchange rates.');
+        toast.info('This server has no live exchange rates: prices use the built-in snapshot of rates.');
       }
     } catch (error) {
       console.error('Failed to fetch exchange rates:', error);
