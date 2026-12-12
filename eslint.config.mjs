@@ -66,6 +66,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Paperclip worktrees (local, git-excluded copies of the repo)
+    ".paperclip/**",
   ]),
 ]);
 
