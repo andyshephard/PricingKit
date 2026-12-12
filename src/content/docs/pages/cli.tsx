@@ -243,7 +243,10 @@ pricingkit apply plan.json --confirm <hash from diff> --allow-base-prices`}
           </li>
           <li>
             <code>--budget &lt;n&gt;</code> caps the store requests one run may send (default 1000, leaving room within App Store Connect&apos;s 3600
-            per hour for anything else using the same key). A spent budget stops the run with an error rather than a partial result.
+            per hour for anything else using the same key). A spent budget stops the command with an error. Read-only commands then print no
+            partial result. <code>apply</code> stops before the next op it can&apos;t finish within the budget: the ops already sent stay applied
+            and the run log records them, so continue with <code>apply --resume &lt;run.json&gt;</code> (a workspace plan:{' '}
+            <code>--resume-runs</code>) rather than planning again.
           </li>
           <li>
             Plan text, store messages and errors are printed as text: control characters, escape sequences, direction overrides and zero-width

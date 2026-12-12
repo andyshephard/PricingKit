@@ -116,6 +116,24 @@ describe('apply --allow-base-prices (App Store)', () => {
     expect(noFlag.stderr).toMatch(/Pass --allow-base-prices/);
   });
 
+  it('a spent budget stops before the next op: sent ops stay applied, the run log records them, and --resume finishes', async () => {
+    const { hash } = await planBase({ US: '54.99', GB: '49.99' });
+    // 4 reads + 1 write: the second op is never started
+    const first = await run(['apply', 'base-plan.json', '--confirm', hash, '--allow-base-prices', '--budget', '5'], { env, cwd: tmp.dir });
+    expect(first.code).toBe(1);
+    expect(first.stdout).toMatch(/Stopped: BUDGET_EXCEEDED/);
+    expect(first.stdout).toContain(`Resume with: pricingkit apply base-plan.json --confirm ${hash} --resume base-plan.run.json --allow-base-prices`);
+    expect(store.writes()).toEqual(['POST /subscriptionPrices']);
+    const partial = parseRun(readFileSync(join(tmp.dir, 'base-plan.run.json'), 'utf8'));
+    expect(partial.ops.map((o) => o.status)).toEqual(['ok', 'pending']);
+    expect(store.subs.get(A)!.base).toEqual({ USA: '49.99', GBR: '49.99' });
+
+    const resumed = await run(['apply', 'base-plan.json', '--confirm', hash, '--resume', 'base-plan.run.json', '--allow-base-prices'], { env, cwd: tmp.dir });
+    expect(resumed.code).toBe(0);
+    expect(store.writes()).toEqual(['POST /subscriptionPrices', 'POST /subscriptionPrices']);
+    expect(store.subs.get(A)!.base).toEqual({ USA: '54.99', GBR: '49.99' });
+  });
+
   it('undo builds a base-price plan that restores the old prices, applied with the same opt-in', async () => {
     const { hash } = await planBase({ US: '54.99', GB: '49.99' });
     await run(['apply', 'base-plan.json', '--confirm', hash, '--allow-base-prices'], { env, cwd: tmp.dir });

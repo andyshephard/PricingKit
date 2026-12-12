@@ -72,6 +72,7 @@ PricingKit has no tagged releases yet; everything below is on its way to `main`.
 
 ### Changed
 
+- Docs: the CLI page no longer says a spent `--budget` never leaves a partial result. `apply` stops before the next op it can't finish; the ops already sent stay applied and are in the run log, so continue with `apply --resume`.
 - `PRICINGKIT_EXPECT_BUNDLE_ID` and `PRICINGKIT_EXPECT_PACKAGE` accept a comma-separated list of apps.
 - Strategy plans now warn when the built-in data they use is stale; the fallback exchange rates (2026-02-01) already are by the default 45-day limit. Give `exchangeRates` with `exchangeRatesAsOf` in the spec, or raise `freshness.maxAgeDays`. From 2028, PPP strategy plans skip territories unless the PPP snapshot is refreshed, `pppStaleness.maxAgeYears` is raised, or the inflate policy is used.
 - **Plan files are schema version 3.** Version 2 added two planner-note fields, `priceChanges` and `dataFreshness`, which are not covered by the plan hash; version 3 marks plans confirmed with the SHA-256 hash (see Security). PricingKit reads versions 1 to 3. A plan from a newer version is refused with "written by a newer PricingKit; upgrade". Older builds refuse v3 plans.
