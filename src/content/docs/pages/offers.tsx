@@ -372,23 +372,20 @@ pricingkit plan --spec pricing.json --rules offer-rules.json --out plan.json # b
               Every synced offer is in step only when the plan has no ops, no manual actions and no skipped territories or regions other than{' '}
               <code>ALREADY_AT_TARGET</code>.
             </strong>{' '}
-            The exit code alone doesn&apos;t tell you:
+            Anything else shows in the plan and in <code>pricingkit plan</code>&apos;s exit code:
           </p>
           <ul>
             <li>
               An offer that needs new prices but can&apos;t be re-priced (an offer code, a win-back or introductory offer, or one held for a scheduled
               base price) is a manual action, not an op: the plan can have no ops and <code>pricingkit plan</code> exits 2 (see{' '}
-              <DocLink to="offers-in-step#manual-actions">Needs manual action</DocLink>). So is an App Store territory the rule can&apos;t price (no
-              readable base price, price points in another currency, no price point below the base): it keeps its offer price and is listed as a{' '}
-              <code>RULE_NOT_APPLICABLE</code> manual action naming it.
+              <DocLink to="offers-in-step#manual-actions">Needs manual action</DocLink>). So is an App Store territory or Google Play region the rule
+              can&apos;t price (no readable base price, no price point or Play price for the target, price points in another currency, no price
+              point below the base): it keeps its offer price, is listed as skipped with the reason, and as a <code>RULE_NOT_APPLICABLE</code> manual
+              action naming it.
             </li>
             <li>
               A Google Play region whose price is further from the target than the rule&apos;s <code>deviationThreshold</code> is left out and{' '}
               <code>pricingkit plan</code> exits 1.
-            </li>
-            <li>
-              Other Google Play regions the rule can&apos;t price keep their old offer price and are only listed as skipped (<code>skipped</code> in
-              the plan, with a reason such as <code>UNRESOLVED_PRICE_POINT</code> or <code>NOT_CONFIGURED</code>), so the plan can still exit 0.
             </li>
           </ul>
           <p>

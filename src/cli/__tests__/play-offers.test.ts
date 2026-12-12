@@ -269,22 +269,19 @@ describe('pricingkit plan --rules with Play offers', () => {
     expect(out.changeSet.skipped).toMatchObject([{ reason: 'DEVIATION_ABOVE_THRESHOLD', territory: 'US' }]);
   });
 
-  it('plan --rules still exits 0 when a Play region is only skipped (no base price there): the docs say so', async () => {
+  it('plan --rules: a region the rule can not price is a manual action, never "in step" (PRI-99)', async () => {
+    // DE is in the offer but the base plan has no price there (US, GB, JP only)
     store.seed('annual', {
-      offerId: 'annual-de',
+      offerId: 'annual-fixed',
       state: 'ACTIVE',
-      phases: [{ duration: 'P1Y', recurrenceCount: 1, regionalConfigs: [{ regionCode: 'DE', price: money('EUR', '9.99') }] }],
-      regionalConfigs: [{ regionCode: 'DE', newSubscriberAvailability: true }],
+      phases: [{ duration: 'P1Y', recurrenceCount: 1, regionalConfigs: [{ regionCode: 'US', price: money('USD', '29.99') }, { regionCode: 'DE', price: money('EUR', '24.99') }] }],
+      regionalConfigs: [{ regionCode: 'US', newSubscriberAvailability: true }, { regionCode: 'DE', newSubscriberAvailability: true }],
     });
-    writeJson(
-      'rules.json',
-      rulesFile([{ product: annual, kind: 'play.offer', key: 'annual-de', pricing: { type: 'percentOfCurrent', percent: '50', snap: 'nearest' }, territories: ['DE'], syncWithBase: true }])
-    );
-    const r = await run(['plan', '--rules', 'rules.json', '--out', 'sync.json', '--json'], { env, cwd: tmp.dir });
-    expect(r.code).toBe(0);
-    const out = JSON.parse(r.stdout);
-    expect(out.changeSet.ops).toEqual([]);
-    expect(out.manualActions).toEqual([]);
-    expect(out.changeSet.skipped).toMatchObject([{ reason: 'NOT_CONFIGURED', territory: 'DE' }]);
+    writeJson('rules.json', rulesFile([{ product: annual, kind: 'play.offer', key: 'annual-fixed', pricing: { type: 'fixed', prices: { US: '29.99', DE: '24.99' } }, syncWithBase: true }]));
+    const r = await run(['plan', '--rules', 'rules.json', '--out', 'x.json'], { env, cwd: tmp.dir });
+    expect(r.code).toBe(2);
+    expect(r.stdout).toMatch(/annual-fixed\s+needs manual action \(RULE_NOT_APPLICABLE\)/);
+    expect(r.stdout).not.toMatch(/in step with its rule/);
+    expect(parseChangeSet(readFileSync(join(tmp.dir, 'x.json'), 'utf8')).manualActions).toMatchObject([{ code: 'RULE_NOT_APPLICABLE', territories: ['DE'] }]);
   });
 });
