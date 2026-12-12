@@ -17,12 +17,25 @@ async function rejection(promise: Promise<unknown>): Promise<BrowserKeyError> {
 }
 
 let applePem: string;
+let rsa1024: string;
 let rsa2048: string;
+let rsa3072: string;
+let rsa4096: string;
+
+// RSA key generation searches for primes, so it takes a random time (a 4096-bit key can take
+// seconds under a loaded parallel run). Generate every key once here, with a generous timeout,
+// so the tests below only time the import itself (PRI-52).
+const KEYGEN_TIMEOUT_MS = 60_000;
 
 beforeAll(async () => {
-  applePem = (await makeAppleKey()).pem;
-  rsa2048 = (await makeRsaKey(2048)).pem;
-});
+  [applePem, rsa1024, rsa2048, rsa3072, rsa4096] = await Promise.all([
+    makeAppleKey().then((k) => k.pem),
+    makeRsaKey(1024).then((k) => k.pem),
+    makeRsaKey(2048).then((k) => k.pem),
+    makeRsaKey(3072).then((k) => k.pem),
+    makeRsaKey(4096).then((k) => k.pem),
+  ]);
+}, KEYGEN_TIMEOUT_MS);
 
 describe('importAppleKey', () => {
   it('imports a .p8 key as a non-extractable ECDSA P-256 signing key', async () => {
@@ -97,11 +110,9 @@ describe('importGoogleKey', () => {
   });
 
   it('accepts a 4096-bit key and refuses a 1024-bit one', async () => {
-    const big = await makeRsaKey(4096);
-    expect((await importGoogleKey(serviceAccountJson(big.pem))).key.extractable).toBe(false);
-    const small = await makeRsaKey(1024);
-    expect((await rejection(importGoogleKey(serviceAccountJson(small.pem)))).message).toMatch(/2048 to 4096 bits/);
-  });
+    expect((await importGoogleKey(serviceAccountJson(rsa4096))).key.extractable).toBe(false);
+    expect((await rejection(importGoogleKey(serviceAccountJson(rsa1024)))).message).toMatch(/2048 to 4096 bits/);
+  }, 15_000);
 
   it('refuses invalid JSON without quoting it', async () => {
     const error = await rejection(importGoogleKey('{"private_key": "-----BEGIN PRIVATE KEY-----SECRETSTUFF'));
@@ -130,7 +141,7 @@ describe('importGoogleKey', () => {
     ['an over-long project_id', { project_id: 'p'.repeat(300) }, /project_id/],
     ['an EC private_key', {}, /RSA/],
   ])('refuses %s', async (name, override, message) => {
-    const key = name.includes('EC') ? (await makeAppleKey()).pem : rsa2048;
+    const key = name.includes('EC') ? applePem : rsa2048;
     const error = await rejection(importGoogleKey(serviceAccountJson(key, override)));
     expect(error.code).toBe('invalid_key');
     expect(error.message).toMatch(message);
@@ -145,7 +156,7 @@ describe('importGoogleKey', () => {
 
 describe('parity with the server-side rules', () => {
   it('reads the same RSA key size as rsaPrivateKeyBits', async () => {
-    const inputs = [rsa2048, (await makeRsaKey(3072)).pem, (await makeRsaKey(1024)).pem, (await makeAppleKey()).pem, 'nope', ''];
+    const inputs = [rsa2048, rsa3072, rsa1024, rsa4096, applePem, 'nope', ''];
     for (const pem of inputs) {
       const der = pkcs8PemToDer(pem);
       expect(der ? rsaPkcs8KeyBits(der) : null).toBe(rsaPrivateKeyBits(pem));
