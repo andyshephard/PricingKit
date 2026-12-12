@@ -109,6 +109,22 @@ describe('parseOfferSpec', () => {
     expect(problems({ ...play, eligibility: { type: 'play.targeting', rule: {} } }).join()).toMatch(/eligibility\.rule/);
   });
 
+  // The /docs offers page says so: in a spec, percentOfCurrent needs both (only a rules file may leave basis out)
+  it('requires basis and snap on percentOfCurrent pricing, App Store and Play alike', () => {
+    expect(problems({ ...promo, pricing: { type: 'percentOfCurrent', percent: '50', snap: 'nearest' } }).join()).toMatch(/basis/);
+    expect(problems({ ...promo, pricing: { type: 'percentOfCurrent', percent: '50', basis: 'perPeriod' } }).join()).toMatch(/snap/);
+    const play = {
+      ...promo,
+      id: 'annual-half-off',
+      kind: 'play.offer',
+      productRef: { platform: 'google', type: 'subscription', productId: 'com.example.pro', basePlanId: 'annual' },
+      eligibility: { type: 'play.targeting', rule: { type: 'developerDetermined' } },
+    };
+    expect(problems(play)).toEqual([]);
+    expect(problems({ ...play, pricing: { type: 'percentOfCurrent', percent: '50', basis: 'perPeriod' } }).join()).toMatch(/snap/);
+    expect(problems({ ...play, pricing: { type: 'percentOfCurrent', percent: '50', snap: 'nearest' } }).join()).toMatch(/basis/);
+  });
+
   it('refuses a free trial with a price and a price with a free trial', () => {
     expect(problems({ ...promo, mode: 'FREE_TRIAL' })).toContain('a FREE_TRIAL offer must use pricing { type: "free" }');
     expect(problems({ ...promo, pricing: { type: 'free' } })).toContain('pricing "free" needs mode FREE_TRIAL (mode is PAY_UP_FRONT)');
