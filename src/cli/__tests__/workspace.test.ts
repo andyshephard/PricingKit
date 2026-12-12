@@ -116,7 +116,7 @@ describe('plan --workspace', () => {
     expect(new Set(requests.filter((q) => q.endpoint.includes(A)).map((q) => q.app))).toEqual(new Set([`apple:${MAIN}`]));
   });
 
-  it('exits 1 when the planned parity is NOT CHECKED and no plan changes anything, 2 for a gap', async () => {
+  it('exits 1 when the planned parity is NOT CHECKED and no plan changes anything, 2 for a gap or when plans have ops', async () => {
     const apps = workspace().apps.slice(0, 2);
     const { target: _target, ...noTarget } = parity;
     const unchecked = await planWorkspace(workspace({ apps, parity: [{ ...noTarget, territories: ['JP'] }] }));
@@ -128,6 +128,12 @@ describe('plan --workspace', () => {
     const gap = await planWorkspace(workspace({ apps, parity: [noTarget] }), ['--force']);
     expect(gap.stdout).toMatch(/Parity \(prices once the plans are applied\): GAPS/);
     expect(gap.code).toBe(2);
+
+    // Plans with ops win over an unchecked parity: still 2
+    const withOps = await planWorkspace(workspace({ parity: [{ ...parity, territories: ['JP'] }] }), ['--force']);
+    expect(withOps.stdout).toMatch(/Parity \(prices once the plans are applied\): NOT CHECKED/);
+    expect(parseWorkspacePlan(read('pricingkit-plans/workspace-plan.json')).plans.some((p) => p.ops > 0)).toBe(true);
+    expect(withOps.code).toBe(2);
     expect(storeWrites()).toEqual([]);
   });
 

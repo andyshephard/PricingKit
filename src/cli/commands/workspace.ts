@@ -269,7 +269,7 @@ export async function planWorkspaceCommand(ctx: CommandContext, workspacePath: s
   if (parity) {
     text.push('', formatParityReport(parity));
     // Same outcomes as `parity`: a gap is something to change (2); a parity that couldn't be
-    // checked is an error (1) unless the plans have changes, which keep 2 (PRI-34, pending board)
+    // checked is an error (1) unless the plans have changes, which keep 2 (board decision, PRI-34)
     changes ||= parity.status === 'gaps';
   }
   const parityUnchecked = parity?.status === 'notChecked';
