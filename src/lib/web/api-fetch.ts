@@ -14,7 +14,10 @@
 // clock refusals (precheck CLOCK_SKEW / TOKEN_EXPIRED), or from a second
 // TOKEN_TOO_SHORT on a token just signed with minValidSeconds (a slow clock,
 // then signed once more); BrowserKeys refuses to sign with a correction over
-// 10 minutes (LOCAL_CLOCK, not the Connect prompt). A write is retried only
+// 10 minutes (LOCAL_CLOCK, not the Connect prompt). A fresh 20-minute token
+// is TOKEN_TOO_SHORT only when the clock is over about 10 minutes slow, so
+// that path nearly always ends in LOCAL_CLOCK; the extra signing only helps
+// in the sub-second sliver Date's rounding leaves. A write is retried only
 // when the 401 carries the server's precheck marker (X-PK-Auth-Stage:
 // precheck), which only src/middleware/auth.ts sets, before anything was
 // sent to a store. If that fails too, onAuthFailure runs (the Connect prompt).
