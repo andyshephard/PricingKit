@@ -385,6 +385,27 @@ describe('MCP stdio transport', () => {
     await expect(stopped).resolves.toBeUndefined();
     expect(logged.join('')).toMatch(/output closed \(EPIPE\)/);
   });
+
+  it('treats an input destroyed mid-stream (main() on EPIPE) as end of input and drains in-flight calls', async () => {
+    const input = new PassThrough();
+    const out: string[] = [];
+    const done = serveMcp({ cwd: tmp.dir, env, input, output: (line) => out.push(line) });
+    input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'diff', arguments: { plan: 'nope.json' } } })}\n`);
+    // Let the loop pick the line up, then destroy as main() does when stdout errors
+    await new Promise((resolve) => setImmediate(resolve));
+    input.write('{"jsonrpc":"2.0","id":2,"method":"pi'); // a partial line, never handled
+    input.destroy();
+    await expect(done).resolves.toBeUndefined();
+    // The in-flight call finished before serveMcp resolved
+    expect(out.map((l) => JSON.parse(l))).toEqual([expect.objectContaining({ id: 1, result: expect.objectContaining({ isError: true }) })]);
+  });
+
+  it('still rejects on an input error that is not a close', async () => {
+    const input = new PassThrough();
+    const done = serveMcp({ cwd: tmp.dir, env, input, output: () => {} });
+    input.destroy(Object.assign(new Error('read EIO'), { code: 'EIO' }));
+    await expect(done).rejects.toThrow('read EIO');
+  });
 });
 
 describe('the write boundary', () => {
