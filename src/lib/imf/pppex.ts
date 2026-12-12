@@ -69,13 +69,18 @@ export const IMF_TO_REGION: Readonly<Record<string, string>> = {
  * currency's rate instead. Somalia and Liberia report national accounts in US
  * dollars: their PPPEX is about 0.43 and 0.46 per international dollar
  * (October 2026), against World Bank PA.NUS.PRVT.PP 10,392 SOS (2021) for
- * Somalia (checked 2026-12-12). Sierra Leone's figures are in old leones
- * (5,616 in 2026, World Bank 6.93 new leones), matching LOCAL_CURRENCIES SL
- * = SLL, so no entry.
+ * Somalia (checked 2026-12-12). Bulgaria adopted the euro on 2026-01-01 and
+ * the IMF reports its whole series in euros (0.444 in 2026; about 0.87 in
+ * BGN), while LOCAL_CURRENCIES BG is still BGN. Sierra Leone's figures are in
+ * old leones (5,616 in 2026, World Bank 6.93 new leones), matching
+ * LOCAL_CURRENCIES SL = SLL, so no entry. Checked by comparing every mapped
+ * figure over its market rate with the static index (2026-12-12); a new
+ * edition or a currency change can add entries.
  */
 export const IMF_FIGURE_CURRENCY: Readonly<Record<string, string>> = {
   SOM: 'USD',
   LBR: 'USD',
+  BGR: 'EUR',
 };
 
 export interface ImfPppFigure {

@@ -270,7 +270,7 @@ export const LOCAL_CURRENCIES: Record<string, string> = {
   MO: 'MOP', BN: 'BND', BT: 'BTN', MV: 'MVR', AF: 'AFN',
   // Oceania
   AU: 'AUD', NZ: 'NZD', FJ: 'FJD', PG: 'PGK', SB: 'SBD', VU: 'VUV', WS: 'WST',
-  TO: 'TOP', PW: 'USD', FM: 'USD',
+  TO: 'TOP', PW: 'USD', FM: 'USD', NR: 'AUD',
   // Africa
   ZA: 'ZAR', EG: 'EGP', NG: 'NGN', KE: 'KES', GH: 'GHS', TZ: 'TZS', UG: 'UGX',
   ET: 'ETB', MA: 'MAD', DZ: 'DZD', TN: 'TND', LY: 'LYD', SD: 'SDG', AO: 'AOA',

@@ -143,6 +143,16 @@ describe('GET /api/ppp live source order (IMF WEO -> World Bank -> static)', () 
     expect(body.data.SO).toMatchObject({ source: 'imf-weo', pppMultiplier: 0.43, marketExchangeRate: 1 });
   });
 
+  it('a live figure with no exchange rate for its currency keeps the static entry, never 1 / factor', async () => {
+    // FJD is not in the mocked rates
+    getImfPpp.mockResolvedValue(imf({ FJ: { factor: 1.2, year: 2030 }, GB: { factor: 0.72, year: 2030 } }));
+    const { body } = await get();
+    expect(body.data.FJ).toMatchObject({ source: 'static', pppMultiplier: 0.43 });
+    expect(body.data.FJ.pppYear).toBeUndefined();
+    expect(body.data.GB).toMatchObject({ source: 'imf-weo' });
+    expect(body.metadata).toMatchObject({ imfRegions: 2 });
+  });
+
   it('applies the stale policy to the IMF figure by its own year', async () => {
     getImfPpp.mockResolvedValue(imf({ IN: { factor: 20, year: 2020 } }));
     const capped = await get();

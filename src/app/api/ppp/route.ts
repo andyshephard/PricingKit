@@ -152,8 +152,6 @@ export async function GET(request: Request) {
     liveSets.push({ source: 'world-bank', figures });
   }
   const liveFigures = chooseLivePppFigures(liveSets);
-  // Each source's own US figure (1 for both, by definition of the international dollar)
-  const usFactor = (source: LivePppSource) => liveSets.find((set) => set.source === source)?.figures.US?.factor ?? 1;
   // Raw upstream error is logged below; clients only get a generic message.
   const exchangeRatesError = ratesResult.status === 'rejected'
     ? 'Live exchange rates unavailable'
@@ -228,11 +226,16 @@ export async function GET(request: Request) {
     // Override with live data (IMF WEO, else World Bank) and calculate REAL PPP multipliers
     for (const [regionCode, figure] of Object.entries(liveFigures)) {
       let conversionFactor = figure.factor;
-      const multiplier = usFactor(figure.source) / figure.factor;
-      // The figure's own currency when the source reports another one (IMF: SO and LR in US dollars)
+      // The figure's own currency when the source reports another one (IMF: SO and LR in US dollars, BG in euros)
       const currencyCode = figure.currency ?? LOCAL_CURRENCIES[regionCode];
-      const marketRate = exchangeRates.rates[currencyCode];
+      const marketRate = currencyCode !== undefined && Object.hasOwn(exchangeRates.rates, currencyCode) ? exchangeRates.rates[currencyCode] : undefined;
       const year = figure.year;
+      if (!(typeof marketRate === 'number' && Number.isFinite(marketRate) && marketRate > 0)) {
+        // No currency or no rate to divide the figure by: keep the static index
+        // entry (calculateRegionalPrice warns when there is none), never a
+        // made-up ratio such as 1 / factor
+        continue;
+      }
       if (regionCode !== 'US') {
         // The region and the US over the same years: up to the earlier of their latest CPI years
         const endYear = cpi ? Math.min(latestCpiYear(cpi[regionCode], year) ?? -Infinity, latestCpiYear(cpi.US, year) ?? -Infinity) : undefined;
@@ -263,19 +266,15 @@ export async function GET(request: Request) {
         }
       }
 
-      // Calculate the real PPP multiplier: PPP_Factor / Market_Rate
-      // This tells us how much to adjust the market-converted price
-      let realPPPMultiplier = multiplier; // Fallback to US-relative
-      if (marketRate && conversionFactor) {
-        // Used as it is (no clamp): calculateRegionalPrice warns when it looks suspect
-        realPPPMultiplier = conversionFactor / marketRate;
-      }
+      // The real PPP multiplier: PPP_Factor / Market_Rate, used as it is (no
+      // clamp): calculateRegionalPrice warns when it looks suspect
+      const realPPPMultiplier = conversionFactor / marketRate;
 
       const yearFields = { pppYear: year, ...(staleRegions.some((r) => r.region === regionCode) ? { pppStale: true } : {}) };
       if (mergedData[regionCode]) {
         mergedData[regionCode].pppMultiplier = realPPPMultiplier;
         mergedData[regionCode].pppConversionFactor = conversionFactor;
-        if (marketRate) mergedData[regionCode].marketExchangeRate = marketRate;
+        mergedData[regionCode].marketExchangeRate = marketRate;
         mergedData[regionCode].source = figure.source;
         Object.assign(mergedData[regionCode], yearFields);
       } else {
@@ -283,7 +282,7 @@ export async function GET(request: Request) {
         mergedData[regionCode] = {
           pppMultiplier: realPPPMultiplier,
           pppConversionFactor: conversionFactor,
-          ...(marketRate ? { marketExchangeRate: marketRate } : {}),
+          marketExchangeRate: marketRate,
           bigMacMultiplier: BIG_MAC_INDEX[regionCode] ?? DEFAULT_BIG_MAC_MULTIPLIER,
           netflixMultiplier: NETFLIX_PRICE_INDEX[regionCode]?.multiplier ?? DEFAULT_NETFLIX_MULTIPLIER,
           minPrice: DEFAULT_PRICING_INDEX_ENTRY.minPrice,
