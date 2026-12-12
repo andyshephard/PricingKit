@@ -120,6 +120,7 @@ PricingKit has no tagged releases yet; everything below is on its way to `main`.
 
 ### Fixed
 
+- The bulk pricing dialog of a Google Play in-app product took its base price as USD whatever base region was chosen, and prefilled it from that region's stored price in any currency: base region JP filled in a JPY 1200 price as USD 1200, and AR its old ARS 9999. The base price is now in the base region's billing currency (Play's live one, else the region table's), as in the base plan dialog, and is prefilled only from a stored price in that currency.
 - The offers docs said an offer plan spec's `percentOfCurrent` pricing may leave out `basis`, and that `snap` doesn't apply on Play, so specs written from them were refused. They now say what the spec requires: both `basis` and `snap`, for App Store and Play offers (`snap` has no effect on Play); only a rules file may leave `basis` out.
 - `pricingkit mcp` no longer crashes with a stack trace (`ERR_STREAM_PREMATURE_CLOSE`) when the MCP client goes away: it stops reading, lets tool calls already running (such as a `plan` writing its file) finish, and exits 0.
 - **`pricingkit plan --rules` no longer reports an App Store offer "in step" when it couldn't check some of its territories.** A territory the rule can't price (no readable base price, price points in another currency, no price point below the base) keeps its offer price as before, but is now listed as a `RULE_NOT_APPLICABLE` manual action naming it, so `plan` and `diff` exit 2 instead of 0 and say why.

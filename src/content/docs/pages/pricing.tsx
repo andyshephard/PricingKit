@@ -281,7 +281,8 @@ export const plans: DocPage = {
             </li>
             <li>
               The bulk pricing dialog on a product or base plan prices the region in the new currency from the base price and flags its row (
-              <code>ARS → USD</code> in the change column); it won&apos;t open the review while the region is deselected. The bulk update of
+              <code>ARS → USD</code> in the change column); it won&apos;t open the review while the region is deselected. Chosen as the base
+              region, it takes a base price in the new currency, and the dialog never prefills it with the old currency&apos;s price. The bulk update of
               several products or subscriptions previews each such region (<code>AR: billing now in USD (was ARS 9999)</code>): a percentage or
               rounding skips it (<code>CURRENCY_CHANGED</code>, either would stay in the old currency), a fixed price prices it only when given in the
               new currency, and an item that would keep it in the old currency is left alone.
