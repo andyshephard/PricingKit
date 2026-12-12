@@ -47,6 +47,26 @@ describe('getExchangeRates', () => {
     expect((fetchMock.mock.calls[0][1] as RequestInit).signal).toBeInstanceOf(AbortSignal);
   });
 
+  it('a miss whose cache reads finish after the shared request completed does not go upstream again', async () => {
+    // The first caller misses the shared cache at once and starts the request;
+    // the straggler's cache read is still pending when that request has
+    // finished (and inFlight is cleared), as happens under load
+    let releaseRead!: () => void;
+    const match = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(() => new Promise((resolve) => (releaseRead = () => resolve(undefined))))
+      .mockResolvedValue(undefined);
+    vi.stubGlobal('caches', { default: { match, put: vi.fn(async () => {}) } });
+    const first = getExchangeRates();
+    const straggler = getExchangeRates();
+    const rates = await first;
+    expect(match).toHaveBeenCalledTimes(2);
+    releaseRead();
+    await expect(straggler).resolves.toBe(rates);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('remembers a failure for 5 minutes instead of retrying on every request', async () => {
     fetchMock.mockResolvedValue(new Response('{"description":"secret detail"}', { status: 429 }));
     await expect(getExchangeRates()).rejects.toThrow('Open Exchange Rates API error: 429');

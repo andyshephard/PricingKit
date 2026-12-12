@@ -309,6 +309,9 @@ export async function getExchangeRates(forceRefresh = false, apiKey?: string): P
     throw lastFailure.error;
   }
   if (!inFlight) {
+    // A shared request may have completed (and cleared inFlight) while this
+    // call was reading the slower caches: use its result, don't go again
+    if (memoryCache && isCacheValid(memoryCache)) return memoryCache;
     inFlight = fetchWithOperatorKey().finally(() => {
       inFlight = null;
     });
