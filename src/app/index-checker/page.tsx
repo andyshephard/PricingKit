@@ -1,5 +1,6 @@
 'use client';
 
+import { pppSourceLabel } from '@/components/pricing/ppp-source';
 import { ReferenceDataBadges, referenceDataFor } from '@/components/pricing/reference-data-badges';
 import { useEffect, useMemo, useState } from 'react';
 import { SiteHeader } from '@/components/site/site-header';
@@ -199,7 +200,7 @@ export default function IndexCheckerPage() {
         <div className="mb-8">
           <h1 className="text-[32px] leading-tight font-extrabold tracking-[-0.02em] sm:text-4xl">Index checker</h1>
           <p className="mt-3 max-w-2xl text-[17px] leading-relaxed text-soft">
-            Calculate equivalent prices across countries using PPP (World Bank), Big Mac Index, or Netflix Index data.
+            Calculate equivalent prices across countries using PPP (IMF World Economic Outlook, else World Bank), Big Mac Index, or Netflix Index data.
           </p>
         </div>
 
@@ -245,7 +246,7 @@ export default function IndexCheckerPage() {
                   className="sr-only"
                 />
                 <Globe className="h-4 w-4" aria-hidden="true" />
-                <span className="text-sm">PPP (World Bank)</span>
+                <span className="text-sm">PPP (IMF / World Bank)</span>
               </label>
               <label
                 className={`flex h-10 items-center gap-2 whitespace-nowrap px-3.5 rounded-full border cursor-pointer transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ring ${
@@ -402,7 +403,7 @@ export default function IndexCheckerPage() {
                             </TooltipTrigger>
                             <TooltipContent side="top">
                               <p className="text-xs">
-                                {calc.multiplierSource === 'world-bank' && 'World Bank PPP data'}
+                                {pppSourceLabel(calc.multiplierSource, pppData?.[calc.regionCode])}
                                 {calc.multiplierSource === 'big-mac' && 'Big Mac Index'}
                                 {calc.multiplierSource === 'netflix' && 'Netflix Price Index'}
                                 {calc.multiplierSource === 'static' && 'Static fallback data'}
@@ -415,6 +416,7 @@ export default function IndexCheckerPage() {
                               {strategy === 'ppp' && pppData?.[calc.regionCode]?.pppYear !== undefined && (
                                 <p className={`text-xs ${pppData[calc.regionCode].pppStale ? 'text-change' : 'text-muted-foreground'}`}>
                                   PPP data year {pppData[calc.regionCode].pppYear}
+                                  {pppData[calc.regionCode].source === 'imf-weo' ? ' (IMF WEO)' : pppData[calc.regionCode].source === 'world-bank' ? ' (World Bank)' : ' (static index used)'}
                                   {pppData[calc.regionCode].pppStale ? ' (stale: see the note above the table)' : ''}
                                 </p>
                               )}
@@ -448,7 +450,7 @@ export default function IndexCheckerPage() {
         )}
 
         <div className="text-xs text-muted-foreground mt-4">
-          PPP data source: World Bank Open Data (PA.NUS.PPP indicator). Big Mac Index source: The Economist. Netflix Index source: tompec/netflix-prices (CC-BY-4.0).
+          PPP data source: IMF World Economic Outlook implied PPP conversion rate (PPPEX, current-year estimate); where the IMF has no figure, World Bank Open Data (PA.NUS.PPP); else the built-in index. Big Mac Index source: The Economist. Netflix Index source: tompec/netflix-prices (CC-BY-4.0).
           Calculations are estimates — actual store pricing may apply rounding, tier snapping, or local rules
           that this tool does not.
         </div>

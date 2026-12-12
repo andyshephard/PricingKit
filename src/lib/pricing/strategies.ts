@@ -113,7 +113,7 @@ export interface CalculatedPrice {
   /** The multiplier applied to the base price (before exchange rate) */
   multiplier: number;
   /** Source of the multiplier data */
-  multiplierSource?: 'world-bank' | 'big-mac' | 'netflix' | 'static' | 'custom' | 'direct';
+  multiplierSource?: 'imf-weo' | 'world-bank' | 'big-mac' | 'netflix' | 'static' | 'custom' | 'direct';
   /** The exchange rate from USD to local currency */
   exchangeRate: number;
   /** The PPP-adjusted price in USD (before currency conversion) */
@@ -136,7 +136,7 @@ export function filterApplicablePrices<T extends Pick<CalculatedPrice, 'error'>>
   return prices.filter((p) => !p.error);
 }
 
-// Dynamic PPP data from World Bank API
+// Dynamic PPP data from /api/ppp (IMF WEO, else World Bank, else the static index)
 export interface DynamicPPPData {
   [regionCode: string]: {
     pppMultiplier: number;
@@ -152,8 +152,8 @@ export interface DynamicPPPData {
     netflixMultiplier?: number;
     minPrice: number;
     suggestedRounding: number;
-    source: 'world-bank' | 'static';
-    /** World Bank data year of the PPP factor (live data) */
+    source: 'imf-weo' | 'world-bank' | 'static';
+    /** Data year of the live PPP factor (IMF WEO or World Bank, see source) */
     pppYear?: number;
     /** The factor was older than the staleness policy allows (static index used, or inflated by CPI) */
     pppStale?: boolean;

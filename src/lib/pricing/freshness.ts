@@ -23,7 +23,7 @@
 import { PRICE_TIER_DATA_GENERATED_AT } from '../apple-connect/price-tier-meta';
 import { PRICE_INCREASE_RULES_RETRIEVED } from './price-increase';
 
-export const REFERENCE_DATA_IDS = ['ppp', 'bigmac', 'netflix', 'fallbackExchangeRates', 'exchangeRates', 'appleTiers', 'priceIncreaseThresholds'] as const;
+export const REFERENCE_DATA_IDS = ['ppp', 'pppImf', 'bigmac', 'netflix', 'fallbackExchangeRates', 'exchangeRates', 'appleTiers', 'priceIncreaseThresholds'] as const;
 export type ReferenceDataId = (typeof REFERENCE_DATA_IDS)[number];
 
 export interface ReferenceDataInfo {
@@ -42,6 +42,8 @@ export interface ReferenceDataInfo {
 export const DEFAULT_MAX_AGE_DAYS: Record<ReferenceDataId, number> = {
   // PPP factors are annual and published with a lag of a year or more: warn after ~2.5 years
   ppp: 913,
+  // Live IMF WEO PPP (/api/ppp): the IMF publishes each April and October, so an edition over ~8 months old means one was missed
+  pppImf: 240,
   // The Economist publishes the Big Mac index twice a year
   bigmac: 400,
   netflix: 400,
@@ -56,7 +58,28 @@ export const DEFAULT_MAX_AGE_DAYS: Record<ReferenceDataId, number> = {
 };
 
 /** The static tables built into PricingKit, and their dates */
-export const REFERENCE_DATA: Record<Exclude<ReferenceDataId, 'exchangeRates'>, ReferenceDataInfo> = {
+/**
+ * Live PPP sources the web app's /api/ppp reads (not built-in tables, so not
+ * in REFERENCE_DATA; their freshness is judged from each response). Order per
+ * region: IMF WEO, then World Bank, then the static index (ppp-sources.ts).
+ */
+export const LIVE_PPP_SOURCES = {
+  imfWeo: {
+    id: 'pppImf',
+    label: 'PPP (IMF World Economic Outlook, live)',
+    source:
+      'IMF DataMapper API v2, indicator PPPEX "Implied PPP conversion rate" (national currency per international dollar): https://www.imf.org/external/datamapper/api/v2/PPPEX; docs https://www.imf.org/external/datamapper/api/help (checked 2026-12-12)',
+    published: 'twice a year (April and October); includes a current-year estimate',
+  },
+  worldBank: {
+    id: 'ppp',
+    label: 'PPP (World Bank, live)',
+    source: 'World Bank API v2, indicator PA.NUS.PPP (PPP conversion factor, GDP, LCU per international $), most recent non-empty value per country',
+    published: 'yearly, usually 1-2 years behind',
+  },
+} as const;
+
+export const REFERENCE_DATA: Record<Exclude<ReferenceDataId, 'exchangeRates' | 'pppImf'>, ReferenceDataInfo> = {
   ppp: {
     id: 'ppp',
     label: 'PPP index (World Bank PA.NUS.PPP, static)',
@@ -137,7 +160,7 @@ export function checkFreshness(
 }
 
 /** The reference data a strategy reads, besides exchange rates */
-export function strategyReferenceData(strategy: string): Array<Exclude<ReferenceDataId, 'exchangeRates' | 'fallbackExchangeRates' | 'appleTiers' | 'priceIncreaseThresholds'>> {
+export function strategyReferenceData(strategy: string): Array<Exclude<ReferenceDataId, 'exchangeRates' | 'pppImf' | 'fallbackExchangeRates' | 'appleTiers' | 'priceIncreaseThresholds'>> {
   if (strategy === 'ppp') return ['ppp'];
   if (strategy === 'bigmac') return ['bigmac'];
   if (strategy === 'netflix') return ['netflix'];
