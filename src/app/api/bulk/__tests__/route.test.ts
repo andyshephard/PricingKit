@@ -3,6 +3,8 @@ import { NextRequest } from 'next/server';
 import type { InAppProduct } from '@/lib/google-play/types';
 
 import { googleHeaders } from '@/app/api/__tests__/helpers';
+import { GooglePlayApiError } from '@/lib/google-play/client';
+import { GOOGLE_REFUSED_TOKEN_MESSAGE } from '@/app/api/_lib/google-error';
 
 // No network: every Google Play call is mocked
 
@@ -596,5 +598,111 @@ describe('POST /api/bulk: a region Play moved to a new billing currency', () => 
     ).json();
     expect(body.results[0]).toMatchObject({ success: true });
     expect(body.results[0].currencyChanges).toBeUndefined();
+  });
+});
+
+// PRI-109: Google refusing the token mid-run is a 401 STORE_REFUSED_TOKEN (the
+// browser's Connect prompt), with what was already written in the body
+describe('POST /api/bulk: Google refuses the access token', () => {
+  const refused = () =>
+    new GooglePlayApiError({ code: 401, message: 'Request had invalid authentication credentials (raw Google text)', googleStatus: 'UNAUTHENTICATED' });
+  const twoProducts = {
+    items: [
+      { type: 'product', id: 'coins_100' },
+      { type: 'product', id: 'coins_200' },
+      { type: 'product', id: 'coins_300' },
+    ],
+    operation: { type: 'percentage', value: 10 },
+    targetRegions: ['US'],
+    expectedPrices: { coins_100: { US: 'USD 12' }, coins_200: { US: 'USD 12' }, coins_300: { US: 'USD 12' } },
+  };
+
+  it('stops at the first 401 and answers 401 STORE_REFUSED_TOKEN with the per-item results', async () => {
+    getInAppProduct.mockResolvedValue(product);
+    updateInAppProductPrices.mockResolvedValueOnce({}).mockRejectedValueOnce(refused());
+
+    const response = await POST(bulkRequest(twoProducts));
+    const body = await response.json();
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('Date')).toBeTruthy();
+    expect(response.headers.get('X-PK-Auth-Stage')).toBeNull();
+    expect(body).toMatchObject({ code: 'STORE_REFUSED_TOKEN', error: GOOGLE_REFUSED_TOKEN_MESSAGE, success: false, committed: 1, stoppedEarly: true });
+    expect(body.stage).toBeUndefined();
+    expect(body.results).toHaveLength(3);
+    expect(body.results[0]).toMatchObject({ id: 'coins_100', success: true, committed: true });
+    expect(body.results[1]).toMatchObject({ id: 'coins_200', success: false, committed: false, error: GOOGLE_REFUSED_TOKEN_MESSAGE });
+    expect(body.results[2]).toMatchObject({ id: 'coins_300', success: false, committed: false, error: expect.stringMatching(/^Skipped: Google Play refused/) });
+    // The third item is never read or written; Google's own text is never passed on
+    expect(getInAppProduct).toHaveBeenCalledTimes(2);
+    expect(updateInAppProductPrices).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(body)).not.toContain('raw Google text');
+  });
+
+  it('stops even without stopOnFailure when a read is refused, and skips the remaining base plans', async () => {
+    getSubscription.mockResolvedValue({
+      productId: 'premium',
+      basePlans: [
+        { basePlanId: 'monthly', regionalConfigs: [{ regionCode: 'US', price: { currencyCode: 'USD', units: '10' } }] },
+        { basePlanId: 'yearly', regionalConfigs: [{ regionCode: 'US', price: { currencyCode: 'USD', units: '100' } }] },
+      ],
+    });
+    updateBasePlanPrices.mockRejectedValueOnce(refused());
+    getInAppProduct.mockRejectedValue(refused());
+
+    const response = await POST(
+      bulkRequest({
+        items: [
+          { type: 'subscription', id: 'premium' },
+          { type: 'product', id: 'coins_100' },
+        ],
+        operation: { type: 'percentage', value: 10 },
+        targetRegions: ['US'],
+        expectedPrices: { 'premium/monthly': { US: 'USD 10' }, 'premium/yearly': { US: 'USD 100' }, coins_100: { US: 'USD 12' } },
+      })
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(401);
+    expect(body).toMatchObject({ code: 'STORE_REFUSED_TOKEN', committed: 0 });
+    expect(body.results.map((r: { id: string; basePlanId?: string; error?: string }) => [r.basePlanId ?? r.id, r.error])).toEqual([
+      ['monthly', GOOGLE_REFUSED_TOKEN_MESSAGE],
+      ['yearly', expect.stringMatching(/^Skipped: Google Play refused/)],
+      ['coins_100', expect.stringMatching(/^Skipped: Google Play refused/)],
+    ]);
+    expect(updateBasePlanPrices).toHaveBeenCalledTimes(1);
+    expect(getInAppProduct).not.toHaveBeenCalled();
+  });
+
+  it('answers a dry run refused on its first read the same way, with nothing written', async () => {
+    getInAppProduct.mockRejectedValue(refused());
+    const response = await POST(bulkRequest({ ...twoProducts, expectedPrices: undefined, dryRun: true }));
+    const body = await response.json();
+
+    expect(response.status).toBe(401);
+    expect(body).toMatchObject({ code: 'STORE_REFUSED_TOKEN', dryRun: true, committed: 0 });
+    expect(getInAppProduct).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers 401 with no results when the live currency read is refused, before any item', async () => {
+    fetchLiveRegions.mockRejectedValue(refused());
+    const response = await POST(bulkRequest(twoProducts));
+    const body = await response.json();
+
+    expect(response.status).toBe(401);
+    expect(body).toMatchObject({ code: 'STORE_REFUSED_TOKEN', error: GOOGLE_REFUSED_TOKEN_MESSAGE });
+    expect(body.results).toBeUndefined();
+    expect(getInAppProduct).not.toHaveBeenCalled();
+  });
+
+  it('keeps other store errors per item in a 200 answer', async () => {
+    getInAppProduct.mockResolvedValue(product);
+    updateInAppProductPrices.mockRejectedValueOnce(new GooglePlayApiError({ code: 403, message: 'forbidden' })).mockResolvedValue({});
+    const response = await POST(bulkRequest(twoProducts));
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body).toMatchObject({ successful: 2, failed: 1 });
+    expect(body.code).toBeUndefined();
   });
 });

@@ -71,10 +71,16 @@ export function unauthorizedResponse(message: string = 'Not authenticated', code
 
 /**
  * A 401 because the store refused the token. Not a precheck: the browser
- * retries it only for reads. Carries the server time too.
+ * retries it only for reads. Carries the server time too. `extra` adds fields
+ * to the body (a bulk run's per-item results); it can't replace `error` or
+ * `code`, or add the precheck `stage`.
  */
-export function storeRefusedTokenResponse(message: string) {
-  return NextResponse.json({ error: message, code: STORE_REFUSED_TOKEN }, { status: 401, headers: { Date: new Date().toUTCString() } });
+export function storeRefusedTokenResponse(message: string, extra: Record<string, unknown> = {}) {
+  const { stage: _stage, ...rest } = extra;
+  return NextResponse.json(
+    { ...rest, error: message, code: STORE_REFUSED_TOKEN },
+    { status: 401, headers: { Date: new Date().toUTCString() } }
+  );
 }
 
 /** Standard 403 response for unauthorized requests */
