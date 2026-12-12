@@ -176,7 +176,7 @@ const decimalSchema = z
 const nonNegativeDecimal = decimalSchema.refine((v) => !v.startsWith('-'), { message: 'must not be negative' });
 const territorySchema = z.string().regex(/^[A-Z]{2}$/, 'territory must be ISO 3166-1 alpha-2, e.g. "GB"');
 const dateSchema = z.string().refine((v) => isCalendarDate(v), { message: 'must be a real date, YYYY-MM-DD' });
-/** Custom multipliers: within [0.01, 10] (index multipliers are clamped to [0.1, 2]; a custom table may go further, not without limit) */
+/** Custom multipliers: within [0.01, 10]. Index figures are used as they are (never clamped); a custom table is bounded. */
 const multiplierSchema = z
   .string()
   .refine((v) => isDecimalString(v), { message: 'must be a plain decimal string such as "0.8"' })
