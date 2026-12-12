@@ -230,8 +230,10 @@ pricingkit apply play-plan.json --confirm <hash>`}
           <li>
             <strong>Pricing:</strong> <code>play.relativeDiscount</code>, <code>play.absoluteDiscount</code> (<code>amounts</code> per region, in its
             currency), <code>fixed</code> (<code>prices</code> per region) or <code>percentOfCurrent</code> (each region&apos;s own base price times the
-            percent, prorated over the phase, made a valid price by Play&apos;s own price conversion and written as a fixed price). <code>basis</code>{' '}
-            and <code>snap</code> are still required; <code>snap</code> has no effect on Play (it has no price ladder).
+            percent, made a valid price by Play&apos;s own price conversion and written as a fixed price). <code>basis</code> and <code>snap</code> are
+            still required. With <code>basis</code> <code>totalOverDuration</code> the price is prorated over the phase (phase duration / billing
+            period: a 1-month phase on a yearly base plan at 120 and 50% is 5); with <code>perPeriod</code> it isn&apos;t (60). A phase in weeks on a
+            base plan in months, or the reverse, needs <code>perPeriod</code>. <code>snap</code> has no effect on Play (it has no price ladder).
           </li>
           <li>
             <strong>Eligibility:</strong> <code>{'{ "type": "developerDetermined" }'}</code>,{' '}
