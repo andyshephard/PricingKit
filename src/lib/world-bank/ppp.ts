@@ -11,7 +11,13 @@ export interface PPPData {
 }
 
 export interface PPPMultipliers {
-  multipliers: Record<string, number>;
+  /**
+   * National currency per international dollar, as the World Bank reports it.
+   * Not a price level: /api/ppp divides it by the market rate of the currency
+   * it is in (WORLD_BANK_FIGURE_CURRENCY). There is deliberately no
+   * US-relative ratio (1 / factor) here: it is in currency units, not an
+   * index figure (PRI-168).
+   */
   pppConversionFactors: Record<string, number>;
   /** The year of each region's PPP factor (World Bank's most recent non-empty value) */
   years: Record<string, number>;
@@ -133,7 +139,7 @@ export function resetPPPCacheForTests(): void {
 }
 
 /**
- * PPP multipliers relative to the US, cached 24 hours. Concurrent callers
+ * World Bank PPP conversion factors per region, cached 24 hours. Concurrent callers
  * share one in-flight request; after a failure no request is sent for 5
  * minutes (cached data, if any, is served meanwhile; else the same error);
  * `forceRefresh` is honoured at most once per 10 minutes per instance.
@@ -163,7 +169,6 @@ async function loadPPPMultipliers(): Promise<PPPMultipliers> {
       throw new Error('US PPP data not found');
     }
 
-    const multipliers: Record<string, number> = {};
     const pppConversionFactors: Record<string, number> = {};
     const years: Record<string, number> = {};
     const baseYear = usPPP.year;
@@ -175,23 +180,14 @@ async function loadPPPMultipliers(): Promise<PPPMultipliers> {
       // For PPP pricing: price_local = price_USD * pppConversionFactor
       pppConversionFactors[data.regionCode] = data.pppConversionFactor;
       if (Number.isFinite(data.year)) years[data.regionCode] = data.year;
-
-      // Calculate the multiplier relative to the MARKET exchange rate
-      // multiplier = PPP_Factor / Market_Exchange_Rate
-      // If PPP is 8 TRY/$ and Market is 32 TRY/$, multiplier is 0.25 (fair price is 25% of converted price)
-      // We'll calculate this in the API route where we have access to exchange rates
-      
-      // For backward compatibility in this object, we still provide a US-relative multiplier
-      const multiplier = usPPP.pppConversionFactor / data.pppConversionFactor;
-      multipliers[data.regionCode] = multiplier; // as it is, no clamp
+      // The price level is PPP_Factor / Market_Exchange_Rate (8 TRY/$ PPP over
+      // 32 TRY/$ market = 0.25), computed in /api/ppp, which has the rates
     }
 
     // Ensure US is exactly 1.0
-    multipliers['US'] = 1.0;
     pppConversionFactors['US'] = 1.0;
 
     cachedPPPData = {
-      multipliers,
       pppConversionFactors,
       years,
       baseYear,
@@ -210,17 +206,6 @@ async function loadPPPMultipliers(): Promise<PPPMultipliers> {
     }
 
     throw error;
-  }
-}
-
-// Get multiplier for a specific region, with fallback
-export async function getPPPMultiplier(regionCode: string): Promise<number> {
-  try {
-    const { multipliers } = await getPPPMultipliers();
-    return multipliers[regionCode] ?? 0.5; // Default to 0.5 if not found
-  } catch {
-    // Fallback to hardcoded default
-    return 0.5;
   }
 }
 

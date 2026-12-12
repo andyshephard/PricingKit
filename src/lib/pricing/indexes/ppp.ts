@@ -3,7 +3,8 @@
 // Source: PA.NUS.PPP indicator (PPP conversion factor, GDP)
 // Formula: pppMultiplier = PPP Conversion Factor / Market Exchange Rate
 // SL, LR and SO (which held the old clamp limits 0.10 / 2.00) recomputed from World Bank 2024 data on 2026-12-12;
-// VE removed (no figure). Figures are used as they are: no clamp (see SUSPECT_MULTIPLIER_RANGE in strategies.ts).
+// VE removed (no figure). ZW recomputed from World Bank 2025 data (in ZiG) on 2026-12-12.
+// The live figures' own currencies: WORLD_BANK_FIGURE_CURRENCY (src/lib/world-bank) and IMF_FIGURE_CURRENCY (src/lib/imf). Figures are used as they are: no clamp (see SUSPECT_MULTIPLIER_RANGE in strategies.ts).
 
 export interface PricingIndexEntry {
   regionCode: string;
@@ -181,7 +182,7 @@ export const PRICING_INDEX: Record<string, PricingIndexEntry> = {
   AO: { regionCode: 'AO', pppMultiplier: 0.29, minPrice: 0.99, suggestedRounding: 0.99 },
   MZ: { regionCode: 'MZ', pppMultiplier: 0.39, minPrice: 0.99, suggestedRounding: 0.99 },
   ZM: { regionCode: 'ZM', pppMultiplier: 0.37, minPrice: 0.99, suggestedRounding: 0.99 },
-  ZW: { regionCode: 'ZW', pppMultiplier: 0.33, minPrice: 0.99, suggestedRounding: 0.99 },
+  ZW: { regionCode: 'ZW', pppMultiplier: 0.56, minPrice: 0.99, suggestedRounding: 0.99 }, // 2025: PPP 14.85 / PA.NUS.FCRF 26.60 (ZiG)
   BW: { regionCode: 'BW', pppMultiplier: 0.37, minPrice: 0.99, suggestedRounding: 0.99 },
   NA: { regionCode: 'NA', pppMultiplier: 0.43, minPrice: 0.99, suggestedRounding: 0.99 },
   MU: { regionCode: 'MU', pppMultiplier: 0.39, minPrice: 0.99, suggestedRounding: 0.99 },

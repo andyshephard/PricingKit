@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getCpiSeries, getPPPMultipliers } from '@/lib/world-bank/ppp';
 import { getImfPpp, type ImfPppSnapshot } from '@/lib/imf/client';
+import { worldBankLiveFigures } from '@/lib/world-bank/figure-currency';
 import {
   checkFreshness,
   cpiRatioSince,
@@ -144,12 +145,9 @@ export async function GET(request: Request) {
   const liveSets: LivePppSet[] = [];
   if (imf) liveSets.push({ source: 'imf-weo', figures: imf.figures });
   if (worldBank) {
-    const figures: LivePppSet['figures'] = {};
-    for (const [region, factor] of Object.entries(worldBank.pppConversionFactors)) {
-      const year = worldBank.years?.[region];
-      if (year !== undefined) figures[region] = { factor, year };
-    }
-    liveSets.push({ source: 'world-bank', figures });
+    // Each figure with the currency it is in (Liberia in US dollars, Sierra
+    // Leone in new leones, ...); Somalia and Venezuela left out
+    liveSets.push({ source: 'world-bank', figures: worldBankLiveFigures(worldBank.pppConversionFactors, worldBank.years ?? {}) });
   }
   const liveFigures = chooseLivePppFigures(liveSets);
   // Raw upstream error is logged below; clients only get a generic message.
@@ -226,7 +224,8 @@ export async function GET(request: Request) {
     // Override with live data (IMF WEO, else World Bank) and calculate REAL PPP multipliers
     for (const [regionCode, figure] of Object.entries(liveFigures)) {
       let conversionFactor = figure.factor;
-      // The figure's own currency when the source reports another one (IMF: SO and LR in US dollars, BG in euros)
+      // The figure's own currency when the source reports another one
+      // (IMF_FIGURE_CURRENCY, WORLD_BANK_FIGURE_CURRENCY: LR in US dollars, BG in euros, ...)
       const currencyCode = figure.currency ?? LOCAL_CURRENCIES[regionCode];
       const marketRate = currencyCode !== undefined && Object.hasOwn(exchangeRates.rates, currencyCode) ? exchangeRates.rates[currencyCode] : undefined;
       const year = figure.year;

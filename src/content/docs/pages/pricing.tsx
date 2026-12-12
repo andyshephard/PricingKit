@@ -65,6 +65,13 @@ export const pricingStrategies: DocPage = {
             Monaco, Montserrat, the Turks and Caicos Islands, Vatican City and the British Virgin Islands) and use the World Bank or the built-in index.
             The CLI and spec files use the built-in index only, so plans are reproducible offline.
           </p>
+          <p>
+            A live figure is divided by the exchange rate of the currency it is reported in, which for a few countries isn&apos;t their usual one:
+            Liberia in US dollars (both sources), Somalia in US dollars (IMF), Bulgaria in euros (both), Zimbabwe in ZiG (both) and Sierra Leone in
+            new leones (the IMF&apos;s old-leone figure is converted at 1,000 to 1). A figure whose currency has no exchange rate is not used: the
+            country keeps the built-in index figure. The World Bank figures for Somalia (at the market rate, while exchange-rate feeds quote the
+            official one) and Venezuela (2011) are never used.
+          </p>
         </>
       ),
     },

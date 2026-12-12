@@ -77,11 +77,11 @@ describe('parseImfPppex', () => {
     expect(parsed.figures).toMatchObject({ XK: { factor: 0.354 }, LI: { factor: 1.2 }, SM: { factor: 0.6 }, AW: { factor: 1.4 }, CN: { factor: 3.4 } });
   });
 
-  it('marks Somalia and Liberia as US dollar figures (their national accounts are in USD); Sierra Leone stays in old leones', () => {
+  it("marks Somalia and Liberia as US dollar figures (their national accounts are in USD); Sierra Leone's old leones become new leones (SLE)", () => {
     const parsed = parseImfPppex(imfBody({ SOM: { '2026': 0.43 }, LBR: { '2026': 0.462 }, SLE: { '2026': 5615.959 } }), NOW);
     expect(parsed.figures.SO).toEqual({ factor: 0.43, year: 2026, currency: 'USD' });
     expect(parsed.figures.LR).toEqual({ factor: 0.462, year: 2026, currency: 'USD' });
-    expect(parsed.figures.SL).toEqual({ factor: 5615.959, year: 2026 });
+    expect(parsed.figures.SL).toEqual({ factor: 5.615959, year: 2026, currency: 'SLE' });
   });
 
   it('refuses an unexpected shape or a response without the US', () => {

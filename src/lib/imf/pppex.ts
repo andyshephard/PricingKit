@@ -71,16 +71,29 @@ export const IMF_TO_REGION: Readonly<Record<string, string>> = {
  * (October 2026), against World Bank PA.NUS.PRVT.PP 10,392 SOS (2021) for
  * Somalia (checked 2026-12-12). Bulgaria adopted the euro on 2026-01-01 and
  * the IMF reports its whole series in euros (0.444 in 2026; about 0.87 in
- * BGN), while LOCAL_CURRENCIES BG is still BGN. Sierra Leone's figures are in
- * old leones (5,616 in 2026, World Bank 6.93 new leones), matching
- * LOCAL_CURRENCIES SL = SLL, so no entry. Checked by comparing every mapped
- * figure over its market rate with the static index (2026-12-12); a new
- * edition or a currency change can add entries.
+ * BGN), while LOCAL_CURRENCIES BG is still BGN. Zimbabwe's figures from 2024
+ * are in ZiG (6.6 in 2024, 11.5 in 2026, against 0.019 in 2021), while
+ * LOCAL_CURRENCIES ZW is the defunct ZWL. Sierra Leone's are in old leones
+ * (5,616 in 2026, World Bank 6.93 new leones): see IMF_OLD_UNITS_PER_FIGURE_CURRENCY.
+ * Checked by comparing every mapped figure over its market rate with the
+ * static index (2026-12-12); a new edition or a currency change can add entries.
  */
 export const IMF_FIGURE_CURRENCY: Readonly<Record<string, string>> = {
   SOM: 'USD',
   LBR: 'USD',
   BGR: 'EUR',
+  ZWE: 'ZWG',
+  SLE: 'SLE',
+};
+
+/**
+ * IMF economies whose PPPEX is in a redenominated currency's old unit: the
+ * figure is divided by this many old units per unit of its IMF_FIGURE_CURRENCY.
+ * Sierra Leone: 1,000 old leones (SLL) per new leone (SLE), fixed by law in
+ * 2022; exchange-rate feeds still list SLL, but not at the current rate.
+ */
+export const IMF_OLD_UNITS_PER_FIGURE_CURRENCY: Readonly<Record<string, number>> = {
+  SLE: 1000,
 };
 
 export interface ImfPppFigure {
@@ -131,7 +144,9 @@ export function parseImfPppex(body: unknown, now: Date = new Date()): ImfPppSnap
       if (year > currentYear) continue;
       if (!best || year > best.year) best = { factor: value, year };
     }
-    if (best) figures[region] = Object.hasOwn(IMF_FIGURE_CURRENCY, code) ? { ...best, currency: IMF_FIGURE_CURRENCY[code] } : best;
+    if (!best) continue;
+    if (Object.hasOwn(IMF_OLD_UNITS_PER_FIGURE_CURRENCY, code)) best = { ...best, factor: best.factor / IMF_OLD_UNITS_PER_FIGURE_CURRENCY[code] };
+    figures[region] = Object.hasOwn(IMF_FIGURE_CURRENCY, code) ? { ...best, currency: IMF_FIGURE_CURRENCY[code] } : best;
   }
   if (!figures.US) throw new Error('IMF PPPEX: no US figure');
   const meta = root?.indicators?.PPPEX;
