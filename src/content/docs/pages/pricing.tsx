@@ -243,7 +243,9 @@ export const plans: DocPage = {
             numbers for JPY, KRW and other zero-decimal currencies). &quot;Set fixed price&quot; names its
             currency and changes only regions billed in it: it is never converted. A fixed price with more decimals than its currency has (USD 4.999, JPY 100.5) is
             refused, not rounded. Items selected twice, or a subscription and one of its base plans,
-            write each base plan once, and the results list what was left out.
+            write each base plan once, and the results list what was left out. If Google Play refuses the access token partway through (revoked, or
+            the service account removed), the update stops there, the dialog still lists what was written before it, and you are asked to connect
+            again; nothing after that point is sent.
           </p>
           <p>
             The web app keeps nothing server-side and can&apos;t resume or undo a run. The offer dialog offers its plan and run log for download so the

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { requireGoogleAuth } from '@/middleware/auth';
+import { requireGoogleAuth, storeRefusedTokenResponse } from '@/middleware/auth';
 import {
   getInAppProduct,
   updateInAppProductPrices,
@@ -13,6 +13,7 @@ import {
 import type { Money, RegionalBasePlanConfig } from '@/lib/google-play/types';
 import { fetchLiveRegions, REGION_CURRENCY_CHANGED, type LiveRegions } from '@/lib/google-play/region-currencies';
 import { toApiError } from '@/lib/utils/api-error';
+import { GOOGLE_REFUSED_TOKEN_MESSAGE, googleRefusedTokenResponse, isGoogleRefusedToken } from '@/app/api/_lib/google-error';
 import { RequestBudget } from '@/lib/utils/request-budget';
 import { rejectCrossSite, readJsonBody, LARGE_BODY_LIMIT } from '@/lib/request-guard';
 import { amountInCurrency } from '@/lib/pricing';
@@ -48,6 +49,13 @@ import { currencyCodeSchema, googlePlayBasePlanIdSchema, googlePlaySkuSchema, re
 // the old currency, so only a fixed price in the new currency prices it. An
 // item that keeps such a region in the old currency is refused up front
 // (REGION_CURRENCY_CHANGED), since Play refuses every write that sends it back.
+//
+// Google refusing the access token (a store 401) stops the run at once, with
+// or without stopOnFailure: every later request would be refused too. The
+// answer is then 401 STORE_REFUSED_TOKEN (so the browser shows the Connect
+// prompt; a write is never retried on it) with the usual summary and per-item
+// results in the body, so what was already written before the refusal is still
+// shown. Google's own message is never passed on.
 
 type SkippedRegion = {
   regionCode: string;
@@ -69,6 +77,8 @@ type CurrencyChange = {
 const NO_EXISTING_PRICE = 'No existing price in this region (bulk update only changes existing prices)';
 const PRICE_CHANGED = 'The price changed since the preview; preview again';
 const NOT_PREVIEWED = 'Not in the preview this update was confirmed against';
+const SKIPPED_AFTER_FAILURE = 'Skipped due to earlier failure (stopOnFailure)';
+const SKIPPED_AFTER_REFUSAL = 'Skipped: Google Play refused the access token';
 
 /**
  * Sanity limit for a "fixed" amount, in the operation's own currency: far above
@@ -288,12 +298,29 @@ export async function POST(request: NextRequest) {
     try {
       live = await fetchLiveRegions(tokens, auth.packageName, ctx);
     } catch (error) {
+      // Refused before any item was read: nothing to report per item
+      const refusedToken = googleRefusedTokenResponse(error);
+      if (refusedToken) return refusedToken;
       console.error('Bulk update: could not read Google Play region currencies:', toApiError(error, 'google').message);
     }
     const liveOption = live?.version ? { liveRegions: live } : {};
 
     const results: BulkResult[] = [];
     let stopped = false;
+    // Google refused the token: stop, and answer 401 with the results so far
+    let refused = false;
+    const skippedError = () => (refused ? SKIPPED_AFTER_REFUSAL : SKIPPED_AFTER_FAILURE);
+    /** A failed item or base plan; a refused token stops the run whatever stopOnFailure says */
+    const failed = (head: { id: string; basePlanId?: string }, error: unknown) => {
+      if (isGoogleRefusedToken(error)) {
+        refused = true;
+        stopped = true;
+        results.push({ ...head, success: false, committed: false, error: GOOGLE_REFUSED_TOKEN_MESSAGE });
+        return;
+      }
+      results.push({ ...head, success: false, committed: false, error: toApiError(error, 'google').message });
+      if (stopOnFailure) stopped = true;
+    };
     // Each product / base plan at most once per request (first occurrence wins)
     const seen = new Set<string>();
     const firstTime = (key: string) => (seen.has(key) ? false : (seen.add(key), true));
@@ -341,7 +368,7 @@ export async function POST(request: NextRequest) {
     seen.clear();
     for (const item of uniqueItems) {
       if (stopped) {
-        results.push({ id: item.id, basePlanId: item.basePlanId, success: false, committed: false, error: 'Skipped due to earlier failure (stopOnFailure)' });
+        results.push({ id: item.id, basePlanId: item.basePlanId, success: false, committed: false, error: skippedError() });
         continue;
       }
 
@@ -393,7 +420,7 @@ export async function POST(request: NextRequest) {
           for (const basePlan of basePlans) {
             const head = { id: item.id, basePlanId: basePlan.basePlanId };
             if (stopped) {
-              results.push({ ...head, success: false, committed: false, error: 'Skipped due to earlier failure (stopOnFailure)' });
+              results.push({ ...head, success: false, committed: false, error: skippedError() });
               continue;
             }
             try {
@@ -409,38 +436,40 @@ export async function POST(request: NextRequest) {
               });
             } catch (error) {
               // One failing base plan must not hide the outcome of the others
-              results.push({ ...head, success: false, committed: false, error: toApiError(error, 'google').message });
-              if (stopOnFailure) stopped = true;
+              failed(head, error);
             }
           }
         }
       } catch (error) {
-        results.push({ id: item.id, basePlanId: item.basePlanId, success: false, committed: false, error: toApiError(error, 'google').message });
-        if (stopOnFailure) stopped = true;
+        failed({ id: item.id, basePlanId: item.basePlanId }, error);
       }
     }
 
     const successful = results.filter((r) => r.success).length;
-    const failed = results.filter((r) => !r.success).length;
+    const failedCount = results.filter((r) => !r.success).length;
     const committed = results.filter((r) => r.committed).length;
-    const skipped = results.filter((r) => !r.success && r.error?.includes('Skipped')).length;
+    const skipped = results.filter((r) => !r.success && r.error?.startsWith('Skipped')).length;
     const skippedRegions = results.reduce((n, r) => n + (r.skippedRegions?.length ?? 0), 0);
 
-    return NextResponse.json({
-      success: failed === 0 && successful > 0,
+    const summary = {
+      success: failedCount === 0 && successful > 0,
       ...(dryRun ? { dryRun: true } : {}),
       // One result per product / base plan (subscriptions expand to base plans)
       total: results.length,
       successful,
-      failed,
+      failed: failedCount,
       committed,
       skippedRegions,
       ...(stopped ? { stoppedEarly: true, skipped } : {}),
       // Items and base plans dropped because the request already covers them
       ...(duplicates.length > 0 ? { duplicates } : {}),
       results,
-    });
+    };
+    if (refused) return storeRefusedTokenResponse(GOOGLE_REFUSED_TOKEN_MESSAGE, summary);
+    return NextResponse.json(summary);
   } catch (error) {
+    const refusedToken = googleRefusedTokenResponse(error);
+    if (refusedToken) return refusedToken;
     console.error('Bulk update error:', error);
     return NextResponse.json(
       { error: 'Failed to perform bulk update' },

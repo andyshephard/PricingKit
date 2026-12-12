@@ -102,6 +102,11 @@ describe('requireAppleAuth', () => {
     expect(store.headers.get('x-pk-auth-stage')).toBeNull();
     expect(await store.json()).toEqual({ error: 'refused', code: 'STORE_REFUSED_TOKEN' });
     expect(store.headers.get('date')).toBeTruthy();
+    // Extra body fields (a bulk run's results) never replace error/code or add the precheck stage
+    const withResults = storeRefusedTokenResponse('refused', { results: [], error: 'x', code: 'OTHER', stage: 'precheck' });
+    expect(withResults.status).toBe(401);
+    expect(withResults.headers.get('x-pk-auth-stage')).toBeNull();
+    expect(await withResults.json()).toEqual({ results: [], error: 'refused', code: 'STORE_REFUSED_TOKEN' });
   });
 
   it('answers 401 with the server time when the token is missing or unusable', async () => {

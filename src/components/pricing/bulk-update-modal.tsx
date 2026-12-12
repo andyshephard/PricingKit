@@ -41,6 +41,7 @@ import { cn } from '@/lib/utils';
 import { ReviewDialog, type ReviewChange } from './review-dialog';
 import { apiFetch } from '@/lib/web/client';
 import { currencyChangeLines } from './region-currency';
+import { bulkWriteOutcome } from './bulk-outcome';
 import { amountInCurrency } from '@/lib/pricing/rounding';
 
 const bulkUpdateFormSchema = z
@@ -266,36 +267,25 @@ export function BulkUpdateModal({
     if (!preview) return;
     setIsSubmitting(true);
     try {
-      const result = await postBulk({ ...preview.request, expectedPrices: expectedPricesFrom(preview.results) });
+      const response = await apiFetch('/api/bulk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...preview.request, expectedPrices: expectedPricesFrom(preview.results) }),
+      });
+      // Subscription results are per base plan. A token Google refused partway
+      // (401 STORE_REFUSED_TOKEN) still carries what was written before it.
+      const outcome = bulkWriteOutcome<BulkUpdateResult, BulkDuplicate>(
+        response.status,
+        await response.json(),
+        type === 'product' ? 'item' : 'base plan'
+      );
+      if ('error' in outcome) throw new Error(outcome.error);
+
       setPreview(null);
-      setResults(result.results);
-      setDuplicates(result.duplicates ?? []);
-
-      // Subscription results are per base plan
-      const unit = type === 'product' ? 'item' : 'base plan';
-
-      const skippedRegions: number = result.skippedRegions ?? 0;
-      const skippedNote = skippedRegions > 0
-        ? `, ${skippedRegions} region${skippedRegions !== 1 ? 's' : ''} skipped`
-        : '';
-
-      if (result.successful === 0) {
-        // Never report "Successfully updated 0 items"
-        toast.error(
-          `No ${unit}s were updated (${result.failed} failed${skippedNote})`
-        );
-      } else if (result.failed > 0) {
-        toast.warning(
-          `Updated ${result.successful} ${unit}s, ${result.failed} failed${skippedNote}`
-        );
-        onSuccess();
-      } else if (skippedRegions > 0) {
-        toast.warning(`Updated ${result.successful} ${unit}s${skippedNote}`);
-        onSuccess();
-      } else {
-        toast.success(`Successfully updated ${result.successful} ${unit}s`);
-        onSuccess();
-      }
+      setResults(outcome.results);
+      setDuplicates(outcome.duplicates);
+      toast[outcome.level](outcome.message);
+      if (outcome.refresh) onSuccess();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Bulk update failed');
     } finally {
