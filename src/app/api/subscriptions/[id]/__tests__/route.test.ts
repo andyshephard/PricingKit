@@ -123,6 +123,20 @@ describe('PATCH /api/subscriptions/[id]', () => {
     expect(await response.json()).toEqual({ error: 'Region US needs a price.' });
   });
 
+  it("answers Google's out-of-range price refusal with 422 PRICE_OUT_OF_RANGE naming the region", async () => {
+    // Example wording: Google documents neither its limits nor this message
+    googlePlayFetch.mockImplementation((tokens: unknown, path: string, options: { method?: string } = {}) =>
+      options.method === 'PATCH'
+        ? Promise.reject(new GooglePlayApiError({ code: 400, message: 'Price for region US is below the minimum allowed price.' }))
+        : fakeGoogle(tokens, path, options));
+    const response = await PATCH(request('PATCH', { basePlanId: 'monthly', regionalConfigs: usPrice }), params);
+    expect(response.status).toBe(422);
+    const body = await response.json();
+    expect(body.code).toBe('PRICE_OUT_OF_RANGE');
+    expect(body.regions).toEqual([{ region: 'US' }]);
+    expect(body.error).toContain('Google said: "Price for region US is below the minimum allowed price."');
+  });
+
   it('keeps unexpected failures generic', async () => {
     googlePlayFetch.mockRejectedValue(new Error('upstream detail that stays in the log'));
     const response = await PATCH(request('PATCH', { basePlanId: 'monthly', regionalConfigs: usPrice }), params);

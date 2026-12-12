@@ -21,6 +21,7 @@ import {
   type ProductRef,
 } from '@/lib/pricing';
 import { RequestBudget } from '@/lib/utils/request-budget';
+import { ApiError } from '@/lib/utils/api-error';
 import { FakePlayOffers, money, PKG, PRODUCT, retentionOfferResource, trialOfferResource } from './fake-play-offers';
 
 const fetchMock = vi.mocked(googlePlayFetch);
@@ -692,6 +693,25 @@ describe('a region Play moved to a new billing currency (AR ARS -> USD)', () => 
     const error = run.ops[0].error!;
     expect(error).toMatchObject({ code: 'REGION_CURRENCY_CHANGED', message: expect.stringMatching(/bills AR in USD.*price sent is in ARS/) });
     expect(error.message).not.toMatch(/regions version is current/);
+  });
+
+  it("Google's out-of-range price refusal becomes PRICE_OUT_OF_RANGE naming the region", async () => {
+    const plan = await adapter().planOffers({ app, offers: [fixedSpec({ US: '29.99' })], createdAt: NOW });
+    // Example wording: Google documents neither its per-region limits nor this message
+    fetchMock.mockImplementation((async (...args: Parameters<typeof store.handle>) => {
+      const options = args[2] as { method?: string } | undefined;
+      if (options?.method === 'POST' || options?.method === 'PATCH') {
+        if (!String(args[1]).endsWith(':convertRegionPrices')) {
+          throw new ApiError('Price for region US is below the minimum allowed price.', { status: 400, platform: 'google' });
+        }
+      }
+      return store.handle(...args);
+    }) as never);
+    const run = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash });
+    expect(run.ops[0]).toMatchObject({
+      status: 'failed',
+      error: { code: 'PRICE_OUT_OF_RANGE', message: expect.stringMatching(/annual-fixed.*PRICE_OUT_OF_RANGE: Google Play refused the price for US.*Google said: "Price for region US is below the minimum allowed price\."/) },
+    });
   });
 
   it('a pinned regions version other than the current one is planned against stored currencies, with a warning', async () => {

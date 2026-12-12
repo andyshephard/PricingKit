@@ -82,7 +82,8 @@ import {
 import { deleteBasePlanRegionPrice, getSubscription, updateBasePlanPrices } from '@/lib/google-play/subscriptions';
 import { deleteRegionPrice, getInAppProductRaw, updateInAppProductPrices } from '@/lib/google-play/products';
 import { convertRegionPrices, type ConvertRegionPricesResponse } from '@/lib/google-play/pricing';
-import { assertRegionCurrencies, explainInvalidCurrency, fetchLiveRegions, regionCurrencyMismatches, REGION_CURRENCY_CHANGED, type LiveRegions } from '@/lib/google-play/region-currencies';
+import { assertRegionCurrencies, fetchLiveRegions, regionCurrencyMismatches, REGION_CURRENCY_CHANGED, type LiveRegions } from '@/lib/google-play/region-currencies';
+import { explainPlayPriceRefusal } from '@/lib/google-play/price-range';
 import { ApiError, getErrorStatus } from '@/lib/utils/api-error';
 import { isBudgetExceeded, type RequestBudget } from '@/lib/utils/request-budget';
 
@@ -632,9 +633,9 @@ export class PlayAdapter implements PlatformAdapter {
         const partial = (error as { partialResponse?: Record<string, unknown> }).partialResponse;
         Object.assign(error, { partialResponse: { ...partial, ...record } });
       }
-      // Google's raw "Invalid currency for region code AR ..." names the region instead, keeping what was
+      // Google's raw "Invalid currency for region code AR ..." or out-of-range price refusal names the region instead, keeping what was
       // sent and the client's attempt count (toOpError reads attempts one cause deep: a retried write is never "refused")
-      const explained = explainInvalidCurrency(error);
+      const explained = explainPlayPriceRefusal(error);
       if (explained !== error) {
         const { partialResponse, attempts } = (error ?? {}) as { partialResponse?: unknown; attempts?: unknown };
         if (partialResponse) Object.assign(explained as object, { partialResponse });

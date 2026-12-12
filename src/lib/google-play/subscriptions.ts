@@ -1,7 +1,8 @@
 import { googlePlayFetch } from './client';
 import { ApiError } from '../utils/api-error';
 import { assertExpectedPrices } from './expected-prices';
-import { assertRegionCurrencies, explainInvalidCurrency, fetchLiveRegions, type LiveRegions } from './region-currencies';
+import { assertRegionCurrencies, fetchLiveRegions, type LiveRegions } from './region-currencies';
+import { explainPlayPriceRefusal } from './price-range';
 import type { RequestContext } from '../utils/request-budget';
 import type { TokenSource } from '../token-source';
 import type {
@@ -121,7 +122,7 @@ async function patchBasePlanRegionalConfigs(
       }
     );
   } catch (error) {
-    throw explainInvalidCurrency(error);
+    throw explainPlayPriceRefusal(error);
   }
 }
 
