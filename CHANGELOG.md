@@ -120,6 +120,7 @@ PricingKit has no tagged releases yet; everything below is on its way to `main`.
 
 ### Fixed
 
+- The offers docs said an offer plan spec's `percentOfCurrent` pricing may leave out `basis`, and that `snap` doesn't apply on Play, so specs written from them were refused. They now say what the spec requires: both `basis` and `snap`, for App Store and Play offers (`snap` has no effect on Play); only a rules file may leave `basis` out.
 - `pricingkit mcp` no longer crashes with a stack trace (`ERR_STREAM_PREMATURE_CLOSE`) when the MCP client goes away: it stops reading, lets tool calls already running (such as a `plan` writing its file) finish, and exits 0.
 - **`pricingkit plan --rules` no longer reports an App Store offer "in step" when it couldn't check some of its territories.** A territory the rule can't price (no readable base price, price points in another currency, no price point below the base) keeps its offer price as before, but is now listed as a `RULE_NOT_APPLICABLE` manual action naming it, so `plan` and `diff` exit 2 instead of 0 and say why.
 - **The same for Google Play offers.** A Play region the rule can't price (no base price there, no Play price for the target, an amount the currency can't hold) keeps its offer price as before, but is now listed as a `RULE_NOT_APPLICABLE` manual action naming it, so `pricingkit plan --rules` exits 2 instead of 0, and the offer is no longer shown as "in step" or "follows base automatically". Regions left out beyond the deviation threshold still fail the plan with exit 1.

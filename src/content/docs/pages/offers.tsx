@@ -87,8 +87,9 @@ pricingkit apply offers-plan.json --confirm <hash from diff>`}
           </li>
           <li>
             <code>basis</code>: <code>perPeriod</code> (current price x percent) or <code>totalOverDuration</code> (the price over the offer&apos;s whole
-            duration, for example a 1-year pay-up-front offer on a monthly plan is 12 x price x percent). Without a basis, pay-up-front offers use{' '}
-            <code>totalOverDuration</code>. A pay-up-front promotional offer&apos;s price is the total for its whole duration.
+            duration, for example a 1-year pay-up-front offer on a monthly plan is 12 x price x percent). An offer plan spec needs both{' '}
+            <code>basis</code> and <code>snap</code> (<code>nearest</code>, <code>floor</code> or <code>ceil</code>); only a rules file may leave{' '}
+            <code>basis</code> out. A pay-up-front promotional offer&apos;s price is the total for its whole duration.
           </li>
           <li>
             The preview flags a territory where the offer isn&apos;t below the current price, no price point fits, or snapping moves the price by more
@@ -229,8 +230,10 @@ pricingkit apply play-plan.json --confirm <hash>`}
           <li>
             <strong>Pricing:</strong> <code>play.relativeDiscount</code>, <code>play.absoluteDiscount</code> (<code>amounts</code> per region, in its
             currency), <code>fixed</code> (<code>prices</code> per region) or <code>percentOfCurrent</code> (each region&apos;s own base price times the
-            percent, prorated over the phase, made a valid price by Play&apos;s own price conversion and written as a fixed price). <code>snap</code>{' '}
-            doesn&apos;t apply on Play.
+            percent, made a valid price by Play&apos;s own price conversion and written as a fixed price). <code>basis</code> and <code>snap</code> are
+            still required. With <code>basis</code> <code>totalOverDuration</code> the price is prorated over the phase (phase duration / billing
+            period: a 1-month phase on a yearly base plan at 120 and 50% is 5); with <code>perPeriod</code> it isn&apos;t (60). A phase in weeks on a
+            base plan in months, or the reverse, needs <code>perPeriod</code>. <code>snap</code> has no effect on Play (it has no price ladder).
           </li>
           <li>
             <strong>Eligibility:</strong> <code>{'{ "type": "developerDetermined" }'}</code>,{' '}
