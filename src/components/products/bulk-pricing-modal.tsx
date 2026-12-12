@@ -170,13 +170,20 @@ export function BulkPricingModal({
     }
   }, [open, platform, productBaseTerritory, appPrice?.baseTerritory, userTouchedRegion]);
 
-  // Currency derived from selected base region.
+  // Google Play: each region's billing currency now (live, shared with the
+  // product page). A region Play moved to a new currency (AR: ARS -> USD) is
+  // flagged and priced in the new one, never the stored price's.
+  const liveCurrencies = useRegionCurrencies(platform === 'google').data?.currencies;
+  const googleLive = platform === 'google' ? liveCurrencies : undefined;
+
+  // Currency derived from selected base region: Apple's territory table; on
+  // Google Play the region's live billing currency, else the region table's.
   const baseCurrency = useMemo(() => {
     if (platform === 'apple') {
       return getTerritoryByAlpha3(baseRegion)?.currency || 'USD';
     }
-    return 'USD'; // Google base is always 'US' for now
-  }, [platform, baseRegion]);
+    return googleLive?.[baseRegion] || GOOGLE_PLAY_REGIONS.find((r) => r.code === baseRegion)?.currency || 'USD';
+  }, [platform, baseRegion, googleLive]);
 
   // Available USD tiers for Apple tier mode (Phase 1: USD only).
   const availableTiers = useMemo(() => {
@@ -200,9 +207,11 @@ export function BulkPricingModal({
       }
       return null;
     }
+    // Only a price in the base currency: a stored price in another one (JPY,
+    // or ARS for a region Play now bills in USD) would be read as baseCurrency
     const m = product.prices[baseRegion] as Money | undefined;
-    return m ? moneyToNumber(m) : null;
-  }, [product.prices, baseRegion, platform]);
+    return m && m.currencyCode === baseCurrency ? moneyToNumber(m) : null;
+  }, [product.prices, baseRegion, platform, baseCurrency]);
 
   const [basePrice, setBasePrice] = useState<string>(() => {
     const initial = product.defaultPrice ? moneyToNumber(product.defaultPrice) : null;
@@ -371,11 +380,6 @@ export function BulkPricingModal({
     return allRegions.map((r) => r.code);
   }, [allRegions]);
 
-  // Google Play: each region's billing currency now (live, shared with the
-  // product page). A region Play moved to a new currency (AR: ARS -> USD) is
-  // flagged and priced in the new one, never the stored price's.
-  const liveCurrencies = useRegionCurrencies(platform === 'google').data?.currencies;
-  const googleLive = platform === 'google' ? liveCurrencies : undefined;
   const currencyChanges = useMemo(() => storedCurrencyChanges(normalizedPrices, googleLive), [normalizedPrices, googleLive]);
   const changedTo = useMemo(() => new Map(currencyChanges.map((c) => [c.region, c.to])), [currencyChanges]);
 

@@ -27,6 +27,7 @@ const { ReviewDialog } = await import('@/components/pricing/review-dialog');
 const { Checkbox } = await import('@/components/ui/checkbox');
 const { TableCell, TableRow } = await import('@/components/ui/table');
 const { Button } = await import('@/components/ui/button');
+const { Select } = await import('@/components/ui/select');
 
 const product = {
   packageName: 'com.example.app',
@@ -100,5 +101,65 @@ describe('BulkPricingModal (Google Play): a region Play moved to a new currency'
     expect(toast.error.mock.calls[0][0]).toBe('Select AR: Google Play refuses this update until it has a price in the new currency');
     expect(toast.error.mock.calls[0][1]).toEqual({ description: 'AR: billing now in USD (was ARS 9999)' });
     expect(review(harness.tree).props.open).toBe(false);
+  });
+});
+
+describe('BulkPricingModal (Google Play): base price follows the base region currency', () => {
+  beforeEach(() => {
+    apiFetch.mockReset();
+    apiFetch.mockResolvedValue({ ok: false, json: async () => ({ success: false }) });
+    regionCurrencies.mockReset();
+    regionCurrencies.mockReturnValue({ data: { currencies: { AR: 'USD' } } });
+  });
+
+  const jpProduct = {
+    ...product,
+    prices: { ...product.prices, JP: { currencyCode: 'JPY', units: '1200' } },
+  } satisfies InAppProduct;
+
+  async function openWith(p: InAppProduct) {
+    const harness = new Harness<Props>(BulkPricingModal, { product: p, open: true, onOpenChange: vi.fn() });
+    harness.render();
+    return harness.settle();
+  }
+
+  const baseRegionSelect = (tree: unknown) =>
+    find(tree, (el) => el.type === Select && findAll(el.props.children, (c) => (c.props as { id?: string }).id === 'base-region').length > 0, 'base region select');
+  const basePriceInput = (tree: unknown) => find(tree, (el) => (el.props as { id?: string }).id === 'base-price', 'base price input');
+  const basePriceLabel = (tree: unknown) => find(tree, (el) => (el.props as { htmlFor?: string }).htmlFor === 'base-price', 'base price label');
+
+  async function chooseBase(p: InAppProduct, region: string) {
+    const harness = await openWith(p);
+    harness.act(() => (baseRegionSelect(harness.tree).props.onValueChange as (v: string) => void)(region));
+    await harness.settle();
+    return harness;
+  }
+
+  it('prefills the US price in USD by default', async () => {
+    const { tree } = await openWith(jpProduct);
+    expect(basePriceInput(tree).props.value).toBe('4.99');
+    expect(textOf(basePriceLabel(tree))).toBe('Base Price (USD — US)');
+  });
+
+  it('JP: the base currency is JPY and the JPY price is prefilled as JPY', async () => {
+    const harness = await chooseBase(jpProduct, 'JP');
+    expect(textOf(basePriceLabel(harness.tree))).toBe('Base Price (JPY — JP)');
+    expect(basePriceInput(harness.tree).props.value).toBe('1200');
+  });
+
+  it('AR: Play bills USD now, so the stored ARS price is not prefilled', async () => {
+    const harness = await chooseBase(product, 'AR');
+    expect(textOf(basePriceLabel(harness.tree))).toBe('Base Price (USD — AR)');
+    expect(basePriceInput(harness.tree).props.value).toBe('');
+  });
+
+  it('without live currencies: the region table currency (JP: JPY; AR: USD, so no ARS prefill)', async () => {
+    regionCurrencies.mockReturnValue({ data: undefined });
+    const jp = await chooseBase(jpProduct, 'JP');
+    expect(textOf(basePriceLabel(jp.tree))).toBe('Base Price (JPY — JP)');
+    expect(basePriceInput(jp.tree).props.value).toBe('1200');
+    const ar = await chooseBase(product, 'AR');
+    expect(textOf(basePriceLabel(ar.tree))).toBe('Base Price (USD — AR)');
+    expect(basePriceInput(ar.tree).props.value).toBe('');
   });
 });
