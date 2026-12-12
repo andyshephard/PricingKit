@@ -145,8 +145,11 @@ export class BrowserKeys {
   /**
    * Correct for a wrong local clock: tokens are signed at local time plus
    * this offset. Changing it drops cached tokens, which were signed with the
-   * old time. An offset over MAX_CLOCK_OFFSET_MS (10 minutes) is kept but
-   * makes signing fail with BrowserKeyError 'clock' until it is corrected.
+   * old time. An offset over MAX_CLOCK_OFFSET_MS (10 minutes) makes the next
+   * signing fail with BrowserKeyError 'clock' and is then dropped, so the
+   * attempt after that signs at local time: once the person fixes the clock
+   * it works without a reload, and if the clock is still wrong the server's
+   * precheck measures it again.
    */
   setClockOffsetMs(ms: number): void {
     const next = clampOffset(ms);
@@ -200,7 +203,9 @@ export class BrowserKeys {
   }
 
   private stagingInstance(): BrowserKeys {
-    return new BrowserKeys({ store: new MemoryKeyStore(), fetch: this.fetchFn, clock: this.baseClock, clockOffsetMs: this.clockOffsetMs });
+    // An out-of-range correction would only make the staged key refuse to sign (see token())
+    const clockOffsetMs = Math.abs(this.clockOffsetMs) > MAX_CLOCK_OFFSET_MS ? 0 : this.clockOffsetMs;
+    return new BrowserKeys({ store: new MemoryKeyStore(), fetch: this.fetchFn, clock: this.baseClock, clockOffsetMs });
   }
 
   private async commitFrom(staged: BrowserKeys, platform: KeyPlatform): Promise<KeyInfo> {
@@ -290,7 +295,12 @@ export class BrowserKeys {
    * which throws not_connected when there is none.
    */
   private async token(platform: KeyPlatform, options: TokenOptions, make: () => Promise<CachedToken>): Promise<string> {
-    if (Math.abs(this.clockOffsetMs) > MAX_CLOCK_OFFSET_MS) throw clockError();
+    if (Math.abs(this.clockOffsetMs) > MAX_CLOCK_OFFSET_MS) {
+      // Report it once, then drop it: nothing else would reset it without a
+      // server 401, and no request is sent while signing is refused
+      this.setClockOffsetMs(0);
+      throw clockError();
+    }
     for (let attempt = 0; attempt < 2; attempt++) {
       const version = this.versions[platform];
       const token = await this.slots[platform].get(make, options);

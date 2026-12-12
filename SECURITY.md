@@ -87,7 +87,11 @@ Other data:
   set through `OPEN_EXCHANGE_RATES_APP_ID` is never returned to clients.
 - The selected app (bundle ID or package name) and a list of recently used apps are kept in
   this browser's local storage. They aren't secret.
-- The connect checks (`/api/apple/auth`, `/api/auth`) are rate limited per server instance.
+- The server adds no request limit of its own to the store routes, the connect checks
+  included: the stores' own rate limits are the brake. A per-instance counter can't tell
+  visitors apart, so anyone could use it up and lock everyone else out of Connect. An
+  operator who wants a per-visitor limit sets a Cloudflare rate-limiting rule (or the
+  equivalent at a proxy that sets a trustworthy client IP).
 - The public endpoints (`/api/ppp`, `/api/exchange-rates`, `/index-checker`) need no
   sign-in. Forcing an upstream refresh with `?refresh=true` needs a store token header
   (`403` otherwise). That is a speed bump, not authentication: a refresh never spends the

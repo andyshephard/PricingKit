@@ -1,7 +1,15 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { isReviewStale, selectedRegionPrices, selectedTierTargets, takeReviewSnapshot } from '../review-snapshot';
+import {
+  describeResolvedMismatch,
+  isReviewStale,
+  RESOLVED_MISMATCH_MESSAGE,
+  resolvedMismatches,
+  selectedRegionPrices,
+  selectedTierTargets,
+  takeReviewSnapshot,
+} from '../review-snapshot';
 
 const money = (currencyCode: string, units: string, nanos = 0) => ({ currencyCode, units, nanos });
 
@@ -78,5 +86,67 @@ describe('bulk pricing dialogs apply the snapshot', () => {
     // Never rebuilt from the live preview or selection
     expect(body).not.toMatch(/previewPrices|selectedRegions|filterApplicablePrices/);
     expect(source).toContain('applyDisabled={reviewStale}');
+  });
+});
+
+describe('resolvedMismatches: Apply writes only the reviewed App Store prices', () => {
+  const reviewed = { US: { targetPrice: 9.99, currency: 'USD' }, JP: { targetPrice: 1500, currency: 'JPY' } };
+
+  it('accepts points equal to the review at the currency scale, in the same currency', () => {
+    expect(
+      resolvedMismatches(reviewed, {
+        US: { pricePointId: 'a', tierPrice: 9.99, customerPrice: '9.990', currency: 'USD' },
+        JP: { pricePointId: 'b', tierPrice: 1500, customerPrice: '1500.0', currency: 'JPY' },
+      })
+    ).toEqual([]);
+  });
+
+  it("flags a stale ladder: the closest live point isn't the reviewed price", () => {
+    const m = resolvedMismatches(reviewed, { US: { pricePointId: 'a', tierPrice: 10.49, customerPrice: '10.49', currency: 'USD' } });
+    expect(m.map(describeResolvedMismatch)).toEqual(["US: reviewed USD 9.99, Apple's price point is USD 10.49"]);
+  });
+
+  it('flags a point in another currency, even with the same number', () => {
+    const m = resolvedMismatches({ BG: { targetPrice: 9.99, currency: 'BGN' } }, { BG: { pricePointId: 'a', tierPrice: 9.99, customerPrice: '9.99', currency: 'EUR' } });
+    expect(m.map(describeResolvedMismatch)).toEqual(["BG: reviewed BGN 9.99, Apple's price point is EUR 9.99"]);
+  });
+
+  it('flags a resolved territory the review never showed', () => {
+    const m = resolvedMismatches(reviewed, { GB: { pricePointId: 'a', tierPrice: 7.99, customerPrice: '7.99', currency: 'GBP' } });
+    expect(m.map(describeResolvedMismatch)).toEqual(['GB: not in the review']);
+  });
+
+  it('falls back to tierPrice and the reviewed currency for a response without them', () => {
+    expect(resolvedMismatches(reviewed, { US: { pricePointId: 'a', tierPrice: 9.99 } })).toEqual([]);
+    expect(resolvedMismatches(reviewed, { US: { pricePointId: 'a', tierPrice: 9.98 } })).toHaveLength(1);
+  });
+
+  // The reviewed target comes from the built-in tier table, so a fresh review
+  // gives the same price and Apply refuses again: only deselecting helps
+  it('tells the user to deselect the territories, not to review again', () => {
+    expect(RESOLVED_MISMATCH_MESSAGE).toMatch(/deselect/i);
+    expect(RESOLVED_MISMATCH_MESSAGE).not.toMatch(/review again/i);
+  });
+});
+
+describe('App Store subscription dialog', () => {
+  const source = readFileSync(join(__dirname, '../..', 'subscriptions/apple-subscription-bulk-pricing-modal.tsx'), 'utf8');
+
+  it('executeApply sends no PATCH when a resolved price point differs from the review', () => {
+    const start = source.indexOf('const executeApply = async () => {');
+    const body = source.slice(start, source.indexOf('\n  };\n', start));
+    const check = body.indexOf('resolvedMismatches(snapshot.prices, resolved)');
+    expect(check).toBeGreaterThan(body.indexOf('resolveMutation.mutateAsync'));
+    expect(check).toBeLessThan(body.indexOf('updateMutation.mutateAsync'));
+    const guard = body.indexOf('if (mismatches.length > 0) {', check);
+    expect(guard).toBeGreaterThan(check);
+    expect(body.slice(guard, body.indexOf('\n      }\n', guard))).toMatch(/\n\s*return;$/);
+  });
+
+  it("prices each territory in Apple's live currency, territories.ts only as a fallback", () => {
+    const start = source.indexOf('const actualCurrencies = useMemo(');
+    const body = source.slice(start, source.indexOf('}, [', start));
+    expect(body).toContain('subscription.prices');
+    expect(body).toContain('regionPriceCurrency(territory.alpha2, live, territory.currency)');
   });
 });

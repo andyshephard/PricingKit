@@ -49,6 +49,14 @@ import {
   useDeleteBasePlanRegionPrice,
 } from '@/hooks/use-subscriptions';
 import { SubscriptionBulkPricingModal } from './bulk-pricing-modal';
+import { useRegionCurrencies } from '@/hooks/use-region-currencies';
+import { RegionCurrencyBadge, RegionCurrencyNotice } from '@/components/pricing/region-currency-notice';
+import { regionPriceCurrency, storedCurrencyChanges } from '@/components/pricing/region-currency';
+
+/** The stored price of each region of a base plan */
+function storedPrices(basePlan: BasePlan): Record<string, Money | undefined> {
+  return Object.fromEntries((basePlan.regionalConfigs ?? []).map((c) => [c.regionCode, c.price]));
+}
 
 // Convert ISO 8601 duration to human-readable format
 function formatBillingPeriod(duration: string): string {
@@ -111,7 +119,9 @@ function BasePlanPricingSection({
   const setBulkPricingOpen = onBulkPricingOpenChange ?? setBulkPricingOpenState;
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
 
-  const deleteMutation = useDeleteBasePlanRegionPrice();
+  const deleteMutation = useDeleteBasePlanRegionPrice('google');
+  // Google Play's billing currency per region now (shared query with the editor)
+  const liveCurrencies = useRegionCurrencies().data?.currencies;
 
   const currentConfigs = useMemo(() => {
     const configs = new Map<string, RegionalBasePlanConfig>();
@@ -162,6 +172,7 @@ function BasePlanPricingSection({
 
   return (
     <div className="space-y-4">
+      <RegionCurrencyNotice prices={storedPrices(basePlan)} currencies={liveCurrencies} />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <Globe className="h-4 w-4 text-muted-foreground" />
@@ -241,6 +252,14 @@ function BasePlanPricingSection({
                       <span className="text-xs text-muted-foreground">
                         {displayPrice.currencyCode}
                       </span>
+                      {pendingChange?.oldPrice && pendingChange.oldPrice.currencyCode !== pendingChange.newPrice.currencyCode && (
+                        <Badge variant="outline" className="border-warn-border bg-warn text-warn-foreground text-xs">
+                          Currency change: {pendingChange.oldPrice.currencyCode} to {pendingChange.newPrice.currencyCode}
+                        </Badge>
+                      )}
+                      {!pendingChange && config.price?.currencyCode && liveCurrencies?.[regionCode] && liveCurrencies[regionCode] !== config.price.currencyCode && (
+                        <RegionCurrencyBadge to={liveCurrencies[regionCode]} />
+                      )}
                       {pendingChange && (
                         <Button
                           variant="ghost"
@@ -368,6 +387,7 @@ export function BasePlanEditor({ subscription, bulkPricingPlanId, onBulkPricingP
 
   // BasePlanEditor is Google-only (Apple uses apple-subscription-pricing-editor).
   const updateMutation = useUpdateBasePlanPrices('google');
+  const liveCurrencies = useRegionCurrencies().data?.currencies;
 
   const handlePriceChange = (
     basePlanId: string,
@@ -388,7 +408,8 @@ export function BasePlanEditor({ subscription, bulkPricingPlanId, onBulkPricingP
     );
 
     const oldPrice = existingConfig?.price || null;
-    const newPrice = parseMoney(numValue, region.currency);
+    // Priced in the currency Play bills the region in now (the built-in table is the fallback)
+    const newPrice = parseMoney(numValue, regionPriceCurrency(regionCode, liveCurrencies, region.currency));
 
     setAllChanges((prev) => {
       const newChanges = new Map(prev);
@@ -420,7 +441,7 @@ export function BasePlanEditor({ subscription, bulkPricingPlanId, onBulkPricingP
       planChanges.changes.set(regionCode, {
         regionCode,
         oldPrice: null,
-        newPrice: parseMoney(0, region.currency),
+        newPrice: parseMoney(0, regionPriceCurrency(regionCode, liveCurrencies, region.currency)),
         isNew: true,
       });
       newChanges.set(basePlanId, planChanges);
@@ -552,6 +573,9 @@ export function BasePlanEditor({ subscription, bulkPricingPlanId, onBulkPricingP
                     <Badge variant="warning">
                       {planChanges.changes.size} changes
                     </Badge>
+                  )}
+                  {storedCurrencyChanges(storedPrices(basePlan), liveCurrencies).length > 0 && (
+                    <Badge variant="warning">Billing currency changed</Badge>
                   )}
                 </div>
               </AccordionTrigger>

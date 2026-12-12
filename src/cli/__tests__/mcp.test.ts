@@ -140,6 +140,11 @@ describe('MCP tools', () => {
     const other = await tool('apply_command', { plan: 'other.json', resume: 'del.run.json' });
     expect(other.isError).toBe(true);
     expect(other.content[0].text).toMatch(/^resume: /);
+    // ...without either plan's confirm hash (the refusal names both hashes before masking)
+    const otherHash = changeSetHash(parseChangeSet(readFileSync(join(tmp.dir, 'other.json'), 'utf8')));
+    expect(other.content[0].text).not.toContain(otherHash);
+    expect(other.content[0].text).not.toContain(hash);
+    expect(other.content[0].text).not.toMatch(/[0-9a-f]{32}/);
   });
 
   it('refuses apply, unknown arguments, flag injection and paths outside the working directory', async () => {
@@ -268,6 +273,20 @@ describe('MCP hash masking', () => {
 });
 
 describe('MCP notifications and output files', () => {
+  it("masks hash-shaped runs in the server's own stderr tee too", async () => {
+    const logged: string[] = [];
+    server = new McpServer({ cwd: tmp.dir, env, log: (t) => logged.push(t) });
+    const digest = 'ab'.repeat(16);
+    const fake = appleApiRequest.getMockImplementation()!;
+    appleApiRequest.mockImplementation((...args: unknown[]) => {
+      console.error(`upstream said ${digest}`);
+      return fake(...args);
+    });
+    await tool('offers', { bundleId: BUNDLE, subscription: A });
+    expect(logged.join('')).toMatch(/upstream said \[run "pricingkit diff" yourself/);
+    expect(logged.join('')).not.toContain(digest);
+  });
+
   it('refuses a plan sent as a notification (no answer would say it wrote a file); read-only tools still run', async () => {
     const logged: string[] = [];
     server = new McpServer({ cwd: tmp.dir, env, log: (t) => logged.push(t) });
@@ -365,6 +384,27 @@ describe('MCP stdio transport', () => {
     broken.end();
     await expect(stopped).resolves.toBeUndefined();
     expect(logged.join('')).toMatch(/output closed \(EPIPE\)/);
+  });
+
+  it('treats an input destroyed mid-stream (main() on EPIPE) as end of input and drains in-flight calls', async () => {
+    const input = new PassThrough();
+    const out: string[] = [];
+    const done = serveMcp({ cwd: tmp.dir, env, input, output: (line) => out.push(line) });
+    input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'diff', arguments: { plan: 'nope.json' } } })}\n`);
+    // Let the loop pick the line up, then destroy as main() does when stdout errors
+    await new Promise((resolve) => setImmediate(resolve));
+    input.write('{"jsonrpc":"2.0","id":2,"method":"pi'); // a partial line, never handled
+    input.destroy();
+    await expect(done).resolves.toBeUndefined();
+    // The in-flight call finished before serveMcp resolved
+    expect(out.map((l) => JSON.parse(l))).toEqual([expect.objectContaining({ id: 1, result: expect.objectContaining({ isError: true }) })]);
+  });
+
+  it('still rejects on an input error that is not a close', async () => {
+    const input = new PassThrough();
+    const done = serveMcp({ cwd: tmp.dir, env, input, output: () => {} });
+    input.destroy(Object.assign(new Error('read EIO'), { code: 'EIO' }));
+    await expect(done).rejects.toThrow('read EIO');
   });
 });
 
