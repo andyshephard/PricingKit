@@ -336,8 +336,11 @@ export async function planWorkspaceCommand(ctx: CommandContext, workspacePath: s
   }
   if (parity) {
     text.push('', formatParityReport(parity));
-    changes ||= !parity.inParity;
+    // Same outcomes as `parity`: a gap is something to change (2); a parity that couldn't be
+    // checked is an error (1) unless the plans have changes, which keep 2 (board decision, PRI-34)
+    changes ||= parity.status === 'gaps';
   }
+  const parityUnchecked = parity?.status === 'notChecked';
   const index = buildWorkspacePlan({ createdAt, ...(loaded.workspace.description ? { description: loaded.workspace.description } : {}), plans: entries, ...(parity ? { parity } : {}) });
   const indexPath = join(outDir, WORKSPACE_PLAN_INDEX);
   const writtenIndex = await writeOutputFile(ctx, indexPath, serializeWorkspacePlan(index));
@@ -356,7 +359,7 @@ export async function planWorkspaceCommand(ctx: CommandContext, workspacePath: s
   );
   const csv = [...results.values()].flatMap((r) => r.csv);
   return {
-    exitCode: failed ? EXIT_ERROR : changes ? EXIT_CHANGES : EXIT_OK,
+    exitCode: failed ? EXIT_ERROR : changes ? EXIT_CHANGES : parityUnchecked ? EXIT_ERROR : EXIT_OK,
     json: { workspacePlan: index, plans, ...(csv.length > 0 ? { csvImport: csv } : {}) },
     text: text.join('\n'),
   };

@@ -120,6 +120,7 @@ PricingKit has no tagged releases yet; everything below is on its way to `main`.
 
 ### Fixed
 
+- **`plan --workspace` no longer reports an unchecked parity as a gap.** When the plans change nothing and the planned parity is NOT CHECKED (a territory unreadable, billed in different currencies, or nothing priced on both stores), it now exits 1 like `pricingkit parity --workspace`, not 2.
 - The bulk pricing dialog of a Google Play in-app product took its base price as USD whatever base region was chosen, and prefilled it from that region's stored price in any currency: base region JP filled in a JPY 1200 price as USD 1200, and AR its old ARS 9999. The base price is now in the base region's billing currency (Play's live one, else the region table's), as in the base plan dialog, and is prefilled only from a stored price in that currency.
 - The offers docs said an offer plan spec's `percentOfCurrent` pricing may leave out `basis`, and that `snap` doesn't apply on Play, so specs written from them were refused. They now say what the spec requires: both `basis` and `snap`, for App Store and Play offers (`snap` has no effect on Play); only a rules file may leave `basis` out.
 - `pricingkit mcp` no longer crashes with a stack trace (`ERR_STREAM_PREMATURE_CLOSE`) when the MCP client goes away: it stops reading, lets tool calls already running (such as a `plan` writing its file) finish, and exits 0.
