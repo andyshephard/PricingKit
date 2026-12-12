@@ -243,7 +243,10 @@ pricingkit apply plan.json --confirm <hash from diff> --allow-base-prices`}
           </li>
           <li>
             <code>--budget &lt;n&gt;</code> caps the store requests one run may send (default 1000, leaving room within App Store Connect&apos;s 3600
-            per hour for anything else using the same key). A spent budget stops the run with an error rather than a partial result.
+            per hour for anything else using the same key). A spent budget stops the command with an error. Read-only commands then print no
+            partial result. <code>apply</code> stops before the next op it can&apos;t finish within the budget: the ops already sent stay applied
+            and the run log records them, so continue with <code>apply --resume &lt;run.json&gt;</code> (a workspace plan:{' '}
+            <code>--resume-runs</code>) rather than planning again.
           </li>
           <li>
             Plan text, store messages and errors are printed as text: control characters, escape sequences, direction overrides and zero-width
@@ -261,7 +264,13 @@ pricingkit apply plan.json --confirm <hash from diff> --allow-base-prices`}
           head={['Code', 'Meaning']}
           rows={[
             [<code key="k">0</code>, <>OK. For <code>plan</code> and <code>diff</code>: no changes. For <code>parity</code>: every compared territory is in parity.</>],
-            [<code key="k">1</code>, 'Error: bad arguments, an invalid spec or plan, missing credentials, a store error, or a spent request budget.'],
+            [
+              <code key="k">1</code>,
+              <>
+                Error: bad arguments, an invalid spec or plan, missing credentials, a store error, or a spent request budget. Also, for{' '}
+                <code>parity</code> and for <code>plan --workspace</code> when its plans change nothing, a parity that couldn&apos;t be checked (NOT CHECKED).
+              </>,
+            ],
             [
               <code key="k">2</code>,
               <>
@@ -463,7 +472,7 @@ parity:
           <p>
             <code>plan --workspace</code> writes an ordinary plan per app (<code>&lt;id&gt;.json</code>: its spec and rules) and one per offer plan spec
             (<code>&lt;id&gt;.offers.json</code>), plus <code>workspace-plan.json</code>, an index listing them in apply order with each plan&apos;s app
-            and hash and one workspace hash over them all.
+            and hash and one workspace hash over them all. So no app may have the id <code>workspace-plan</code>: the workspace is refused.
           </p>
           <p>
             Every safety check PricingKit has is per plan and per app: a plan&apos;s hash covers its app, <code>apply</code> builds the adapter for that
@@ -478,8 +487,10 @@ parity:
               next to it); <code>--force</code> replaces them. One request budget covers the whole run.
             </li>
             <li>
-              Planning again into the same <code>--out-dir</code> needs <code>--force</code>; earlier run logs and undo plans are moved aside to{' '}
-              <code>&lt;file&gt;.stale-&lt;timestamp&gt;</code>, never deleted.
+              Planning again into the same <code>--out-dir</code> needs <code>--force</code>; an earlier plan with a run log or undo plan is moved
+              aside together with them (and the earlier index), under one stamp: <code>&lt;id&gt;.stale-&lt;timestamp&gt;.json</code>,{' '}
+              <code>&lt;id&gt;.stale-&lt;timestamp&gt;.run.json</code>, never deleted. The output prints the <code>pricingkit undo</code> line for
+              each moved run.
             </li>
             <li>
               <code>undo --workspace-plan &lt;index&gt;</code> writes an undo plan per applied plan, newest first, and <code>&lt;index&gt;.undo.json</code>{' '}
