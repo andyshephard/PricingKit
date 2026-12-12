@@ -1,13 +1,19 @@
 import { NextResponse } from 'next/server';
 import { ApiError } from '@/lib/utils/api-error';
 import { REGION_CURRENCY_CHANGED } from '@/lib/google-play/region-currencies';
+import { PRICE_OUT_OF_RANGE } from '@/lib/google-play/price-range';
 
-/** Refusals the Google write helpers raise themselves before sending anything; their messages are ours and safe to show */
-const OWN_REFUSALS = new Set([REGION_CURRENCY_CHANGED, 'NO_REGIONS_VERSION']);
+/**
+ * Refusals the Google write helpers raise themselves (before sending anything), or
+ * rewrite from Google's own (PRICE_OUT_OF_RANGE quotes Google's capped message);
+ * safe to show
+ */
+const OWN_REFUSALS = new Set([REGION_CURRENCY_CHANGED, 'NO_REGIONS_VERSION', PRICE_OUT_OF_RANGE]);
 
 /**
  * A Google price write that PricingKit refused before sending (a region whose
- * billing currency changed, no regions version) as JSON with its status and
+ * billing currency changed, no regions version) or that Google refused as out
+ * of a region's price range, as JSON with its status and
  * the regions concerned; undefined for any other error.
  */
 export function googleWriteRefusalResponse(error: unknown): NextResponse | undefined {

@@ -5,7 +5,8 @@ import type { TokenSource } from '../token-source';
 import { amountInCurrency, currencyScale, isZeroDecimalCurrency, roundDownToPriceEnding } from '../pricing/rounding';
 import { addDecimal, decimalFromNumber, decimalToMoney, divideDecimal, isNegativeDecimal, moneyToDecimal, multiplyDecimal } from '../pricing/decimal';
 import { assertExpectedPrices } from './expected-prices';
-import { assertRegionCurrencies, explainInvalidCurrency, fetchLiveRegions, type LiveRegions } from './region-currencies';
+import { assertRegionCurrencies, fetchLiveRegions, type LiveRegions } from './region-currencies';
+import { explainPlayPriceRefusal } from './price-range';
 import { ApiError } from '../utils/api-error';
 
 // Type for regional pricing config
@@ -367,7 +368,7 @@ async function patchPurchaseOptions(
       }
     );
   } catch (error) {
-    throw explainInvalidCurrency(error);
+    throw explainPlayPriceRefusal(error);
   }
 
   const converted = convertOneTimeProduct(response);

@@ -360,6 +360,26 @@ export const plans: DocPage = {
       ),
     },
     {
+      id: 'google-play-price-ranges',
+      title: 'Google Play\'s price ranges',
+      body: (
+        <>
+          <p>
+            Google Play accepts prices only within a range in each country. PricingKit doesn&apos;t check those ranges before sending: the Google
+            Play Developer API doesn&apos;t report them, and Google publishes them only in{' '}
+            <a href="https://support.google.com/googleplay/android-developer/table/3541286">Play Console help</a>. A strategy can therefore produce a
+            price Google Play refuses, for example a PPP price in a low-income country.
+          </p>
+          <p>
+            When Google Play refuses a price as out of range, PricingKit reports it as <code>PRICE_OUT_OF_RANGE</code> (422), naming the region
+            when Google does and quoting Google&apos;s own message. Google Play refuses the whole write, so nothing in that product or base plan
+            changes. This applies to the product and base plan editors, the bulk update (shown as the item&apos;s error) and{' '}
+            <code>pricingkit apply</code>, base prices and offers alike. Change that region&apos;s price, or leave the region out, and try again.
+          </p>
+        </>
+      ),
+    },
+    {
       id: 'base-prices-from-the-cli',
       title: 'Base prices from the CLI',
       body: (
