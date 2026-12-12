@@ -2,7 +2,7 @@
 // Framework-free (no Next.js / React imports, no network); part of the pricing core.
 import type { Money } from '../google-play/types';
 import { GOOGLE_PLAY_REGIONS, parseMoney } from '../google-play/types';
-import { getPricingIndexEntry, LOCAL_CURRENCIES } from './indexes/ppp';
+import { DEFAULT_PRICING_INDEX_ENTRY, getPricingIndexEntry, LOCAL_CURRENCIES, PRICING_INDEX } from './indexes/ppp';
 import { getBigMacMultiplier } from './indexes/big-mac';
 import { getNetflixMultiplier } from './indexes/netflix';
 import { FALLBACK_EXCHANGE_RATES } from './indexes/exchange-rates';
@@ -74,12 +74,29 @@ function isUsableRate(rate: number | undefined): rate is number {
   return rate !== undefined && Number.isFinite(rate) && rate > 0;
 }
 
-// Project convention: every index multiplier stays within [0.1, 2.0]
-export const MIN_MULTIPLIER = 0.1;
-export const MAX_MULTIPLIER = 2.0;
+/**
+ * Index figures are used as they are: a region's multiplier is
+ * index(region) / index(base region), never clamped or overridden. A region
+ * whose own figure relative to the US falls outside this range gets a warning
+ * (`suspectFigureWarning`), never a different price.
+ */
+export const SUSPECT_MULTIPLIER_RANGE = { min: 0.1, max: 2.0 } as const;
 
-function clampMultiplier(multiplier: number): number {
-  return Math.max(MIN_MULTIPLIER, Math.min(MAX_MULTIPLIER, multiplier));
+const INDEX_LABELS = { ppp: 'PPP', bigmac: 'Big Mac index', netflix: 'Netflix index' } as const;
+
+function suspectFigureWarning(regionCode: string, index: keyof typeof INDEX_LABELS, usRelative: number): string | undefined {
+  const { min, max } = SUSPECT_MULTIPLIER_RANGE;
+  if (Number.isFinite(usRelative) && usRelative >= min && usRelative <= max) return undefined;
+  const why =
+    index === 'ppp'
+      ? 'the figure may be off, for example if the currency moved a lot since the PPP data year'
+      : 'the figure may be off, for example if the currency moved a lot since the index was taken';
+  return `${regionCode}: ${INDEX_LABELS[index]} figure ${formatFigure(usRelative)}x the US level is outside ${min.toFixed(1)} to ${max.toFixed(1)}; ${why}. The price was not adjusted.`;
+}
+
+function formatFigure(value: number): string {
+  if (!Number.isFinite(value)) return String(value);
+  return value >= 0.01 ? value.toFixed(2) : value.toPrecision(2);
 }
 
 
@@ -218,6 +235,9 @@ export function calculateRegionalPrice(
   let calculatedPrice: number;
   let effectiveMultiplier: number = 1.0;
   let multiplierSource: CalculatedPrice['multiplierSource'] = 'direct';
+  // The region's own index figure relative to the US (checked for suspect values below)
+  let usRelativeFigure: number | undefined;
+  const figureWarnings: string[] = [];
 
   // Get Big Mac multiplier (from dynamic data or static, using alpha-2 for lookup)
   const bigMacMultiplier = dynamicEntry?.bigMacMultiplier ?? getBigMacMultiplier(alpha2Code);
@@ -272,9 +292,10 @@ export function calculateRegionalPrice(
           // multiplier denominator; keep the live OER rate for the final output
           // conversion so the displayed price tracks today's market.
           const rawRealMultiplier = pppConversionFactor / localExchangeRate;
-          effectiveMultiplier = clampMultiplier(rawRealMultiplier / baseRealMultiplier);
+          effectiveMultiplier = rawRealMultiplier / baseRealMultiplier;
           calculatedPrice = baseUsdPrice * effectiveMultiplier * exchangeRate;
           multiplierSource = dynamicEntry?.source ?? 'world-bank';
+          usRelativeFigure = rawRealMultiplier;
         } else {
           // Billing currency differs from local currency
           if (!hasLocalExchangeRate) {
@@ -282,24 +303,14 @@ export function calculateRegionalPrice(
             effectiveMultiplier = pppMultiplier / basePppMultiplier;
             calculatedPrice = baseUsdPrice * effectiveMultiplier * exchangeRate;
             multiplierSource = 'static';
+            usRelativeFigure = pppMultiplier;
           } else {
-            const pppPriceInLocal = baseUsdPrice * pppConversionFactor;
-            const pppPriceInUsd = pppPriceInLocal / localExchangeRate;
-            const rawRealMultiplier = pppPriceInUsd / baseUsdPrice;
-
-            effectiveMultiplier = clampMultiplier(rawRealMultiplier / baseRealMultiplier);
-
-            // For hyperinflation countries where PPP produces HIGHER prices than base,
-            // use a low default multiplier to make apps affordable.
-            if (effectiveMultiplier > 1.0 && rawRealMultiplier > 1.0) {
-              const affordabilityMultiplier = 0.25;
-              effectiveMultiplier = affordabilityMultiplier;
-              calculatedPrice = baseUsdPrice * effectiveMultiplier * exchangeRate;
-              multiplierSource = 'static';
-            } else {
-              calculatedPrice = baseUsdPrice * effectiveMultiplier * exchangeRate;
-              multiplierSource = dynamicEntry?.source ?? 'world-bank';
-            }
+            // The PPP price in the local currency, converted to USD at the market rate
+            const rawRealMultiplier = pppConversionFactor / localExchangeRate;
+            effectiveMultiplier = rawRealMultiplier / baseRealMultiplier;
+            calculatedPrice = baseUsdPrice * effectiveMultiplier * exchangeRate;
+            multiplierSource = dynamicEntry?.source ?? 'world-bank';
+            usRelativeFigure = rawRealMultiplier;
           }
         }
       } else {
@@ -307,6 +318,17 @@ export function calculateRegionalPrice(
         effectiveMultiplier = pppMultiplier / basePppMultiplier;
         calculatedPrice = baseUsdPrice * effectiveMultiplier * exchangeRate;
         multiplierSource = 'static';
+        usRelativeFigure = pppMultiplier;
+        if (dynamicEntry === undefined && !Object.hasOwn(PRICING_INDEX, alpha2Code)) {
+          figureWarnings.push(
+            `${regionCode}: no PPP figure in the built-in index; the default multiplier ${DEFAULT_PRICING_INDEX_ENTRY.pppMultiplier} was used. Check this price.`
+          );
+        }
+      }
+      if (dynamicEntry?.pppStale) {
+        figureWarnings.push(
+          `${regionCode}: PPP data${dynamicEntry.pppYear !== undefined ? ` from ${dynamicEntry.pppYear}` : ''} is older than the staleness limit; the price may be off if prices or the currency moved since.`
+        );
       }
       break;
     case 'bigmac':
@@ -314,12 +336,14 @@ export function calculateRegionalPrice(
       effectiveMultiplier = bigMacMultiplier / baseBigMacMultiplier;
       calculatedPrice = baseUsdPrice * effectiveMultiplier * exchangeRate;
       multiplierSource = 'big-mac';
+      usRelativeFigure = bigMacMultiplier;
       break;
     case 'netflix':
       // Netflix Price Index strategy: use multiplier normalized to base region
       effectiveMultiplier = netflixMultiplier / baseNetflixMultiplier;
       calculatedPrice = baseUsdPrice * effectiveMultiplier * exchangeRate;
       multiplierSource = 'netflix';
+      usRelativeFigure = netflixMultiplier;
       break;
     case 'custom':
       // Use provided custom multiplier with exchange rate
@@ -346,7 +370,11 @@ export function calculateRegionalPrice(
   // Never for custom: the user's own table is the price they asked for (PRI-43).
   const minPriceLocalCurrency = getLocalCurrencyForRegion(alpha2Code);
   let adjustedMinPrice: number | undefined = strategy === 'custom' ? undefined : minPrice;
-  const warnings: string[] = [];
+  const warnings: string[] = [...figureWarnings];
+  if (usRelativeFigure !== undefined && (strategy === 'ppp' || strategy === 'bigmac' || strategy === 'netflix')) {
+    const suspect = suspectFigureWarning(regionCode, strategy, usRelativeFigure);
+    if (suspect) warnings.push(suspect);
+  }
 
   if (adjustedMinPrice !== undefined && currencyCode !== minPriceLocalCurrency) {
     // Convert minPrice from local currency to billing currency

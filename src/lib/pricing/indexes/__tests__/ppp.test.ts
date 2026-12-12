@@ -34,10 +34,11 @@ describe('PRICING_INDEX', () => {
     }
   });
 
-  it('every pppMultiplier is in the documented [0.1, 2.0] range', () => {
+  it('every pppMultiplier is a positive figure, none sitting at the old clamp limits', () => {
+    // 0.10 and 2.00 were clamped values, not World Bank figures (PRI-26)
     for (const [code, entry] of Object.entries(PRICING_INDEX)) {
-      expect(entry.pppMultiplier, code).toBeGreaterThanOrEqual(0.1);
-      expect(entry.pppMultiplier, code).toBeLessThanOrEqual(2.0);
+      expect(Number.isFinite(entry.pppMultiplier) && entry.pppMultiplier > 0, code).toBe(true);
+      expect([0.1, 2.0], code).not.toContain(entry.pppMultiplier);
     }
   });
 

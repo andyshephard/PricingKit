@@ -695,7 +695,7 @@ export function SubscriptionBulkPricingModal({
                     <p className="font-medium">PPP-Adjusted (Recommended)</p>
                     <p className="text-xs text-muted-foreground">
                       Lower prices for lower-income regions based on World Bank purchasing power parity data.
-                      Hyperinflation regions automatically receive reduced prices for affordability.
+                      Figures are used as they are; a region whose figure looks off gets a warning, never a different price.
                     </p>
                     {pppMetadata && pppMetadata.worldBankRegions > 0 && (
                       <p className="text-xs text-muted-foreground mt-1">

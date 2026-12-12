@@ -60,7 +60,7 @@ export const REFERENCE_DATA: Record<Exclude<ReferenceDataId, 'exchangeRates'>, R
   ppp: {
     id: 'ppp',
     label: 'PPP index (World Bank PA.NUS.PPP, static)',
-    source: 'src/lib/pricing/indexes/ppp.ts, synced from the World Bank API on 2026-02-01',
+    source: 'src/lib/pricing/indexes/ppp.ts, synced from the World Bank API on 2026-02-01; SL, LR and SO corrected and VE removed on 2026-12-12',
     asOf: '2024-12-31',
     dataYear: 2024,
     caveat: 'the snapshot did not record each country\'s data year; 2024 (the latest year the World Bank published at the sync date) is assumed',

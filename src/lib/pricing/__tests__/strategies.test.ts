@@ -110,9 +110,8 @@ describe('calculateRegionalPrice — PPP strategy, US base', () => {
 });
 
 describe('calculateRegionalPrice — PPP strategy, mixed billing/local currency', () => {
-  it('AR billed in USD: hyperinflation override → 0.25 affordability multiplier', () => {
-    // AR pppFactor = 400, marketRate = 100 → pppPriceInUsd = 49.99 × 400 / 100 = $199.96
-    // Exceeds baseUsdPrice ($49.99) → override fires
+  it('AR billed in USD: the World Bank figure is used as it is (no affordability override), with a warning', () => {
+    // AR pppFactor = 400, marketRate = 100 → US-relative figure 4.0 (outside 0.1 to 2.0)
     const result = calculateRegionalPrice(
       49.99,
       'AR',
@@ -124,10 +123,10 @@ describe('calculateRegionalPrice — PPP strategy, mixed billing/local currency'
       TEST_EXCHANGE_RATES
     );
     expect(result.currencyCode).toBe('USD');
-    // 49.99 × 0.25 × 1.0 (USD billing rate) = $12.4975
-    expect(result.rawPrice).toBeCloseTo(49.99 * 0.25, 2);
-    expect(result.multiplier).toBe(0.25);
-    expect(result.multiplierSource).toBe('static');
+    expect(result.multiplier).toBeCloseTo(4.0, 6);
+    expect(result.rawPrice).toBeCloseTo(49.99 * 4.0, 2);
+    expect(result.multiplierSource).toBe('world-bank');
+    expect(result.warnings).toEqual([expect.stringMatching(/^AR: PPP figure 4\.00x the US level is outside 0\.1 to 2\.0; .*The price was not adjusted\.$/)]);
   });
 });
 
@@ -741,10 +740,43 @@ describe('calculateRegionalPrice — missing exchange rate', () => {
   });
 });
 
-describe('calculateRegionalPrice — dynamic PPP multiplier clamp', () => {
+describe('calculateRegionalPrice — index figures used as they are (no clamp)', () => {
   const base = { minPrice: 0, suggestedRounding: 0.99, source: 'world-bank' as const };
+  // IN base, CH target: static PPP 0.22 and 1.23, so CH is 1.23 / 0.22 ≈ 5.59x on every PPP path
+  const rates = { base: 'USD', fetchedAt: '2026-12-12T00:00:00Z', rates: { USD: 1, INR: 100, CHF: 0.8 } };
+  const inToCh = (strategy: 'ppp' | 'bigmac' | 'netflix', dynamic?: Parameters<typeof calculateRegionalPrice>[5]) =>
+    calculateRegionalPrice(1000, 'CH', strategy, 'none', undefined, dynamic, { CH: 'CHF' }, rates, 'INR', 'IN');
 
-  it('clamps a very high multiplier to 2.0', () => {
+  it('IN -> CH with World Bank data: the normalised ratio is not clamped', () => {
+    const result = inToCh('ppp', {
+      // PPP factor / market rate: IN 22 / 100 = 0.22, CH 1.23 / 1 = 1.23
+      IN: { ...base, pppMultiplier: 0.22, pppConversionFactor: 22, marketExchangeRate: 100 },
+      CH: { ...base, pppMultiplier: 1.23, pppConversionFactor: 1.23, marketExchangeRate: 1 },
+    });
+    expect(result.multiplierSource).toBe('world-bank');
+    expect(result.multiplier).toBeCloseTo(1.23 / 0.22, 6);
+    // 1000 INR = 10 USD, x 5.59, x 0.8 CHF/USD
+    expect(result.rawPrice).toBeCloseTo(10 * (1.23 / 0.22) * 0.8, 2);
+    expect(result.warnings).toBeUndefined();
+  });
+
+  it('IN -> CH with the static PPP index gives the same multiplier', () => {
+    const result = inToCh('ppp');
+    expect(result.multiplierSource).toBe('static');
+    expect(result.multiplier).toBeCloseTo(1.23 / 0.22, 6);
+    expect(result.rawPrice).toBeCloseTo(10 * (1.23 / 0.22) * 0.8, 2);
+  });
+
+  it('IN -> CH with Big Mac and Netflix: the index ratio, unclamped', () => {
+    const bigMac = inToCh('bigmac');
+    expect(bigMac.multiplier).toBeCloseTo(1.38 / 0.45, 6);
+    expect(bigMac.multiplier).toBeGreaterThan(2);
+    const netflix = inToCh('netflix');
+    expect(netflix.multiplier).toBeCloseTo(getNetflixMultiplier('CH') / getNetflixMultiplier('IN'), 6);
+    expect(netflix.multiplier).toBeGreaterThan(2);
+  });
+
+  it('a very high World Bank figure is used as it is, with a warning naming the region and figure', () => {
     const result = calculateRegionalPrice(
       10,
       'DE',
@@ -753,16 +785,20 @@ describe('calculateRegionalPrice — dynamic PPP multiplier clamp', () => {
       undefined,
       {
         US: { ...base, pppMultiplier: 1, pppConversionFactor: 1, marketExchangeRate: 1 },
-        // 50 EUR per intl $ at 0.851 EUR/USD → raw multiplier ≈ 58.75
+        // 50 EUR per intl $ at 0.851 EUR/USD → figure ≈ 58.75
         DE: { ...base, pppMultiplier: 1, pppConversionFactor: 50, marketExchangeRate: 0.851 },
       },
       undefined,
       TEST_EXCHANGE_RATES
     );
-    expect(result.multiplier).toBe(2.0);
+    expect(result.multiplier).toBeCloseTo(50 / 0.851, 6);
+    expect(result.rawPrice).toBeCloseTo(10 * (50 / 0.851) * 0.851, 6);
+    expect(result.warnings).toEqual([
+      'DE: PPP figure 58.75x the US level is outside 0.1 to 2.0; the figure may be off, for example if the currency moved a lot since the PPP data year. The price was not adjusted.',
+    ]);
   });
 
-  it('clamps a very low multiplier to 0.1', () => {
+  it('a very low World Bank figure is used as it is, with a warning', () => {
     const result = calculateRegionalPrice(
       10,
       'DE',
@@ -776,6 +812,32 @@ describe('calculateRegionalPrice — dynamic PPP multiplier clamp', () => {
       undefined,
       TEST_EXCHANGE_RATES
     );
-    expect(result.multiplier).toBe(0.1);
+    expect(result.multiplier).toBeCloseTo(0.001 / 0.851, 9);
+    expect(result.warnings).toEqual([expect.stringMatching(/^DE: PPP figure 0\.0012x the US level is outside 0\.1 to 2\.0;/)]);
+  });
+
+  it('the warning is about the region\'s own figure against the US, not the ratio to the base', () => {
+    // CH is 5.59x the IN base but 1.23x the US: no warning
+    expect(inToCh('ppp').warnings).toBeUndefined();
+    // Big Mac CH 1.38x the US: no warning either
+    expect(inToCh('bigmac').warnings).toBeUndefined();
+  });
+
+  it('stale PPP data gets a warning and an unchanged price', () => {
+    const dynamic = {
+      US: { ...base, pppMultiplier: 1, pppConversionFactor: 1, marketExchangeRate: 1 },
+      DE: { ...base, pppMultiplier: 0.8, pppConversionFactor: 0.68, marketExchangeRate: 0.851 },
+    };
+    const fresh = calculateRegionalPrice(10, 'DE', 'ppp', 'none', undefined, dynamic, undefined, TEST_EXCHANGE_RATES);
+    const stale = calculateRegionalPrice(10, 'DE', 'ppp', 'none', undefined, { ...dynamic, DE: { ...dynamic.DE, pppYear: 2019, pppStale: true } }, undefined, TEST_EXCHANGE_RATES);
+    expect(stale.rawPrice).toBe(fresh.rawPrice);
+    expect(fresh.warnings).toBeUndefined();
+    expect(stale.warnings).toEqual(['DE: PPP data from 2019 is older than the staleness limit; the price may be off if prices or the currency moved since.']);
+  });
+
+  it('a region with no static PPP figure uses the default and says so', () => {
+    const result = calculateRegionalPrice(10, 'VE', 'ppp', 'none', undefined, undefined, { VE: 'USD' }, TEST_EXCHANGE_RATES);
+    expect(result.multiplier).toBe(0.5);
+    expect(result.warnings).toEqual(['VE: no PPP figure in the built-in index; the default multiplier 0.5 was used. Check this price.']);
   });
 });

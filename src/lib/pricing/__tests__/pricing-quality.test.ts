@@ -98,6 +98,27 @@ describe('stale PPP factors', () => {
     expect(inflated.skipped.map((s) => `${s.territory}:${s.reason}`).sort()).toEqual(['GB:STALE_REFERENCE_DATA', 'TR:STALE_REFERENCE_DATA']);
     expect(inflated.warnings).toEqual(expect.arrayContaining([{ territory: 'IN', message: expect.stringMatching(/inflated by relative CPI x1\.2000/) }]));
   });
+
+  it('strategy specs use index figures as they are: IN base -> CH about 5.6x, no clamp (PRI-26)', () => {
+    const now = new Date('2026-10-27T00:00:00Z');
+    const withCh: ProductPriceState = { ...state(appleSub), territories: { ...state(appleSub).territories, CH: { territory: 'CH', currency: 'CHF', current: { currency: 'CHF', amount: '9.00' } } } };
+    const targets = { type: 'strategy', strategy: 'ppp', base: { territory: 'IN', amount: '1000' }, territories: ['IN', 'CH'], exchangeRates: { USD: '1', INR: '100', CHF: '0.8' } };
+    const result = specTargets({ product: appleSub, targets } as PricingSpecProduct, withCh, { now });
+    // 1000 INR = 10 USD, x 1.23 / 0.22, x 0.8 CHF/USD
+    expect(Number(result.targets.CH.amount)).toBeCloseTo(10 * (1.23 / 0.22) * 0.8, 1);
+    expect(result.warnings).toBeUndefined();
+  });
+
+  it('a CPI-inflated PPP figure is not clamped either: it is used as it is and the plan warns (PRI-26)', () => {
+    const now = new Date('2030-01-01T00:00:00Z');
+    const ppp = (extra: object): PricingSpecProduct => ({ product: appleSub, targets: { type: 'strategy', strategy: 'ppp', base: { territory: 'US', amount: '9.99' }, territories: ['US', 'TR'], ...extra } as PricingSpecProduct['targets'] });
+    const fresh = specTargets(ppp({ pppStaleness: { maxAgeYears: 10 } }), state(appleSub), { now });
+    const inflated = specTargets(ppp({ pppStaleness: { mode: 'inflate', cpi: { US: '1', TR: '30' } } }), state(appleSub), { now });
+    expect(Number(inflated.targets.TR.amount) / Number(fresh.targets.TR.amount)).toBeCloseTo(30, 1);
+    expect(inflated.warnings).toEqual(expect.arrayContaining([
+      { territory: 'TR', message: expect.stringMatching(/^TR: PPP figure \d+\.\d\dx the US level is outside 0\.1 to 2\.0; .*The price was not adjusted\.$/) },
+    ]));
+  });
 });
 
 describe('custom strategy', () => {

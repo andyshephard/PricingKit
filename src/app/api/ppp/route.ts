@@ -235,9 +235,8 @@ export async function GET(request: Request) {
       // This tells us how much to adjust the market-converted price
       let realPPPMultiplier = multiplier; // Fallback to US-relative
       if (marketRate && conversionFactor) {
+        // Used as it is (no clamp): calculateRegionalPrice warns when it looks suspect
         realPPPMultiplier = conversionFactor / marketRate;
-        // Clamp to reasonable bounds
-        realPPPMultiplier = Math.max(0.1, Math.min(2.0, realPPPMultiplier));
       }
 
       const yearFields = year !== undefined ? { pppYear: year, ...(staleRegions.some((r) => r.region === regionCode) ? { pppStale: true } : {}) } : {};
