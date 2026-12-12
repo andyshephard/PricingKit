@@ -234,47 +234,41 @@ describe('calculateRegionalPrice — custom strategy', () => {
     expect(result.rawPrice).toBeCloseTo(49.99 * 0.5 * 0.851, 1);
   });
 
-  it('the multiplier table is not silently overridden by the index minimum price', () => {
-    // PRICING_INDEX.TR.minPrice is 19 TRY; the table asks for 0.99 x 0.3 x 43.41 = 12.89 TRY
+  it('the multiplier table is the price (no index minimum)', () => {
+    // The table asks for 0.99 x 0.3 x 43.41 = 12.89 TRY (below the 19 TRY minimum the old table had)
     const r = calculateRegionalPrice(0.99, 'TR', 'custom', 'none', 0.3, undefined, { TR: 'TRY' });
     expect(r.rawPrice).toBeCloseTo(0.99 * 0.3 * 43.41, 2);
     expect(r.warnings).toBeUndefined();
   });
 
-  it('ignores the minimum in another billing currency too (no "not enforced" warning)', () => {
-    // GB minPrice is 0.79 GBP; billed in USD the table gives 1.99 x 0.3 = 0.597 USD
+  it('in another billing currency too', () => {
+    // Billed in USD the table gives 1.99 x 0.3 = 0.597 USD (the old GB minimum was 0.79 GBP)
     const r = calculateRegionalPrice(1.99, 'GB', 'custom', 'none', 0.3, undefined, { GB: 'USD' });
     expect(r.rawPrice).toBeCloseTo(1.99 * 0.3, 2); // 0.60, not 1.08
     expect(r.warnings).toBeUndefined();
   });
 });
 
-describe('calculateRegionalPrice — index minimum price', () => {
-  it('says so when the minimum raised an index-strategy price', () => {
-    // direct: 0.10 USD -> 4.34 TRY, below the 19 TRY minimum
+describe('calculateRegionalPrice — no index minimum price (PRI-179)', () => {
+  // Board decision on PRI-179: the index figure, then rounding and snapping; the stores' own minimums apply
+  it('a weak-currency territory (UG, billed in USD) gets the plain index figure, no raise warning', () => {
+    const rates = { base: 'USD', fetchedAt: '2026-12-12T00:00:00Z', rates: { USD: 1, UGX: 3600 } };
+    const r = calculateRegionalPrice(0.99, 'UG', 'ppp', 'none', undefined, undefined, { UG: 'USD' }, rates);
+    expect(r.rawPrice).toBe(0.35); // 0.99 x 0.35 = 0.3465 USD, to the cent
+    expect(r.warnings).toBeUndefined();
+  });
+
+  it('a price below the old local minimum is not raised (TR, direct)', () => {
+    // 0.10 USD -> 4.34 TRY; the old table's minimum was 19 TRY
     const r = calculateRegionalPrice(0.1, 'TR', 'direct', 'none', undefined, undefined, { TR: 'TRY' });
-    expect(r.rawPrice).toBe(19);
-    expect(r.warnings).toEqual(['Raised to the minimum price 19.00 TRY (was 4.34 TRY)']);
+    expect(r.rawPrice).toBe(4.34);
+    expect(r.warnings).toBeUndefined();
   });
 
-  // PRI-175: the minimum is in LOCAL_CURRENCIES' currency. SL's 0.99 used to be
-  // read as old leones (SLL, a frozen feed rate), now as new leones (SLE).
-  it('Sierra Leone billed in USD: the minimum is converted from SLE, not SLL', () => {
-    const rates = { base: 'USD', fetchedAt: '2026-12-12T00:00:00Z', rates: { USD: 1, SLE: 22, SLL: 20969.5 } };
+  it('no "not enforced" warning when the local currency has no rate', () => {
+    const rates = { base: 'USD', fetchedAt: '2026-12-12T00:00:00Z', rates: { USD: 1 } };
     const r = calculateRegionalPrice(0.01, 'SL', 'direct', 'none', undefined, undefined, { SL: 'USD' }, rates);
-    expect(r.rawPrice).toBeCloseTo(0.99 / 22, 6);
-    expect(r.warnings).toEqual(['Raised to the minimum price 0.04 USD (was 0.01 USD)']);
-  });
-
-  it('Bulgaria billed in EUR: the minimum is 0.99 EUR, not 0.99 BGN converted', () => {
-    const rates = { base: 'USD', fetchedAt: '2026-12-12T00:00:00Z', rates: { USD: 1, EUR: 0.9, BGN: 1.76 } };
-    const r = calculateRegionalPrice(0.1, 'BG', 'direct', 'none', undefined, undefined, { BG: 'EUR' }, rates);
-    expect(r.rawPrice).toBe(0.99);
-  });
-
-  it('no warning when the price is already at or above the minimum', () => {
-    const r = calculateRegionalPrice(9.99, 'TR', 'direct', 'none', undefined, undefined, { TR: 'TRY' });
-    expect(r.rawPrice).toBeGreaterThan(19);
+    expect(r.rawPrice).toBe(0.01);
     expect(r.warnings).toBeUndefined();
   });
 });
@@ -756,7 +750,7 @@ describe('calculateRegionalPrice — missing exchange rate', () => {
 });
 
 describe('calculateRegionalPrice — index figures used as they are (no clamp)', () => {
-  const base = { minPrice: 0, suggestedRounding: 0.99, source: 'world-bank' as const };
+  const base = { source: 'world-bank' as const };
   // IN base, CH target: static PPP 0.22 and 1.23, so CH is 1.23 / 0.22 ≈ 5.59x on every PPP path
   const rates = { base: 'USD', fetchedAt: '2026-12-12T00:00:00Z', rates: { USD: 1, INR: 100, CHF: 0.8 } };
   const inToCh = (strategy: 'ppp' | 'bigmac' | 'netflix', dynamic?: Parameters<typeof calculateRegionalPrice>[5]) =>

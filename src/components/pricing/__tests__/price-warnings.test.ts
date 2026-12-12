@@ -8,10 +8,17 @@ import { priceWarnings } from '../price-warnings';
 import { RegionPriceWarnings } from '../region-price-warnings';
 
 describe('priceWarnings', () => {
-  it("passes on calculateRegionalPrice's minimum-price note for the preview row", () => {
-    // direct: 0.10 USD -> 4.34 TRY, below the 19 TRY minimum
+  it("passes on calculateRegionalPrice's notes for the preview row", () => {
+    const stale = { TR: { pppMultiplier: 0.26, source: 'static' as const, pppYear: 2019, pppStale: true } };
+    const [tr] = calculateBulkPrices(9.99, ['TR'], 'ppp', 'none', undefined, stale, { TR: 'TRY' });
+    expect(priceWarnings(tr)).toEqual(['TR: PPP data from 2019 is older than the staleness limit; the price may be off if prices or the currency moved since.']);
+  });
+
+  it('a price below the old index minimum is not raised, so there is no note (PRI-179)', () => {
+    // direct: 0.10 USD -> 4.34 TRY (the old table's minimum was 19 TRY)
     const [tr] = calculateBulkPrices(0.1, ['TR'], 'direct', 'none', undefined, undefined, { TR: 'TRY' });
-    expect(priceWarnings(tr)).toEqual(['Raised to the minimum price 19.00 TRY (was 4.34 TRY)']);
+    expect(tr.rawPrice).toBe(4.34);
+    expect(priceWarnings(tr)).toEqual([]);
   });
 
   it('none when the price needed no adjustment', () => {
@@ -20,7 +27,7 @@ describe('priceWarnings', () => {
   });
 
   it('none for a region flagged with an error (the row says "No exchange rate" instead)', () => {
-    expect(priceWarnings({ error: 'MISSING_EXCHANGE_RATE', warnings: ['Minimum price not enforced: no exchange rate for XXX'] })).toEqual([]);
+    expect(priceWarnings({ error: 'MISSING_EXCHANGE_RATE', warnings: ['XX: no PPP figure in the built-in index'] })).toEqual([]);
   });
 });
 
@@ -28,11 +35,11 @@ describe('RegionPriceWarnings', () => {
   it('shows each warning as visible text', () => {
     const html = renderToStaticMarkup(
       createElement(RegionPriceWarnings, {
-        warnings: ['Raised to the minimum price 19.00 TRY (was 4.34 TRY)', 'Minimum price not enforced: no exchange rate for TRY'],
+        warnings: ['TR: PPP data from 2019 is older than the staleness limit', 'XX: no PPP figure in the built-in index'],
       })
     );
-    expect(html).toContain('Raised to the minimum price 19.00 TRY (was 4.34 TRY)');
-    expect(html).toContain('Minimum price not enforced: no exchange rate for TRY');
+    expect(html).toContain('TR: PPP data from 2019 is older than the staleness limit');
+    expect(html).toContain('XX: no PPP figure in the built-in index');
   });
 
   it('renders nothing without warnings', () => {

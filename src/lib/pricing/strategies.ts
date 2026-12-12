@@ -7,7 +7,7 @@ import { getBigMacMultiplier } from './indexes/big-mac';
 import { getNetflixMultiplier } from './indexes/netflix';
 import { FALLBACK_EXCHANGE_RATES } from './indexes/exchange-rates';
 import { alpha3ToAlpha2 } from '../apple-connect/territories';
-import { applyRounding, currencyScale, type GetTiersForCurrency, type RoundingMode } from './rounding';
+import { applyRounding, type GetTiersForCurrency, type RoundingMode } from './rounding';
 
 export {
   applyRounding,
@@ -125,7 +125,7 @@ export interface CalculatedPrice {
   error?: CalculatedPriceError;
   /** Human-readable explanation of `error` */
   errorMessage?: string;
-  /** Non-fatal issues (e.g. minimum price not enforced) */
+  /** Non-fatal issues (e.g. a suspect index figure) */
   warnings?: string[];
 }
 
@@ -150,8 +150,6 @@ export interface DynamicPPPData {
     marketExchangeRate?: number;
     bigMacMultiplier?: number;
     netflixMultiplier?: number;
-    minPrice: number;
-    suggestedRounding: number;
     source: 'imf-weo' | 'world-bank' | 'static';
     /** Data year of the live PPP factor (IMF WEO or World Bank, see source) */
     pppYear?: number;
@@ -225,7 +223,6 @@ export function calculateRegionalPrice(
   const staticEntry = getPricingIndexEntry(alpha2Code);
   const pppConversionFactor = dynamicEntry?.pppConversionFactor;
   const pppMultiplier = dynamicEntry?.pppMultiplier ?? staticEntry.pppMultiplier;
-  const minPrice = dynamicEntry?.minPrice ?? staticEntry.minPrice;
 
   // Get base region PPP data for relative normalization
   const baseDynamicEntry = dynamicPPPData?.[baseRegion] ?? dynamicPPPData?.[alpha2BaseRegion];
@@ -366,36 +363,12 @@ export function calculateRegionalPrice(
     tiersForCurrency
   );
 
-  // Enforce the index's minimum price (minPrice is in local currency, convert if billing currency differs).
-  // Never for custom: the user's own table is the price they asked for (PRI-43).
-  const minPriceLocalCurrency = getLocalCurrencyForRegion(alpha2Code);
-  let adjustedMinPrice: number | undefined = strategy === 'custom' ? undefined : minPrice;
+  // No index minimum (board decision on PRI-179): the price is the index figure, then
+  // rounding and snapping; the stores' own minimums apply.
   const warnings: string[] = [...figureWarnings];
   if (usRelativeFigure !== undefined && (strategy === 'ppp' || strategy === 'bigmac' || strategy === 'netflix')) {
     const suspect = suspectFigureWarning(regionCode, strategy, usRelativeFigure);
     if (suspect) warnings.push(suspect);
-  }
-
-  if (adjustedMinPrice !== undefined && currencyCode !== minPriceLocalCurrency) {
-    // Convert minPrice from local currency to billing currency
-    const minPriceLocalRate = getExchangeRate(minPriceLocalCurrency, dynamicExchangeRates);
-    if (minPriceLocalRate === undefined) {
-      // Don't guess a minimum at USD parity; skip it and say so
-      adjustedMinPrice = undefined;
-      warnings.push(`Minimum price not enforced: no exchange rate for ${minPriceLocalCurrency}`);
-    } else {
-      // minPrice in local / local rate = minPrice in USD, then * billing rate
-      adjustedMinPrice = (minPrice / minPriceLocalRate) * exchangeRate;
-    }
-  }
-
-  if (adjustedMinPrice !== undefined && calculatedPrice < adjustedMinPrice) {
-    // Say so: the plan's target is no longer what the strategy gave
-    const scale = currencyScale(currencyCode);
-    warnings.push(
-      `Raised to the minimum price ${adjustedMinPrice.toFixed(scale)} ${currencyCode} (was ${calculatedPrice.toFixed(scale)} ${currencyCode})`
-    );
-    calculatedPrice = adjustedMinPrice;
   }
 
   // The PPP-adjusted USD price before currency conversion

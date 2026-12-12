@@ -23,14 +23,8 @@ describe('PRICING_INDEX', () => {
 
   it('every entry has the required shape', () => {
     for (const [code, entry] of Object.entries(PRICING_INDEX)) {
-      expect(entry, code).toEqual(
-        expect.objectContaining({
-          regionCode: expect.any(String),
-          pppMultiplier: expect.any(Number),
-          minPrice: expect.any(Number),
-          suggestedRounding: expect.any(Number),
-        })
-      );
+      // Exactly these fields: no index minimum price (PRI-179)
+      expect(entry, code).toEqual({ regionCode: expect.any(String), pppMultiplier: expect.any(Number) });
       expect(entry.regionCode, code).toBe(code);
     }
   });
@@ -43,12 +37,6 @@ describe('PRICING_INDEX', () => {
     }
   });
 
-  it('every minPrice is non-negative', () => {
-    for (const [code, entry] of Object.entries(PRICING_INDEX)) {
-      expect(entry.minPrice, code).toBeGreaterThanOrEqual(0);
-    }
-  });
-
   it('US is the reference at multiplier 1.0', () => {
     expect(PRICING_INDEX.US).toBeDefined();
     expect(PRICING_INDEX.US.pppMultiplier).toBe(1.0);
@@ -57,14 +45,7 @@ describe('PRICING_INDEX', () => {
 
 describe('DEFAULT_PRICING_INDEX_ENTRY', () => {
   it('has the same shape as a regular entry', () => {
-    expect(DEFAULT_PRICING_INDEX_ENTRY).toEqual(
-      expect.objectContaining({
-        regionCode: expect.any(String),
-        pppMultiplier: expect.any(Number),
-        minPrice: expect.any(Number),
-        suggestedRounding: expect.any(Number),
-      })
-    );
+    expect(DEFAULT_PRICING_INDEX_ENTRY).toEqual({ regionCode: expect.any(String), pppMultiplier: expect.any(Number) });
   });
 
   it('multiplier in valid range', () => {
@@ -82,7 +63,6 @@ describe('getPricingIndexEntry', () => {
   it('returns the default entry for an unknown region', () => {
     const result = getPricingIndexEntry('XX');
     expect(result.pppMultiplier).toBe(DEFAULT_PRICING_INDEX_ENTRY.pppMultiplier);
-    expect(result.minPrice).toBe(DEFAULT_PRICING_INDEX_ENTRY.minPrice);
     expect(result.regionCode).toBe('XX');
   });
 });

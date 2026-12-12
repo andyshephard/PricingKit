@@ -108,8 +108,6 @@ export async function GET(request: Request) {
       pppMultiplier: number;
       bigMacMultiplier?: number;
       netflixMultiplier?: number;
-      minPrice: number;
-      suggestedRounding: number;
       source: 'static';
     }> = {};
 
@@ -118,8 +116,6 @@ export async function GET(request: Request) {
         pppMultiplier: entry.pppMultiplier,
         bigMacMultiplier: BIG_MAC_INDEX[regionCode] ?? DEFAULT_BIG_MAC_MULTIPLIER,
         netflixMultiplier: NETFLIX_PRICE_INDEX[regionCode]?.multiplier ?? DEFAULT_NETFLIX_MULTIPLIER,
-        minPrice: entry.minPrice,
-        suggestedRounding: entry.suggestedRounding,
         source: 'static',
       };
     }
@@ -193,15 +189,13 @@ export async function GET(request: Request) {
   }
 
   try {
-    // Merge live PPP data with our static pricing index (for min prices, rounding, etc.)
+    // Merge live PPP data with our static pricing index (static figures for regions without a live one)
     const mergedData: Record<string, {
       pppMultiplier: number;
       pppConversionFactor?: number;
       marketExchangeRate?: number;
       bigMacMultiplier?: number;
       netflixMultiplier?: number;
-      minPrice: number;
-      suggestedRounding: number;
       source: LivePppSource | 'static';
       /** Data year of this region's live PPP factor (IMF WEO or World Bank, see source) */
       pppYear?: number;
@@ -215,8 +209,6 @@ export async function GET(request: Request) {
         pppMultiplier: entry.pppMultiplier,
         bigMacMultiplier: BIG_MAC_INDEX[regionCode] ?? DEFAULT_BIG_MAC_MULTIPLIER,
         netflixMultiplier: NETFLIX_PRICE_INDEX[regionCode]?.multiplier ?? DEFAULT_NETFLIX_MULTIPLIER,
-        minPrice: entry.minPrice,
-        suggestedRounding: entry.suggestedRounding,
         source: 'static',
       };
     }
@@ -251,8 +243,6 @@ export async function GET(request: Request) {
             pppMultiplier: entry.pppMultiplier,
             bigMacMultiplier: BIG_MAC_INDEX[regionCode] ?? DEFAULT_BIG_MAC_MULTIPLIER,
             netflixMultiplier: NETFLIX_PRICE_INDEX[regionCode]?.multiplier ?? DEFAULT_NETFLIX_MULTIPLIER,
-            minPrice: entry.minPrice,
-            suggestedRounding: entry.suggestedRounding,
             source: 'static',
             pppYear: year,
             pppStale: true,
@@ -284,8 +274,6 @@ export async function GET(request: Request) {
           marketExchangeRate: marketRate,
           bigMacMultiplier: BIG_MAC_INDEX[regionCode] ?? DEFAULT_BIG_MAC_MULTIPLIER,
           netflixMultiplier: NETFLIX_PRICE_INDEX[regionCode]?.multiplier ?? DEFAULT_NETFLIX_MULTIPLIER,
-          minPrice: DEFAULT_PRICING_INDEX_ENTRY.minPrice,
-          suggestedRounding: DEFAULT_PRICING_INDEX_ENTRY.suggestedRounding,
           source: figure.source,
           ...yearFields,
         };
@@ -333,8 +321,6 @@ export async function GET(request: Request) {
       pppMultiplier: number;
       bigMacMultiplier?: number;
       netflixMultiplier?: number;
-      minPrice: number;
-      suggestedRounding: number;
       source: 'static';
     }> = {};
 
@@ -343,8 +329,6 @@ export async function GET(request: Request) {
         pppMultiplier: entry.pppMultiplier,
         bigMacMultiplier: BIG_MAC_INDEX[regionCode] ?? DEFAULT_BIG_MAC_MULTIPLIER,
         netflixMultiplier: NETFLIX_PRICE_INDEX[regionCode]?.multiplier ?? DEFAULT_NETFLIX_MULTIPLIER,
-        minPrice: entry.minPrice,
-        suggestedRounding: entry.suggestedRounding,
         source: 'static',
       };
     }

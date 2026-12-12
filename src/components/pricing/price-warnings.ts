@@ -1,7 +1,7 @@
 /**
  * The non-fatal notes `calculateRegionalPrice` attaches to a region's price
- * (`CalculatedPrice.warnings`, e.g. "Raised to the minimum price 19.00 TRY
- * (was 4.34 TRY)" or "Minimum price not enforced: no exchange rate for TRY"),
+ * (`CalculatedPrice.warnings`, e.g. "TR: PPP data from 2019 is older than the
+ * staleness limit; ..." or "XX: no PPP figure in the built-in index; ..."),
  * for the bulk modals' preview rows. A region flagged with an `error` has no
  * price to explain (the row says why instead), so it gets none.
  */
