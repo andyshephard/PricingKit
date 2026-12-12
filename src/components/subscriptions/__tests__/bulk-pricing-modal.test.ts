@@ -1,0 +1,116 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type { BasePlan, Subscription } from '@/lib/google-play/types';
+import { Harness, find, findAll, textOf, type ElementLike } from '@/components/__tests__/fixtures/hook-harness';
+
+vi.mock('react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react')>();
+  const { hooks } = await import('@/components/__tests__/fixtures/hook-harness');
+  return { ...actual, ...hooks, default: { ...actual, ...hooks } };
+});
+
+const toast = vi.hoisted(() => ({ error: vi.fn(), warning: vi.fn(), info: vi.fn(), success: vi.fn() }));
+vi.mock('sonner', () => ({ toast }));
+
+// The PPP and exchange-rate fetches fail: the modal falls back to its built-in data
+const apiFetch = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/web/client', () => ({ apiFetch }));
+
+// Google Play bills AR in USD now; the stored base plan price is still ARS
+const regionCurrencies = vi.hoisted(() => vi.fn());
+vi.mock('@/hooks/use-region-currencies', () => ({ useRegionCurrencies: regionCurrencies }));
+
+vi.mock('@/hooks/use-subscriptions', () => ({ useUpdateBasePlanPrices: () => ({ mutateAsync: vi.fn() }) }));
+
+const { SubscriptionBulkPricingModal } = await import('../bulk-pricing-modal');
+const { ReviewDialog } = await import('@/components/pricing/review-dialog');
+const { Checkbox } = await import('@/components/ui/checkbox');
+const { Select } = await import('@/components/ui/select');
+const { TableCell, TableRow } = await import('@/components/ui/table');
+const { Button } = await import('@/components/ui/button');
+
+const basePlan: BasePlan = {
+  basePlanId: 'monthly',
+  state: 'active',
+  regionalConfigs: [
+    { regionCode: 'US', price: { currencyCode: 'USD', units: '9', nanos: 990000000 } },
+    { regionCode: 'AR', price: { currencyCode: 'ARS', units: '9999' } },
+    { regionCode: 'JP', price: { currencyCode: 'JPY', units: '1200' } },
+  ],
+};
+const subscription = { packageName: 'com.example.app', productId: 'premium', basePlans: [basePlan], listings: [] } as Subscription;
+
+type Props = Parameters<typeof SubscriptionBulkPricingModal>[0];
+
+async function openModal() {
+  const harness = new Harness<Props>(SubscriptionBulkPricingModal, { subscription, basePlan, open: true, onOpenChange: vi.fn() });
+  harness.render();
+  return harness.settle();
+}
+
+const row = (tree: unknown, region: string): ElementLike => find(tree, (el) => el.type === TableRow && el.key === region, `${region} row`);
+const applyButton = (tree: unknown) => find(tree, (el) => el.type === Button && textOf(el).startsWith('Apply to'), 'Apply button');
+const review = (tree: unknown) => find(tree, (el) => el.type === ReviewDialog, 'review dialog');
+const baseRegionSelect = (tree: unknown) => find(tree, (el) => el.type === Select && findAll(el.props.children, (c) => c.props.id === 'base-region').length === 1, 'base region select');
+const basePriceInput = (tree: unknown) => find(tree, (el) => el.props.id === 'base-price', 'base price input');
+
+describe('SubscriptionBulkPricingModal: a region Play moved to a new currency', () => {
+  beforeEach(() => {
+    toast.error.mockReset();
+    toast.warning.mockReset();
+    apiFetch.mockReset();
+    apiFetch.mockResolvedValue({ ok: false, json: async () => ({ success: false }) });
+    regionCurrencies.mockReset();
+    regionCurrencies.mockReturnValue({ data: { currencies: { AR: 'USD' } } });
+  });
+
+  it('previews AR in USD, with the ARS → USD change cell', async () => {
+    const { tree } = await openModal();
+    const ar = row(tree, 'AR');
+    // checkbox, region, country, currency, multiplier, current, new, change
+    const cells = findAll(ar.props.children, (el) => el.type === TableCell);
+    expect(cells).toHaveLength(8);
+    expect(textOf(cells[3])).toBe('USD');
+    expect(textOf(cells[5])).toMatch(/^ARS\s9,999\.00$/); // Intl puts a no-break space here
+    expect(textOf(cells[6])).toMatch(/^\$\d+\.\d\d/);
+    expect(textOf(cells[7])).toBe('ARS → USD');
+    // and flagged with the currency badge
+    expect(findAll(ar, (el) => (el.props as { to?: string }).to === 'USD')).toHaveLength(1);
+  });
+
+  it('opens the review with AR selected, priced in USD', async () => {
+    const harness = await openModal();
+    harness.act(() => (applyButton(harness.tree).props.onClick as () => void)());
+    expect(toast.error).not.toHaveBeenCalled();
+    const dialog = review(harness.tree);
+    expect(dialog.props.open).toBe(true);
+    const ar = (dialog.props.changes as Array<{ id: string; before: string; after: string; beforeAmount: number | null; note?: string }>).find((c) => c.id === 'AR')!;
+    expect(ar.after).toContain('$');
+    expect(ar.beforeAmount).toBeNull(); // no percentage across currencies
+    expect(ar.note).toBe('Currency change: billing now in USD');
+  });
+
+  it('refuses to open the review while AR is deselected', async () => {
+    const harness = await openModal();
+    harness.act(() => (find(row(harness.tree, 'AR'), (el) => el.type === Checkbox, 'AR checkbox').props.onCheckedChange as () => void)());
+    expect(find(row(harness.tree, 'AR'), (el) => el.type === Checkbox).props.checked).toBe(false);
+
+    harness.act(() => (applyButton(harness.tree).props.onClick as () => void)());
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.error.mock.calls[0][0]).toBe('Select AR: Google Play refuses this update until it has a price in the new currency');
+    expect(toast.error.mock.calls[0][1]).toEqual({ description: 'AR: billing now in USD (was ARS 9999)' });
+    expect(review(harness.tree).props.open).toBe(false);
+  });
+
+  it('does not prefill the base price from the old-currency AR price', async () => {
+    const harness = await openModal();
+    expect(basePriceInput(harness.tree).props.value).toBe('9.99');
+
+    harness.act(() => (baseRegionSelect(harness.tree).props.onValueChange as (v: string) => void)('AR'));
+    expect(basePriceInput(harness.tree).props.value).toBe('9.99');
+    expect(textOf(find(harness.tree, (el) => el.props.htmlFor === 'base-price', 'base price label'))).toContain('USD — AR');
+
+    // A region still billed in its stored currency does prefill
+    harness.act(() => (baseRegionSelect(harness.tree).props.onValueChange as (v: string) => void)('JP'));
+    expect(basePriceInput(harness.tree).props.value).toBe('1200');
+  });
+});
