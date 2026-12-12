@@ -204,18 +204,6 @@ export interface ExchangeRatesResponse {
 }
 
 // ============================================================================
-// PPP (Purchasing Power Parity) Types
-// ============================================================================
-
-/**
- * PPP multipliers response
- */
-export interface PPPMultipliersResponse {
-  multipliers: Record<string, number>;
-  source?: string;
-}
-
-// ============================================================================
 // Bulk Operations Types
 // ============================================================================
 

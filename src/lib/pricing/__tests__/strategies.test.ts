@@ -257,6 +257,21 @@ describe('calculateRegionalPrice — index minimum price', () => {
     expect(r.warnings).toEqual(['Raised to the minimum price 19.00 TRY (was 4.34 TRY)']);
   });
 
+  // PRI-175: the minimum is in LOCAL_CURRENCIES' currency. SL's 0.99 used to be
+  // read as old leones (SLL, a frozen feed rate), now as new leones (SLE).
+  it('Sierra Leone billed in USD: the minimum is converted from SLE, not SLL', () => {
+    const rates = { base: 'USD', fetchedAt: '2026-12-12T00:00:00Z', rates: { USD: 1, SLE: 22, SLL: 20969.5 } };
+    const r = calculateRegionalPrice(0.01, 'SL', 'direct', 'none', undefined, undefined, { SL: 'USD' }, rates);
+    expect(r.rawPrice).toBeCloseTo(0.99 / 22, 6);
+    expect(r.warnings).toEqual(['Raised to the minimum price 0.04 USD (was 0.01 USD)']);
+  });
+
+  it('Bulgaria billed in EUR: the minimum is 0.99 EUR, not 0.99 BGN converted', () => {
+    const rates = { base: 'USD', fetchedAt: '2026-12-12T00:00:00Z', rates: { USD: 1, EUR: 0.9, BGN: 1.76 } };
+    const r = calculateRegionalPrice(0.1, 'BG', 'direct', 'none', undefined, undefined, { BG: 'EUR' }, rates);
+    expect(r.rawPrice).toBe(0.99);
+  });
+
   it('no warning when the price is already at or above the minimum', () => {
     const r = calculateRegionalPrice(9.99, 'TR', 'direct', 'none', undefined, undefined, { TR: 'TRY' });
     expect(r.rawPrice).toBeGreaterThan(19);

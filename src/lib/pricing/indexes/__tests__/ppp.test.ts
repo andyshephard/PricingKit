@@ -5,6 +5,7 @@ import {
   LOCAL_CURRENCIES,
   getPricingIndexEntry,
 } from '../ppp';
+import { FALLBACK_EXCHANGE_RATES } from '../exchange-rates';
 
 const ALPHA2 = /^[A-Z]{2}$/;
 const ISO_CURRENCY = /^[A-Z]{3}$/;
@@ -105,6 +106,27 @@ describe('LOCAL_CURRENCIES', () => {
 
   it('US maps to USD', () => {
     expect(LOCAL_CURRENCIES.US).toBe('USD');
+  });
+
+  // PRI-175: SLL was replaced by SLE (1000:1) in 2022, ZWL by ZiG (ZWG) in
+  // 2024, and Bulgaria adopted the euro on 2026-01-01.
+  it('uses current currencies for Sierra Leone, Zimbabwe and Bulgaria', () => {
+    expect(LOCAL_CURRENCIES.SL).toBe('SLE');
+    expect(LOCAL_CURRENCIES.ZW).toBe('ZWG');
+    expect(LOCAL_CURRENCIES.BG).toBe('EUR');
+  });
+
+  it('lists no withdrawn currency', () => {
+    const withdrawn = ['SLL', 'ZWL', 'BGN', 'HRK', 'VEF', 'MRO', 'STD', 'ZMK', 'LTL', 'LVL', 'EEK', 'BYR', 'CUC'];
+    const found = Object.entries(LOCAL_CURRENCIES).filter(([, c]) => withdrawn.includes(c));
+    expect(found).toEqual([]);
+  });
+
+  it('every currency other than USD has a fallback exchange rate', () => {
+    const missing = Object.entries(LOCAL_CURRENCIES).filter(
+      ([, c]) => c !== 'USD' && !(FALLBACK_EXCHANGE_RATES[c] > 0)
+    );
+    expect(missing).toEqual([]);
   });
 });
 

@@ -71,10 +71,11 @@ export const IMF_TO_REGION: Readonly<Record<string, string>> = {
  * (October 2026), against World Bank PA.NUS.PRVT.PP 10,392 SOS (2021) for
  * Somalia (checked 2026-12-12). Bulgaria adopted the euro on 2026-01-01 and
  * the IMF reports its whole series in euros (0.444 in 2026; about 0.87 in
- * BGN), while LOCAL_CURRENCIES BG is still BGN. Zimbabwe's figures from 2024
- * are in ZiG (6.6 in 2024, 11.5 in 2026, against 0.019 in 2021), while
- * LOCAL_CURRENCIES ZW is the defunct ZWL. Sierra Leone's are in old leones
- * (5,616 in 2026, World Bank 6.93 new leones): see IMF_OLD_UNITS_PER_FIGURE_CURRENCY.
+ * BGN). Zimbabwe's figures from 2024 are in ZiG (6.6 in 2024, 11.5 in 2026,
+ * against 0.019 in 2021). Sierra Leone's are in old leones (5,616 in 2026,
+ * World Bank 6.93 new leones): see IMF_OLD_UNITS_PER_FIGURE_CURRENCY.
+ * LOCAL_CURRENCIES now also says EUR, ZWG and SLE for these three (PRI-175);
+ * the entries stay so each source's currency is pinned where it is read.
  * Checked by comparing every mapped figure over its market rate with the
  * static index (2026-12-12); a new edition or a currency change can add entries.
  */

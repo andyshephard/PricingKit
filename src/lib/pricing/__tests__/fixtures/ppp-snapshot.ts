@@ -4,7 +4,7 @@ import type { DynamicPPPData, DynamicExchangeRates } from '../../strategies';
 
 /**
  * PPP factor (LCU per int'l $) and ppp-vs-market multiplier for each region.
- * pppMultiplier in the new semantics = PPP_Factor / Market_Rate (clamped 0.1..2.0).
+ * pppMultiplier in the new semantics = PPP_Factor / Market_Rate, used as it is (never clamped).
  */
 export const TEST_PPP_DATA: DynamicPPPData = {
   US: {

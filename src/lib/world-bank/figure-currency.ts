@@ -1,6 +1,8 @@
-// The currency each World Bank PPP figure is in, when it isn't the one
-// LOCAL_CURRENCIES gives the region (src/lib/pricing/indexes/ppp.ts). Its own
-// module (no fetch code) so /api/ppp and its tests use the real table.
+// The currency each World Bank PPP figure is in, when it isn't (or, for SL, ZW
+// and BG before PRI-175, wasn't) the one LOCAL_CURRENCIES gives the region
+// (src/lib/pricing/indexes/ppp.ts). Pinned here so the division doesn't depend
+// on that table. Its own module (no fetch code) so /api/ppp and its tests use
+// the real table.
 import type { LivePppSet } from '@/lib/pricing';
 
 /**

@@ -240,7 +240,10 @@ export function getPricingIndexEntry(regionCode: string): PricingIndexEntry {
 }
 
 // Map of region codes to their actual local currencies (what World Bank PPP data is based on)
-// This may differ from what Apple/Google uses for billing
+// This may differ from what Apple/Google uses for billing. It is also the currency of
+// PRICING_INDEX minPrice. Keep it current: SL is SLE (SLL withdrawn 2022, 1000:1), ZW is
+// ZiG/ZWG (ZWL replaced 2024), BG is EUR (euro since 2026-01-01). Every currency here needs
+// a FALLBACK_EXCHANGE_RATES entry.
 export const LOCAL_CURRENCIES: Record<string, string> = {
   // Americas
   US: 'USD', CA: 'CAD', MX: 'MXN', BR: 'BRL', AR: 'ARS', CL: 'CLP', CO: 'COP', PE: 'PEN',
@@ -254,7 +257,7 @@ export const LOCAL_CURRENCIES: Record<string, string> = {
   // Europe
   GB: 'GBP', DE: 'EUR', FR: 'EUR', IT: 'EUR', ES: 'EUR', NL: 'EUR', BE: 'EUR', AT: 'EUR',
   CH: 'CHF', SE: 'SEK', NO: 'NOK', DK: 'DKK', FI: 'EUR', PL: 'PLN', CZ: 'CZK', HU: 'HUF',
-  RO: 'RON', BG: 'BGN', HR: 'EUR', SK: 'EUR', SI: 'EUR', LT: 'EUR', LV: 'EUR', EE: 'EUR',
+  RO: 'RON', BG: 'EUR', HR: 'EUR', SK: 'EUR', SI: 'EUR', LT: 'EUR', LV: 'EUR', EE: 'EUR',
   IE: 'EUR', PT: 'EUR', GR: 'EUR', LU: 'EUR', MT: 'EUR', CY: 'EUR', IS: 'ISK',
   RS: 'RSD', BA: 'BAM', MK: 'MKD', AL: 'ALL', ME: 'EUR', XK: 'EUR', MD: 'MDL',
   UA: 'UAH', BY: 'BYN', RU: 'RUB',
@@ -275,10 +278,10 @@ export const LOCAL_CURRENCIES: Record<string, string> = {
   // Africa
   ZA: 'ZAR', EG: 'EGP', NG: 'NGN', KE: 'KES', GH: 'GHS', TZ: 'TZS', UG: 'UGX',
   ET: 'ETB', MA: 'MAD', DZ: 'DZD', TN: 'TND', LY: 'LYD', SD: 'SDG', AO: 'AOA',
-  MZ: 'MZN', ZM: 'ZMW', ZW: 'ZWL', BW: 'BWP', NA: 'NAD', SZ: 'SZL', LS: 'LSL',
+  MZ: 'MZN', ZM: 'ZMW', ZW: 'ZWG', BW: 'BWP', NA: 'NAD', SZ: 'SZL', LS: 'LSL',
   MW: 'MWK', RW: 'RWF', BI: 'BIF', MG: 'MGA', MU: 'MUR', SC: 'SCR', CM: 'XAF',
   CI: 'XOF', SN: 'XOF', GN: 'GNF', ML: 'XOF', BF: 'XOF', NE: 'XOF', TG: 'XOF',
   BJ: 'XOF', GA: 'XAF', CG: 'XAF', CD: 'CDF', TD: 'XAF', CF: 'XAF', GQ: 'XAF',
-  GM: 'GMD', GW: 'XOF', LR: 'LRD', SL: 'SLL', CV: 'CVE', ST: 'STN', MR: 'MRU',
+  GM: 'GMD', GW: 'XOF', LR: 'LRD', SL: 'SLE', CV: 'CVE', ST: 'STN', MR: 'MRU',
   DJ: 'DJF', ER: 'ERN', SO: 'SOS', SS: 'SSP', KM: 'KMF',
 };
