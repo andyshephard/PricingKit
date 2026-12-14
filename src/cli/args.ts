@@ -274,9 +274,10 @@ base price, offer price and discount, plus each offer's state, eligibility
 and tags before and after, and its phases). For an offer plan the output also
 lists refused offers and the plan hash to pass to "pricingkit apply
 --confirm"; exit code 1 when an offer was refused (e.g. a Play spec that
-leaves out a tag the offer has, without play.allowTagRemoval) or a Play region
-was left out because Play's price is further from the percent-of-current
-target than the deviation threshold (play.deviationThreshold, default 0.05).
+leaves out a tag the offer has, without play.allowTagRemoval). A Play region
+whose price is further from the percent-of-current target than the deviation
+threshold (play.deviationThreshold, default 0.05) is still written at Play's
+price, with a plan warning.
 
 Reads the products in the spec, turns its targets into per-territory prices,
 snaps them to valid store prices and writes the ChangeSet (default

@@ -340,19 +340,6 @@ function specKind(text: string): unknown {
   }
 }
 
-/** Regions left out because Play's price was further from the target than the deviation threshold */
-export function deviationSkips(changeSet: ChangeSet): PlanSkip[] {
-  return (changeSet.skipped ?? []).filter((s) => s.reason === 'DEVIATION_ABOVE_THRESHOLD');
-}
-
-export function deviationNote(skips: PlanSkip[]): string[] {
-  if (skips.length === 0) return [];
-  return [
-    '',
-    `ERROR: ${skips.length} ${skips.length === 1 ? 'region was' : 'regions were'} left out because Play's price is further from the target than the deviation threshold (${skips.map((s) => `${s.offerKey ?? ''} ${s.territory}`.trim()).join(', ')}).`,
-    'Review them; raise the threshold (play.deviationThreshold in the spec, deviationThreshold in a rules file) to accept those prices. Exit code 1.',
-  ];
-}
 
 /** The read side of offer planning only: no way to reach applyOffer */
 export interface OfferPlanner {
@@ -441,10 +428,9 @@ async function planOffersCommand(ctx: CommandContext, rawSpecText: string, out: 
   const plan = { ...offerPlan, changeSet: withCsvWarnings(offerPlan.changeSet, csvOutcomes) };
   const written = await writeOutputFile(ctx, out, serializeChangeSet(plan.changeSet));
   const refused = plan.entries.filter((e) => e.action === 'refused').length;
-  const deviating = deviationSkips(plan.changeSet);
-  const text = [formatOfferPlan(plan), ...formatCsvOutcomes(csvOutcomes), '', `Plan written to ${written}`, 'Dry run: nothing was changed in the store.', ...deviationNote(deviating)].join('\n');
+  const text = [formatOfferPlan(plan), ...formatCsvOutcomes(csvOutcomes), '', `Plan written to ${written}`, 'Dry run: nothing was changed in the store.'].join('\n');
   return {
-    exitCode: refused > 0 || deviating.length > 0 ? EXIT_ERROR : plan.changeSet.ops.length > 0 ? EXIT_CHANGES : EXIT_OK,
+    exitCode: refused > 0 ? EXIT_ERROR : plan.changeSet.ops.length > 0 ? EXIT_CHANGES : EXIT_OK,
     json: { changeSet: plan.changeSet, hash: plan.hash, entries: plan.entries },
     text,
   };
@@ -546,7 +532,6 @@ async function planSyncCommand(ctx: CommandContext, rulesPath: string, specPath:
   const stateWritten =
     stateOut && basePlan ? await writeOutputFile(ctx, stateOut, serializeStateSnapshot(createStateSnapshot(rules.app, basePlan.states, createdAt))) : undefined;
   const hasBaseOps = plan.changeSet.ops.some((op) => !isOfferOp(op));
-  const deviating = deviationSkips(plan.changeSet);
   const text = [
     formatSyncPlan(plan),
     ...formatCsvOutcomes(csvOutcomes),
@@ -555,10 +540,9 @@ async function planSyncCommand(ctx: CommandContext, rulesPath: string, specPath:
     ...(stateWritten ? [`State written to ${stateWritten}`] : []),
     'Dry run: nothing was changed in the store.',
     ...(hasBaseOps ? ['', ...baseApplyNote(rules.app)] : []),
-    ...deviationNote(deviating),
   ].join('\n');
   return {
-    exitCode: deviating.length > 0 ? EXIT_ERROR : plan.changeSet.ops.length > 0 || plan.manualActions.length > 0 ? EXIT_CHANGES : EXIT_OK,
+    exitCode: plan.changeSet.ops.length > 0 || plan.manualActions.length > 0 ? EXIT_CHANGES : EXIT_OK,
     json: { changeSet: plan.changeSet, hash: plan.hash, entries: plan.entries, manualActions: plan.manualActions },
     text,
   };

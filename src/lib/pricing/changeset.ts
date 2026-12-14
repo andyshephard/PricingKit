@@ -125,7 +125,7 @@ export interface PlanSkip {
     | 'NO_TARGET'
     | 'INVALID_TARGET'
     | 'AMBIGUOUS_STATE'
-    /** Play percentOfCurrent: Play's price is further from the target than the deviation threshold */
+    /** Read only, from plans written before 2026-12-14: Play's price was further from the target than the deviation threshold (now a warning; the price is written) */
     | 'DEVIATION_ABOVE_THRESHOLD'
     /** Strategy targets: the reference data (e.g. PPP) is older than the spec allows and can't be adjusted */
     | 'STALE_REFERENCE_DATA';
