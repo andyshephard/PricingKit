@@ -235,7 +235,11 @@ export const plans: DocPage = {
             <strong>Idempotent.</strong> Before writing, PricingKit reads each product and compares every territory with its op: one already at{' '}
             <code>after</code> is skipped, one at <code>before</code> is applied, anything else fails with <code>STATE_CHANGED</code> and nothing is
             sent. On Google Play the write checks again on its own read just before sending: a price changed in the meantime fails with{' '}
-            <code>PRICE_CHANGED</code> and nothing is sent. Applying a plan twice changes nothing the second time.
+            <code>PRICE_CHANGED</code> and nothing is sent. <code>apply</code> says how many ops found a changed price: a resume applies them only if
+            the price is back at what the plan expected; otherwise make the plan again the way it was made, from the current prices
+            (<code>pricingkit plan --spec</code> or <code>--rules</code>, <code>pricingkit offer ...</code> for an offer lifecycle plan,{' '}
+            <code>pricingkit undo</code> for an undo plan, or <code>pricingkit plan --workspace</code>), and keep the old plan and its run log: they
+            undo what the run did apply. Applying a plan twice changes nothing the second time.
           </li>
           <li>
             <strong>Resumable.</strong> The run log is saved before every write (marking the op as attempted) and after it, so a log saved before a
@@ -289,8 +293,11 @@ export const plans: DocPage = {
           </p>
           <p>
             Google Play bulk updates are two requests: a preview (<code>dryRun: true</code>) that writes nothing, then the update carrying the
-            previewed prices (<code>expectedPrices</code>). A region whose price changed in between is left alone and reported, and the write
-            re-checks the previewed prices against a fresh read just before sending (<code>PRICE_CHANGED</code>). A percentage change is rounded half-up to the currency&apos;s decimals (USD 9.99 +10% is USD 10.99; whole
+            previewed prices (<code>expectedPrices</code>). No region is ever skipped for a changed price, and no price you haven&apos;t seen is
+            written: an item with a region whose price changed in between, or that the preview didn&apos;t show, is held back with nothing written
+            (<code>needsReview</code>, <code>PRICE_CHANGED</code>), and the write re-checks the previewed prices against a fresh read just before
+            sending. The bulk dialog then previews those items again and opens the review once more with the changed regions marked; they are
+            written when you apply. A percentage change is rounded half-up to the currency&apos;s decimals (USD 9.99 +10% is USD 10.99; whole
             numbers for JPY, KRW and other zero-decimal currencies). &quot;Set fixed price&quot; names its
             currency; regions billed in another currency (or moved to a new billing currency by Google Play) get it converted with the day&apos;s
             exchange rate (for a currency without a live rate, or when live rates are unavailable: Google Play&apos;s own price conversion, then the

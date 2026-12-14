@@ -46,10 +46,14 @@ import { currencyCodeSchema, googlePlayBasePlanIdSchema, googlePlaySkuSchema, re
 //    base plan, every region's current price (`oldPrice`) and the price the
 //    operation gives (`newPrice`). Nothing is written.
 // 2. The same request with `expectedPrices` ({ "<id>" or "<id>/<basePlanId>":
-//    { "<region>": "<oldPrice from the preview>" } }) writes only the regions
-//    listed there whose price is still exactly what the preview showed;
-//    a region whose price has changed since, or that the preview didn't list,
-//    is left alone and reported (PRICE_CHANGED / NOT_PREVIEWED).
+//    { "<region>": "<oldPrice from the preview>" } }) writes an item only if
+//    every region it changes is listed there at exactly its current price.
+//    A region is never skipped for this: an item with a region whose price
+//    changed since the preview (PRICE_CHANGED), or that the preview didn't
+//    list (NOT_PREVIEWED), is held back whole, nothing written for it, and
+//    its result carries `needsReview: true`, `reviewRegions` (what differs)
+//    and the item's fresh `changes`. The bulk modal previews those items
+//    again, shows the review once more and writes them once confirmed.
 //
 // "fixed" sets one amount in one currency (`currency`). A region billed in
 // another currency (or one Play has moved to another currency) gets the amount
@@ -75,7 +79,7 @@ import { currencyCodeSchema, googlePlayBasePlanIdSchema, googlePlaySkuSchema, re
 // The previewed prices are checked twice: against this request's read, and
 // again by the write helper against its own fresh read just before the PATCH
 // (`expected`), so a price changed in between refuses the write
-// (PRICE_CHANGED). Items are deduplicated on product / base plan, so no base
+// (PRICE_CHANGED, also `needsReview`). Items are deduplicated on product / base plan, so no base
 // plan is written twice in one request; what was dropped is listed in
 // `duplicates`.
 //
@@ -105,7 +109,19 @@ import { currencyCodeSchema, googlePlayBasePlanIdSchema, googlePlaySkuSchema, re
 type SkippedRegion = {
   regionCode: string;
   reason: string;
-  code?: 'NO_PRICE' | 'PRICE_CHANGED' | 'NOT_PREVIEWED' | 'CURRENCY_CHANGED';
+  code?: 'NO_PRICE' | 'CURRENCY_CHANGED';
+};
+
+/** A region of a held-back item that has to be reviewed again before it is written */
+type ReviewRegion = {
+  regionCode: string;
+  /** PRICE_CHANGED: its price isn't the previewed one; NOT_PREVIEWED: the preview didn't list it */
+  code: 'PRICE_CHANGED' | 'NOT_PREVIEWED';
+  /** The price the preview showed (PRICE_CHANGED) */
+  previewed?: string;
+  /** Its price now, and what this update would make it */
+  oldPrice: string;
+  newPrice: string;
 };
 
 /** A fixed price converted into the region's billing currency */
@@ -139,8 +155,18 @@ type CurrencyChange = {
 };
 
 const NO_EXISTING_PRICE = 'No existing price in this region (bulk update only changes existing prices)';
-const PRICE_CHANGED = 'The price changed since the preview; preview again';
-const NOT_PREVIEWED = 'Not in the preview this update was confirmed against';
+const PRICE_CHANGED = 'PRICE_CHANGED';
+/** The item's message when it is held back for review */
+function heldForReview(regions: ReviewRegion[]): string {
+  const changed = regions.filter((r) => r.code === 'PRICE_CHANGED').map((r) => r.regionCode);
+  const unseen = regions.filter((r) => r.code === 'NOT_PREVIEWED').map((r) => r.regionCode);
+  return `${PRICE_CHANGED}: ${[
+    changed.length > 0 ? `the price changed since the preview in ${changed.join(', ')}` : '',
+    unseen.length > 0 ? `${unseen.join(', ')} ${unseen.length === 1 ? 'was' : 'were'} not in the preview` : '',
+  ]
+    .filter(Boolean)
+    .join('; ')}. Nothing was written for this item: review its new prices, then apply again.`;
+}
 const SKIPPED_AFTER_FAILURE = 'Skipped due to earlier failure (stopOnFailure)';
 const SKIPPED_AFTER_REFUSAL = 'Skipped: Google Play refused the access token';
 const RATES_CHANGED = 'RATES_CHANGED: the exchange rates changed since the preview, so converted prices would differ from it; preview again. Nothing was written.';
@@ -388,17 +414,18 @@ function planRegions(
   return plan;
 }
 
-/** Keeps only regions whose current price is still what the preview showed */
-function confirmedAgainst(plan: RegionPlan, expected: Record<string, string> | undefined): RegionPlan {
-  const out: RegionPlan = { changes: [], skippedRegions: [...plan.skippedRegions], warnings: [], unconvertible: plan.unconvertible };
-  for (const change of plan.changes) {
-    const previewed = expected?.[change.regionCode];
-    if (previewed === undefined) out.skippedRegions.push({ regionCode: change.regionCode, reason: NOT_PREVIEWED, code: 'NOT_PREVIEWED' });
-    else if (previewed !== change.oldPrice) out.skippedRegions.push({ regionCode: change.regionCode, reason: PRICE_CHANGED, code: 'PRICE_CHANGED' });
-    else out.changes.push(change);
+/**
+ * The regions the preview didn't show as they are now: changed since
+ * (PRICE_CHANGED) or not in it (NOT_PREVIEWED). Any of them holds the whole
+ * item back for review; none is ever skipped.
+ */
+function unreviewedRegions(plan: RegionPlan, expected: Record<string, string> | undefined): ReviewRegion[] {
+  const out: ReviewRegion[] = [];
+  for (const { regionCode, oldPrice, newPrice } of plan.changes) {
+    const previewed = expected?.[regionCode];
+    if (previewed === undefined) out.push({ regionCode, code: 'NOT_PREVIEWED', oldPrice, newPrice });
+    else if (previewed !== oldPrice) out.push({ regionCode, code: 'PRICE_CHANGED', previewed, oldPrice, newPrice });
   }
-  const written = new Set(out.changes.map((c) => c.regionCode));
-  out.warnings = plan.warnings.filter((w) => written.has(w.regionCode));
   return out;
 }
 
@@ -408,6 +435,12 @@ type BulkResult = {
   success: boolean;
   committed: boolean;
   error?: string;
+  /** PRICE_CHANGED with `needsReview` */
+  code?: typeof PRICE_CHANGED;
+  /** Held back, nothing written: its prices changed since the preview; preview it again and confirm */
+  needsReview?: boolean;
+  /** With `needsReview`: the regions that differ from the preview (none of them when the write helper's own read refused) */
+  reviewRegions?: ReviewRegion[];
   changes?: Array<{ regionCode: string; oldPrice: string; newPrice: string }>;
   /** Target regions left unchanged, with the reason */
   skippedRegions?: SkippedRegion[];
@@ -523,7 +556,14 @@ export async function POST(request: NextRequest) {
         results.push({ ...head, success: false, committed: false, error: GOOGLE_REFUSED_TOKEN_MESSAGE });
         return;
       }
-      results.push({ ...head, success: false, committed: false, error: toApiError(error, 'google').message });
+      const apiError = toApiError(error, 'google');
+      if (apiError.code === PRICE_CHANGED) {
+        // The write helper's own fresh read found a price changed since this
+        // request's: nothing was sent; the item goes back to the review
+        results.push({ ...head, success: false, committed: false, needsReview: true, code: PRICE_CHANGED, error: apiError.message });
+        return;
+      }
+      results.push({ ...head, success: false, committed: false, error: apiError.message });
       if (stopOnFailure) stopped = true;
     };
     // Each product / base plan at most once per request (first occurrence wins)
@@ -538,8 +578,7 @@ export async function POST(request: NextRequest) {
       prices: Record<string, Money | undefined>,
       write: (plan: RegionPlan) => Promise<unknown>
     ) => {
-      const planned = planRegions(prices, targetRegions, operation, live, conversion);
-      const plan = dryRun ? planned : confirmedAgainst(planned, expectedPrices?.[key]);
+      const plan = planRegions(prices, targetRegions, operation, live, conversion);
       const changes = plan.changes.map(({ regionCode, oldPrice, newPrice }) => ({ regionCode, oldPrice, newPrice }));
       const skipped = {
         ...(plan.skippedRegions.length > 0 ? { skippedRegions: plan.skippedRegions } : {}),
@@ -561,13 +600,6 @@ export async function POST(request: NextRequest) {
         ratesUsed[used.key] = used.value;
         if (used.live) liveRatesUsed = true;
       }
-      if (conversions.length > 0) {
-        if (!dryRun && conversions.some((used) => exchangeRatesUsed?.[used.key] !== used.value)) {
-          results.push({ ...head, success: false, committed: false, error: RATES_CHANGED, changes, ...skipped });
-          if (stopOnFailure) stopped = true;
-          return;
-        }
-      }
       const currencyChanges = currencyChangesOf(prices, plan, live);
       const flagged = currencyChanges.length > 0 ? { currencyChanges } : {};
       if (currencyChanges.some((c) => !c.priced)) {
@@ -575,6 +607,21 @@ export async function POST(request: NextRequest) {
         results.push({ ...head, success: false, committed: false, error: currencyChangedError(currencyChanges), changes, ...skipped, ...flagged });
         if (stopOnFailure) stopped = true;
         return;
+      }
+      // Never write a price the user didn't see (after the refusals a new
+      // preview can't fix, before RATES_CHANGED: the new preview brings new rates),
+      // nor drop a region for it: hold the item back with its fresh preview, for the review again
+      const unreviewed = dryRun ? [] : unreviewedRegions(plan, expectedPrices?.[key]);
+      if (unreviewed.length > 0) {
+        results.push({ ...head, success: false, committed: false, needsReview: true, code: PRICE_CHANGED, error: heldForReview(unreviewed), reviewRegions: unreviewed, changes, ...skipped, ...flagged });
+        return;
+      }
+      if (conversions.length > 0) {
+        if (!dryRun && conversions.some((used) => exchangeRatesUsed?.[used.key] !== used.value)) {
+          results.push({ ...head, success: false, committed: false, error: RATES_CHANGED, changes, ...skipped });
+          if (stopOnFailure) stopped = true;
+          return;
+        }
       }
       // Nothing to write is a failure, not a successful no-op
       if (plan.changes.length === 0) {
@@ -676,6 +723,7 @@ export async function POST(request: NextRequest) {
     const committed = results.filter((r) => r.committed).length;
     const skipped = results.filter((r) => !r.success && r.error?.startsWith('Skipped')).length;
     const skippedRegions = results.reduce((n, r) => n + (r.skippedRegions?.length ?? 0), 0);
+    const needsReview = results.filter((r) => r.needsReview).length;
 
     const summary = {
       success: failedCount === 0 && successful > 0,
@@ -686,6 +734,8 @@ export async function POST(request: NextRequest) {
       failed: failedCount,
       committed,
       skippedRegions,
+      // Results held back, nothing written, because their prices changed since the preview: preview them again
+      ...(needsReview > 0 ? { needsReview } : {}),
       ...(stopped ? { stoppedEarly: true, skipped } : {}),
       // Items and base plans dropped because the request already covers them
       ...(duplicates.length > 0 ? { duplicates } : {}),

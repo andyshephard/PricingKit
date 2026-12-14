@@ -42,7 +42,7 @@ import { ReviewDialog, type ReviewChange } from './review-dialog';
 import { bulkPriceRangeLines } from './play-price-range';
 import { apiFetch } from '@/lib/web/client';
 import { currencyChangeLines } from './region-currency';
-import { bulkWriteOutcome } from './bulk-outcome';
+import { bulkItemKey, bulkWriteOutcome, changedSinceReview, reviewContext, reviewRequestItems, reviewRowId } from './bulk-outcome';
 import { amountInCurrency } from '@/lib/pricing/rounding';
 import { FIXED_CONVERSION_ROUNDINGS, type FixedConversionRounding } from '@/lib/pricing/convert-fixed';
 
@@ -75,6 +75,8 @@ interface BulkUpdateResult {
   basePlanId?: string;
   success: boolean;
   error?: string;
+  /** Held back, nothing written: its prices changed since the review (previewed again) */
+  needsReview?: boolean;
   changes?: Array<{
     regionCode: string;
     oldPrice: string;
@@ -96,19 +98,26 @@ interface BulkDuplicate {
 }
 
 interface BulkRequestBody {
-  items: Array<{ type: 'product' | 'subscription'; id: string }>;
+  /** basePlanId only when a held-back base plan is previewed again */
+  items: Array<{ type: 'product' | 'subscription'; id: string; basePlanId?: string }>;
   operation: { type: BulkUpdateFormData['operationType']; value?: number; currency?: string; roundTo?: number; rounding?: FixedConversionRounding };
   targetRegions: string[];
   /** The preview's exchange rates (fixed prices converted into other currencies), sent back with the write */
   exchangeRatesUsed?: Record<string, string>;
 }
 
-/** The preview's current prices, which the update is confirmed against: a region whose price changed since is left alone */
+/** A write converts with the preview's rates only (RATES_CHANGED otherwise): keep them with the request */
+function withPreviewRates(request: BulkRequestBody, preview: { exchangeRates?: { used?: unknown } }): BulkRequestBody {
+  const ratesUsed = preview.exchangeRates?.used;
+  return { ...request, ...(ratesUsed && typeof ratesUsed === 'object' ? { exchangeRatesUsed: ratesUsed as Record<string, string> } : {}) };
+}
+
+/** The preview's current prices, which the update is confirmed against: an item whose prices changed since is held back and reviewed again */
 function expectedPricesFrom(preview: BulkUpdateResult[]): Record<string, Record<string, string>> {
   const expected: Record<string, Record<string, string>> = {};
   for (const r of preview) {
     if (!r.success || !r.changes?.length) continue;
-    expected[r.basePlanId ? `${r.id}/${r.basePlanId}` : r.id] = Object.fromEntries(r.changes.map((c) => [c.regionCode, c.oldPrice]));
+    expected[bulkItemKey(r)] = Object.fromEntries(r.changes.map((c) => [c.regionCode, c.oldPrice]));
   }
   return expected;
 }
@@ -119,21 +128,24 @@ function splitPrice(price: string): { currency: string; amount: number } | null 
   return m ? { currency: m[1], amount: Number(m[2]) } : null;
 }
 
-/** Every previewed region change, one review row each */
-function reviewChangesFrom(preview: BulkUpdateResult[]): ReviewChange[] {
+/** Every previewed region change, one review row each; `marks` tags rows that changed since the last review */
+function reviewChangesFrom(preview: BulkUpdateResult[], marks?: Map<string, string>): ReviewChange[] {
   return preview.flatMap((r) =>
     r.success
       ? (r.changes ?? []).map((c) => {
           const before = splitPrice(c.oldPrice);
           const after = splitPrice(c.newPrice);
           const same = before && after && before.currency === after.currency;
+          const id = reviewRowId(r, c.regionCode);
+          const mark = marks?.get(id);
           return {
-            id: `${r.id}/${r.basePlanId ?? ''}/${c.regionCode}`,
+            id,
             label: `${r.id}${r.basePlanId ? ` · ${r.basePlanId}` : ''} · ${c.regionCode}`,
             before: c.oldPrice,
             after: c.newPrice,
             beforeAmount: same ? before.amount : null,
             afterAmount: same ? after.amount : null,
+            ...(mark ? { note: mark } : {}),
           };
         })
       : []
@@ -224,8 +236,13 @@ export function BulkUpdateModal({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [results, setResults] = useState<BulkUpdateResult[] | null>(null);
   // Step 1 result: what the update would do (nothing written yet), and the request it came from
-  const [preview, setPreview] = useState<{ request: BulkRequestBody; results: BulkUpdateResult[]; duplicates: BulkDuplicate[] } | null>(null);
+  // `marks`: in a second review, the rows whose price changed since the first
+  const [preview, setPreview] = useState<{ request: BulkRequestBody; results: BulkUpdateResult[]; duplicates: BulkDuplicate[]; marks?: Map<string, string> } | null>(null);
   const [duplicates, setDuplicates] = useState<BulkDuplicate[]>([]);
+  // Results of the writes so far while held-back items are reviewed again (the held-back ones included, until written)
+  // How many items the update was started for: the page clears its selection after a write
+  const [startedWith, setStartedWith] = useState<number | null>(null);
+  const [written, setWritten] = useState<{ results: BulkUpdateResult[]; duplicates: BulkDuplicate[] } | null>(null);
 
   const form = useForm<BulkUpdateFormData>({
     resolver: zodResolver(bulkUpdateFormSchema),
@@ -271,6 +288,8 @@ export function BulkUpdateModal({
     setIsSubmitting(true);
     setResults(null);
     setPreview(null);
+    setWritten(null);
+    setStartedWith(selectedIds.length);
     try {
       const request: BulkRequestBody = {
         // No basePlanId: /api/bulk expands each subscription to all of its
@@ -286,10 +305,8 @@ export function BulkUpdateModal({
         targetRegions: data.targetRegions,
       };
       const result = await postBulk({ ...request, dryRun: true });
-      // A write converts with the preview's rates only (RATES_CHANGED otherwise)
-      const ratesUsed = result.exchangeRates?.used;
       setPreview({
-        request: { ...request, ...(ratesUsed && typeof ratesUsed === 'object' ? { exchangeRatesUsed: ratesUsed as Record<string, string> } : {}) },
+        request: withPreviewRates(request, result),
         results: result.results,
         duplicates: result.duplicates ?? [],
       });
@@ -300,15 +317,19 @@ export function BulkUpdateModal({
     }
   };
 
-  // Step 2: apply what the preview showed, confirmed against its current prices
+  // Step 2: apply what the preview showed, confirmed against its current prices.
+  // Items whose prices changed since are held back by the route (nothing
+  // written): they are previewed again and the review opens once more, with
+  // the changed regions marked; nothing is dropped.
   const handleApply = async () => {
     if (!preview) return;
     setIsSubmitting(true);
     try {
+      const reviewed = expectedPricesFrom(preview.results);
       const response = await apiFetch('/api/bulk', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...preview.request, expectedPrices: expectedPricesFrom(preview.results) }),
+        body: JSON.stringify({ ...preview.request, expectedPrices: reviewed }),
       });
       // Subscription results are per base plan. A token Google refused partway
       // (401 STORE_REFUSED_TOKEN) still carries what was written before it.
@@ -319,11 +340,34 @@ export function BulkUpdateModal({
       );
       if ('error' in outcome) throw new Error(outcome.error);
 
-      setPreview(null);
-      setResults(outcome.results);
-      setDuplicates(outcome.duplicates);
+      // This write's results replace the held-back ones of the write before
+      const all = {
+        results: [...(written?.results.filter((r) => !r.needsReview) ?? []), ...outcome.results],
+        duplicates: written?.duplicates.length ? written.duplicates : outcome.duplicates,
+      };
       toast[outcome.level](outcome.message);
       if (outcome.refresh) onSuccess();
+
+      if (outcome.review.length > 0) {
+        // The earlier preview's rates don't carry over: the new preview's are the ones reviewed
+        const { exchangeRatesUsed: _earlier, ...rest } = preview.request;
+        void _earlier;
+        const request = { ...rest, items: reviewRequestItems(outcome.review, type) };
+        setWritten(all);
+        try {
+          const again = await postBulk({ ...request, dryRun: true });
+          setPreview({ request: withPreviewRates(request, again), results: again.results, duplicates: [], marks: changedSinceReview(again.results, reviewed) });
+          return;
+        } catch (error) {
+          // The new preview failed: show what was written, the held-back items as not written
+          toast.error(error instanceof Error ? error.message : 'Preview failed');
+        }
+      }
+
+      setPreview(null);
+      setWritten(null);
+      setResults(all.results);
+      setDuplicates(all.duplicates);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Bulk update failed');
     } finally {
@@ -331,7 +375,18 @@ export function BulkUpdateModal({
     }
   };
 
-  const reviewChanges = useMemo(() => (preview ? reviewChangesFrom(preview.results) : []), [preview]);
+  const reviewChanges = useMemo(() => (preview ? reviewChangesFrom(preview.results, preview.marks) : []), [preview]);
+  const changedSinceLast = preview?.marks?.size ?? 0;
+
+  // Closing the review: after an earlier write, show what it did (held-back items as not written)
+  const closeReview = () => {
+    if (written) {
+      setResults(written.results);
+      setDuplicates(written.duplicates);
+      setWritten(null);
+    }
+    setPreview(null);
+  };
   const previewFailures = preview?.results.filter((r) => !r.success) ?? [];
   const previewSkippedRegions = preview?.results.reduce((n, r) => n + (r.skippedRegions?.length ?? 0), 0) ?? 0;
   const previewCurrencyChanges = useMemo(() => (preview ? currencyChangeLines(preview.results) : []), [preview]);
@@ -341,6 +396,8 @@ export function BulkUpdateModal({
   const handleClose = () => {
     setResults(null);
     setPreview(null);
+    setWritten(null);
+    setStartedWith(null);
     setDuplicates([]);
     form.reset();
     onOpenChange(false);
@@ -352,7 +409,7 @@ export function BulkUpdateModal({
         <DialogHeader>
           <DialogTitle>Bulk Update Prices</DialogTitle>
           <DialogDescription>
-            Update prices for {selectedIds.length} selected{' '}
+            Update prices for {(results || written) && startedWith !== null ? startedWith : selectedIds.length} selected{' '}
             {type === 'product'
               ? 'products'
               : 'subscriptions (all base plans of each)'}
@@ -679,30 +736,41 @@ export function BulkUpdateModal({
         <ReviewDialog
           open={preview !== null}
           onOpenChange={(next) => {
-            if (!next) setPreview(null);
+            if (!next) closeReview();
           }}
-          context={`${selectedIds.length} selected ${type === 'product' ? (selectedIds.length === 1 ? 'product' : 'products') : selectedIds.length === 1 ? 'subscription (every base plan)' : 'subscriptions (every base plan)'} · Google Play`}
+          context={`${reviewContext(preview?.request.items ?? [], type)} · Google Play`}
           changes={reviewChanges}
           noun={{ one: 'region price', other: 'region prices' }}
           warning={
+            written ||
             previewFailures.length > 0 ||
             previewSkippedRegions > 0 ||
             previewCurrencyChanges.length > 0 ||
             previewRangeLines.length > 0 ||
             (preview?.duplicates.length ?? 0) > 0 ? (
-              <PreviewWarnings
-                failures={previewFailures}
-                skippedRegions={previewSkippedRegions}
-                duplicates={preview?.duplicates ?? []}
-                currencyChanges={previewCurrencyChanges}
-                rangeLines={previewRangeLines}
-              />
+              <>
+                {written && (
+                  <p className="mb-1 font-semibold">
+                    Prices changed in Google Play since your review
+                    {changedSinceLast > 0 ? ` in ${changedSinceLast} ${changedSinceLast === 1 ? 'region (marked below)' : 'regions (marked below)'}` : ''}. Nothing
+                    was written for these yet; the rest of the update is done. Check the new prices, then apply.
+                  </p>
+                )}
+                <PreviewWarnings
+                  failures={previewFailures}
+                  skippedRegions={previewSkippedRegions}
+                  duplicates={preview?.duplicates ?? []}
+                  currencyChanges={previewCurrencyChanges}
+                  rangeLines={previewRangeLines}
+                />
+              </>
             ) : undefined
           }
           note={
             <>
               Nothing has changed yet. Each region is applied only if its price is still the one shown here, and checked again just before the
-              write. {fixedCurrency ? <>Regions billed in another currency than {fixedCurrency} get the price converted with the exchange rates shown. </> : null}
+              write; if one has changed, you review that item again before it is written.{' '}
+              {fixedCurrency ? <>Regions billed in another currency than {fixedCurrency} get the price converted with the exchange rates shown. </> : null}
               {type === 'subscription' ? 'Existing subscribers stay on their price (a legacy price cohort) until it is migrated.' : null}
             </>
           }

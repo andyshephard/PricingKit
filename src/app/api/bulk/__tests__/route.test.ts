@@ -339,15 +339,44 @@ describe('POST /api/bulk', () => {
       expect(getInAppProduct).not.toHaveBeenCalled();
     });
 
-    it('writes only regions whose price is still the previewed one', async () => {
+    it('never skips a changed or unpreviewed region: the item is held back for review, with its fresh changes', async () => {
       getInAppProduct.mockResolvedValue(product);
       updateInAppProductPrices.mockResolvedValue(product);
       const body = await (await POST(bulkRequest({ ...base, targetRegions: ['US', 'JP'], expectedPrices: { coins_100: { US: 'USD 11' } } }))).json();
       expect(updateInAppProductPrices).not.toHaveBeenCalled();
-      expect(body.results[0]).toMatchObject({ success: false });
-      expect(body.results[0].skippedRegions.map((r: { regionCode: string; code: string }) => [r.regionCode, r.code])).toEqual([
-        ['US', 'PRICE_CHANGED'],
-        ['JP', 'NOT_PREVIEWED'],
+      expect(body).toMatchObject({ success: false, committed: 0, needsReview: 1, skippedRegions: 0 });
+      expect(body.results[0]).toMatchObject({ id: 'coins_100', success: false, committed: false, needsReview: true, code: 'PRICE_CHANGED', error: expect.stringMatching(/^PRICE_CHANGED: .*Nothing was written for this item/) });
+      expect(body.results[0].skippedRegions).toBeUndefined();
+      expect(body.results[0].reviewRegions).toEqual([
+        { regionCode: 'US', code: 'PRICE_CHANGED', previewed: 'USD 11', oldPrice: 'USD 12', newPrice: 'USD 13.2' },
+        { regionCode: 'JP', code: 'NOT_PREVIEWED', oldPrice: 'JPY 1234', newPrice: 'JPY 1357' },
+      ]);
+      // The whole item's fresh preview, so the review can show every region again
+      expect(body.results[0].changes).toEqual([
+        { regionCode: 'US', oldPrice: 'USD 12', newPrice: 'USD 13.2' },
+        { regionCode: 'JP', oldPrice: 'JPY 1234', newPrice: 'JPY 1357' },
+      ]);
+    });
+
+    it('holds back only the item that changed; the others are written', async () => {
+      getInAppProduct.mockImplementation(async (_t: unknown, _p: unknown, sku: string) => ({ ...product, sku }));
+      updateInAppProductPrices.mockResolvedValue(product);
+      const body = await (
+        await POST(
+          bulkRequest({
+            ...base,
+            items: [{ type: 'product', id: 'coins_100' }, { type: 'product', id: 'coins_200' }],
+            targetRegions: ['US'],
+            expectedPrices: { coins_100: { US: 'USD 12' }, coins_200: { US: 'USD 10' } },
+          })
+        )
+      ).json();
+      expect(updateInAppProductPrices).toHaveBeenCalledTimes(1);
+      expect(updateInAppProductPrices.mock.calls[0][2]).toBe('coins_100');
+      expect(body).toMatchObject({ success: false, committed: 1, successful: 1, failed: 1, needsReview: 1 });
+      expect(body.results.map((r: { id: string; needsReview?: boolean }) => [r.id, r.needsReview ?? false])).toEqual([
+        ['coins_100', false],
+        ['coins_200', true],
       ]);
     });
 
@@ -509,6 +538,24 @@ describe('POST /api/bulk', () => {
         US: { currencyCode: 'USD', units: '9', nanos: 990_000_000 },
         JP: { currencyCode: 'JPY', units: '1490' },
       });
+    });
+
+    it('hold a changed price back for review before RATES_CHANGED (the new preview brings new rates), after MISSING_EXCHANGE_RATE', async () => {
+      getInAppProduct.mockResolvedValue(product);
+      const request = { items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'fixed', value: 9.99, currency: 'USD' }, targetRegions: ['US', 'JP'] };
+      // JP changed since the preview and no rates sent back: review again, not RATES_CHANGED
+      const changed = await (await POST(bulkRequest({ ...request, expectedPrices: { coins_100: { US: 'USD 12', JP: 'JPY 1000' } } }))).json();
+      expect(changed.results[0]).toMatchObject({ success: false, committed: false, needsReview: true, code: 'PRICE_CHANGED' });
+      expect(changed.results[0].reviewRegions).toEqual([{ regionCode: 'JP', code: 'PRICE_CHANGED', previewed: 'JPY 1000', oldPrice: 'JPY 1234', newPrice: 'JPY 1490' }]);
+
+      // A region with no rate anywhere can't be fixed by a new preview: refused, not held for review
+      getInAppProduct.mockResolvedValue({ ...product, prices: { ...product.prices, XX: { currencyCode: 'XYZ', units: '5' } } });
+      const missing = await (
+        await POST(bulkRequest({ ...request, targetRegions: ['US', 'JP', 'XX'], expectedPrices: { coins_100: { US: 'USD 12', JP: 'JPY 1000' } } }))
+      ).json();
+      expect(missing.results[0]).toMatchObject({ success: false, error: expect.stringMatching(/^MISSING_EXCHANGE_RATE/) });
+      expect(missing.results[0].needsReview).toBeUndefined();
+      expect(updateInAppProductPrices).not.toHaveBeenCalled();
     });
 
     it('refuse a write whose store or fallback rate differs from the preview\'s (RATES_CHANGED)', async () => {
@@ -687,7 +734,7 @@ describe('POST /api/bulk', () => {
       expect(updateBasePlanPrices.mock.calls[0][6]).toEqual({ expected: { US: { currencyCode: 'USD', units: '100' } } });
     });
 
-    it('reports PRICE_CHANGED when the price moved between this request\'s read and the write', async () => {
+    it('holds the item back for review (PRICE_CHANGED) when the price moved between this request\'s read and the write', async () => {
       getInAppProduct.mockResolvedValue(product);
       const { assertExpectedPrices } = await import('@/lib/google-play/expected-prices');
       updateInAppProductPrices.mockImplementation(async (...args: unknown[]) => {
@@ -697,7 +744,8 @@ describe('POST /api/bulk', () => {
       const body = await (
         await POST(bulkRequest({ items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'percentage', value: 10 }, targetRegions: ['US'], expectedPrices: { coins_100: { US: 'USD 12' } } }))
       ).json();
-      expect(body.results[0]).toMatchObject({ success: false, committed: false, error: expect.stringMatching(/^PRICE_CHANGED/) });
+      expect(body.results[0]).toMatchObject({ success: false, committed: false, needsReview: true, code: 'PRICE_CHANGED', error: expect.stringMatching(/^PRICE_CHANGED/) });
+      expect(body.needsReview).toBe(1);
     });
   });
 });
