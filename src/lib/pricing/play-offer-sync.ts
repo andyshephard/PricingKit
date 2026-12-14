@@ -264,9 +264,7 @@ export function planPlayOfferSync(input: PlanPlayOfferSyncInput): OfferSyncPlan 
           ? 'NOT_CONFIGURED'
           : row.flags.some((f) => f.code === 'NO_PLAY_PRICE')
             ? 'UNRESOLVED_PRICE_POINT'
-            : row.flags.some((f) => f.code === 'DEVIATION_ABOVE_THRESHOLD')
-              ? 'DEVIATION_ABOVE_THRESHOLD'
-              : 'INVALID_TARGET';
+            : 'INVALID_TARGET';
         skipped.push({ product: rule.product, territory: row.region, offerKey: rule.key, reason, detail: `${detail} (the offer keeps its current price here)` });
         continue;
       }

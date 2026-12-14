@@ -310,8 +310,8 @@ export function derivePlayPhasePrices(input: PlayDerivationInput): PlayPreviewRo
         row.deviation = subtractDecimal(amount, row.exactTarget);
         row.deviationRatio = deviationRatio(row.exactTarget, amount);
         if (compareDecimal(row.deviationRatio, threshold) > 0) {
-          // An error on Play: the region is left out rather than priced far from its rule (raise deviationThreshold to accept it)
-          row.flags.push(flag('DEVIATION_ABOVE_THRESHOLD', 'error', `Play's price ${amount} is ${row.deviationRatio} away from the target ${row.exactTarget} (threshold ${threshold}); left out`));
+          // A warning only (board decision 2026-12-14, no skips): Play's price is written and the plan says how far it is from the rule
+          row.flags.push(flag('DEVIATION_ABOVE_THRESHOLD', 'warning', `Play's price ${amount} is ${row.deviationRatio} away from the target ${row.exactTarget} (threshold ${threshold}); written as Play's price`));
         }
         break;
       }
@@ -390,7 +390,6 @@ function skipReason(row: PlayPreviewRow): PlanSkip['reason'] {
   if (codes.includes('CURRENCY_MISMATCH')) return 'CURRENCY_MISMATCH';
   if (codes.includes('NO_PLAY_PRICE')) return 'UNRESOLVED_PRICE_POINT';
   if (codes.includes('NO_AMOUNT')) return 'NO_TARGET';
-  if (codes.includes('DEVIATION_ABOVE_THRESHOLD')) return 'DEVIATION_ABOVE_THRESHOLD';
   return 'INVALID_TARGET';
 }
 

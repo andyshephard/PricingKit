@@ -9,6 +9,7 @@ import {
   invertPlayOfferOp,
   buildUndoChangeSet,
   planPlayOfferSync,
+  playRuleKey,
   parseChangeSet,
   parseRun,
   planPlayOfferChanges,
@@ -273,7 +274,7 @@ describe('review fixes', () => {
     expect(absolute[0].flags[0].code).toBe('INVALID_AMOUNT');
   });
 
-  it('skips a percent-of-current region whose Play price is further from the target than the threshold', () => {
+  it('prices a percent-of-current region whose Play price is further from the target than the threshold, with a warning', () => {
     const rows = derivePlayPhasePrices({
       pricing: { type: 'percentOfCurrent', percent: '50', snap: 'nearest' },
       phase: { duration: 'P1Y', recurrenceCount: 1 },
@@ -282,7 +283,8 @@ describe('review fixes', () => {
       territories: ['US'],
       snapped: { resolved: { US: { currency: 'USD', amount: '31.99' } }, unresolved: {} },
     });
-    expect(rows[0]).toMatchObject({ ok: false, flags: [{ code: 'DEVIATION_ABOVE_THRESHOLD', severity: 'error' }] });
+    expect(rows[0]).toMatchObject({ ok: true, offerPrice: '31.99', config: { type: 'price', currency: 'USD', amount: '31.99' }, flags: [{ code: 'DEVIATION_ABOVE_THRESHOLD', severity: 'warning' }] });
+    expect(rows[0].flags[0].message).toMatch(/written as Play's price/);
     const looser = derivePlayPhasePrices({
       pricing: { type: 'percentOfCurrent', percent: '50', snap: 'nearest' },
       phase: { duration: 'P1Y', recurrenceCount: 1 },
@@ -292,7 +294,7 @@ describe('review fixes', () => {
       snapped: { resolved: { US: { currency: 'USD', amount: '31.99' } }, unresolved: {} },
       deviationThreshold: '0.1',
     });
-    expect(looser[0].ok).toBe(true);
+    expect(looser[0]).toMatchObject({ ok: true, flags: [] });
   });
 
   it('turns a discount the base no longer covers into a manual action in sync', () => {
@@ -306,6 +308,24 @@ describe('review fixes', () => {
     expect(plan.manualActions).toMatchObject([{ code: 'RULE_NOT_APPLICABLE', territories: ['US'], message: expect.stringMatching(/no longer below the base price/) }]);
     expect(plan.changeSet.skipped?.some((s) => s.territory === 'US')).toBeFalsy();
     expect(plan.entries[0].action).toBe('manual');
+  });
+
+  it('syncs a region whose Play price is beyond the rule deviationThreshold to that price, with a warning, never a skip', () => {
+    const offer = state({ key: 'half', phases: [{ duration: 'P1Y', recurrenceCount: 1, regions: { US: { type: 'price', currency: 'USD', amount: '25.99' } } }], regions: { US: { newSubscriberAvailability: true } } });
+    const rule = { product, kind: 'play.offer' as const, key: 'half', pricing: { type: 'percentOfCurrent' as const, percent: '50', snap: 'nearest' as const }, syncWithBase: true, deviationThreshold: '0.01' };
+    const plan = planPlayOfferSync({
+      app,
+      rules: [rule],
+      products: [{ product, billingPeriod: 'P1Y', base, offers: [store(offer)] }],
+      // 50% of 59.99 = 29.995; Play's price 31.99 is 6.6% away
+      snaps: { [playRuleKey(rule)]: { resolved: { US: { currency: 'USD', amount: '31.99' } }, unresolved: {} } },
+      regionsVersion: '2025/03',
+    });
+    expect(plan.changeSet.skipped ?? []).toEqual([]);
+    expect(plan.changeSet.ops).toHaveLength(1);
+    expect((plan.changeSet.ops[0] as PlayOfferOp).after?.phases[0].regions.US).toEqual({ type: 'price', currency: 'USD', amount: '31.99' });
+    expect(plan.entries[0].warnings.join('\n')).toMatch(/US: Play's price 31\.99 is .* away from the target 29\.995 \(threshold 0\.01\)/);
+    expect(plan.changeSet.warnings?.some((w) => /threshold 0\.01/.test(w.message))).toBe(true);
   });
 
   it('tags start with a letter', () => {
