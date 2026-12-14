@@ -390,7 +390,8 @@ export const plans: DocPage = {
               <strong>Below the minimum:</strong> the price is raised to the country&apos;s minimum, like the App Store&apos;s lowest price point,
               with a warning naming the country, the computed price and the minimum (<code>RAISED_TO_STORE_MINIMUM</code>). The bulk pricing
               dialogs&apos; review and the bulk update&apos;s preview show the raised price, and that is what Apply sends; in{' '}
-              <code>pricingkit plan</code> the op&apos;s new price is the minimum and the warning is a plan warning; the product and base plan
+              <code>pricingkit plan</code> the op&apos;s new price is the minimum and the warning is a plan warning (with{' '}
+              <code>measure: proceeds</code>, the op&apos;s note says the price was raised and estimates no proceeds); the product and base plan
               editors send the minimum and show the warning after saving. A price you don&apos;t change is never judged.
             </li>
             <li>
