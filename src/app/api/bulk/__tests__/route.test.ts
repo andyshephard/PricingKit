@@ -33,6 +33,13 @@ vi.mock('@/lib/google-play/region-currencies', async (importOriginal) => {
   return { ...actual, fetchLiveRegions: (...args: unknown[]) => fetchLiveRegions(...args) };
 });
 
+// The day's exchange rates (units per USD), for a fixed price in another currency
+const getExchangeRates = vi.fn();
+vi.mock('@/lib/exchange-rates/client', () => ({ getExchangeRates: (...args: unknown[]) => getExchangeRates(...args) }));
+/** 2025-12-14 00:00 UTC */
+const RATES_TIMESTAMP = 1_765_670_400;
+const rates = { base: 'USD', timestamp: RATES_TIMESTAMP, fetchedAt: '2026-12-14T01:00:00.000Z', rates: { USD: 1, JPY: 150, EUR: 0.9, ARS: 1000 } };
+
 import { POST } from '../route';
 
 function bulkRequest(body: unknown) {
@@ -64,6 +71,8 @@ beforeEach(() => {
   updateBasePlanPrices.mockReset();
   fetchLiveRegions.mockReset();
   fetchLiveRegions.mockResolvedValue({ currencies: {} });
+  getExchangeRates.mockReset();
+  getExchangeRates.mockResolvedValue(rates);
 });
 
 describe('POST /api/bulk', () => {
@@ -355,13 +364,113 @@ describe('POST /api/bulk', () => {
   });
 
   describe('fixed prices', () => {
-    it('apply in one currency only: other currencies are left alone, never converted', async () => {
+    it('are converted into each other billing currency with the day\'s rate, rounded, with a warning per converted region', async () => {
       getInAppProduct.mockResolvedValue(product);
       const body = await (
         await POST(bulkRequest({ items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'fixed', value: 9.99, currency: 'USD' }, targetRegions: ['US', 'JP'], dryRun: true }))
       ).json();
-      expect(body.results[0].changes).toEqual([{ regionCode: 'US', oldPrice: 'USD 12', newPrice: 'USD 9.99' }]);
-      expect(body.results[0].skippedRegions).toEqual([{ regionCode: 'JP', code: 'OTHER_CURRENCY', reason: expect.stringMatching(/never converted/) }]);
+      // 9.99 x 150 = 1498.5 JPY -> nearest price ending (default nearest-99): 1490
+      expect(body.results[0].changes).toEqual([
+        { regionCode: 'US', oldPrice: 'USD 12', newPrice: 'USD 9.99' },
+        { regionCode: 'JP', oldPrice: 'JPY 1234', newPrice: 'JPY 1490' },
+      ]);
+      expect(body.results[0].skippedRegions).toBeUndefined();
+      expect(body.results[0].warnings).toEqual([
+        {
+          regionCode: 'JP',
+          code: 'CONVERTED_FIXED_PRICE',
+          rate: 150,
+          from: 'USD',
+          to: 'JPY',
+          message: 'JP: USD 9.99 converted to JPY at 150 JPY per USD (exchange rates of 2025-12-14), rounded to the nearest price ending: JPY 1490',
+        },
+      ]);
+      expect(body.exchangeRates).toEqual({ timestamp: RATES_TIMESTAMP, date: '2025-12-14' });
+      expect(getExchangeRates).toHaveBeenCalledTimes(1);
+    });
+
+    it('round a converted amount the way the request asks (round-up, none)', async () => {
+      getInAppProduct.mockResolvedValue({ ...product, prices: { ...product.prices, DE: { currencyCode: 'EUR', units: '11' } } });
+      const newPrices = async (rounding: string) =>
+        (
+          await (
+            await POST(bulkRequest({ items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'fixed', value: 9.99, currency: 'USD', rounding }, targetRegions: ['DE', 'JP'], dryRun: true }))
+          ).json()
+        ).results[0].changes.map((c: { newPrice: string }) => c.newPrice);
+      // 9.99 x 0.9 = 8.991 EUR; 9.99 x 150 = 1498.5 JPY
+      expect(await newPrices('round-up')).toEqual(['EUR 8.99', 'JPY 1590']);
+      expect(await newPrices('none')).toEqual(['EUR 8.99', 'JPY 1499']);
+      expect(await newPrices('nearest-99')).toEqual(['EUR 8.99', 'JPY 1490']);
+      const bad = await POST(bulkRequest({ items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'fixed', value: 9.99, currency: 'USD', rounding: 'nearest-tier' }, targetRegions: ['JP'], dryRun: true }));
+      expect(bad.status).toBe(400);
+    });
+
+    it('in a single currency read no exchange rates', async () => {
+      getInAppProduct.mockResolvedValue(product);
+      const body = await (
+        await POST(bulkRequest({ items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'fixed', value: 9.99, currency: 'USD' }, targetRegions: ['US'], dryRun: true }))
+      ).json();
+      expect(body.results[0].warnings).toBeUndefined();
+      expect(body.exchangeRates).toBeUndefined();
+      const percentage = await POST(bulkRequest({ items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'percentage', value: 10 }, targetRegions: ['US'], dryRun: true }));
+      expect(percentage.status).toBe(200);
+      expect(getExchangeRates).toHaveBeenCalledTimes(1); // the fixed request only
+    });
+
+    it('refuse the item, never a 1.0 rate, when a region\'s currency has no rate (MISSING_EXCHANGE_RATE)', async () => {
+      getInAppProduct.mockResolvedValue({ ...product, prices: { ...product.prices, XX: { currencyCode: 'XYZ', units: '5' } } });
+      const body = await (
+        await POST(bulkRequest({ items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'fixed', value: 9.99, currency: 'USD' }, targetRegions: ['US', 'JP', 'XX'], dryRun: true }))
+      ).json();
+      expect(body.results[0]).toMatchObject({ success: false, committed: false, error: expect.stringMatching(/^MISSING_EXCHANGE_RATE: .*XX \(XYZ\).*Nothing was written/) });
+      expect(body.results[0].skippedRegions).toBeUndefined();
+    });
+
+    it('refuse the items that need a conversion when exchange rates are unavailable; single-currency items still price', async () => {
+      getExchangeRates.mockRejectedValue(new Error('upstream down'));
+      getInAppProduct.mockImplementation(async (_t: unknown, _p: unknown, sku: string) =>
+        sku === 'usd_only' ? { ...product, sku, prices: { US: product.prices!.US } } : product
+      );
+      const body = await (
+        await POST(
+          bulkRequest({
+            items: [{ type: 'product', id: 'coins_100' }, { type: 'product', id: 'usd_only' }],
+            operation: { type: 'fixed', value: 9.99, currency: 'USD' },
+            targetRegions: ['US', 'JP'],
+            dryRun: true,
+          })
+        )
+      ).json();
+      expect(body.results[0]).toMatchObject({ id: 'coins_100', success: false, error: expect.stringMatching(/^MISSING_EXCHANGE_RATE: .*JP \(JPY\)/) });
+      expect(body.results[1]).toMatchObject({ id: 'usd_only', success: true, changes: [{ regionCode: 'US', newPrice: 'USD 9.99' }] });
+    });
+
+    it('write the converted price only against the preview\'s rates (RATES_CHANGED otherwise)', async () => {
+      getInAppProduct.mockResolvedValue(product);
+      updateInAppProductPrices.mockResolvedValue({});
+      const request = { items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'fixed', value: 9.99, currency: 'USD' }, targetRegions: ['US', 'JP'] };
+      const expectedPrices = { coins_100: { US: 'USD 12', JP: 'JPY 1234' } };
+
+      for (const exchangeRatesTimestamp of [undefined, RATES_TIMESTAMP - 3600]) {
+        const body = await (await POST(bulkRequest({ ...request, expectedPrices, exchangeRatesTimestamp }))).json();
+        expect(body.results[0]).toMatchObject({ success: false, committed: false, error: expect.stringMatching(/^RATES_CHANGED: .*preview again/) });
+      }
+      expect(updateInAppProductPrices).not.toHaveBeenCalled();
+
+      const body = await (await POST(bulkRequest({ ...request, expectedPrices, exchangeRatesTimestamp: RATES_TIMESTAMP }))).json();
+      expect(body.results[0]).toMatchObject({ success: true, committed: true });
+      expect(updateInAppProductPrices.mock.calls[0][3]).toEqual({
+        US: { currencyCode: 'USD', units: '9', nanos: 990_000_000 },
+        JP: { currencyCode: 'JPY', units: '1490' },
+      });
+    });
+
+    it('converted below Google Play\'s minimum are raised to it, with both warnings', async () => {
+      getInAppProduct.mockResolvedValue(product);
+      const body = await (
+        await POST(bulkRequest({ items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'fixed', value: 0.01, currency: 'USD', rounding: 'none' }, targetRegions: ['JP'], dryRun: true }))
+      ).json();
+      expect(body.results[0].warnings.map((w: { code: string }) => w.code)).toEqual(['CONVERTED_FIXED_PRICE', 'RAISED_TO_STORE_MINIMUM']);
     });
 
     it('need a currency and a value of 0 or more', async () => {
@@ -560,13 +669,19 @@ describe('POST /api/bulk: a region Play moved to a new billing currency', () => 
     expect(options.liveRegions).toEqual(live);
   });
 
-  it('a fixed price in the old currency does not price AR', async () => {
+  it('a fixed price in the old currency is converted into the currency Play bills AR in now', async () => {
     getInAppProduct.mockResolvedValue(arProduct);
     const body = await (
       await POST(bulkRequest({ items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'fixed', value: 5000, currency: 'ARS' }, targetRegions: ['AR'], dryRun: true }))
     ).json();
-    expect(body.results[0].success).toBe(false);
-    expect(body.results[0].skippedRegions[0]).toMatchObject({ regionCode: 'AR', code: 'CURRENCY_CHANGED' });
+    // ARS 5000 / 1000 = USD 5 -> nearest price ending: USD 4.99
+    expect(body.results[0]).toMatchObject({
+      success: true,
+      changes: [{ regionCode: 'AR', oldPrice: 'ARS 9999', newPrice: 'USD 4.99' }],
+      warnings: [{ regionCode: 'AR', code: 'CONVERTED_FIXED_PRICE', from: 'ARS', to: 'USD', rate: 0.001 }],
+      currencyChanges: [{ regionCode: 'AR', billedIn: 'USD', storedPrice: 'ARS 9999', priced: true }],
+    });
+    expect(body.results[0].skippedRegions).toBeUndefined();
   });
 
   it('flags a base plan the same way', async () => {

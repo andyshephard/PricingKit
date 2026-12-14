@@ -36,3 +36,4 @@ export * from './multipliers';
 export * from './prices-csv';
 export * from './parity';
 export * from './workspace';
+export * from './convert-fixed';
