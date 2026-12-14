@@ -74,6 +74,7 @@ import {
 import { useUpdateProductPrices } from '@/hooks/use-products';
 import { apiFetch } from '@/lib/web/client';
 import { useRegionCurrencies } from '@/hooks/use-region-currencies';
+import { useAppleInAppPurchaseStoreRates } from '@/hooks/use-apple-store-rates';
 import { RegionCurrencyBadge, RegionCurrencyNotice } from '@/components/pricing/region-currency-notice';
 import { billingCurrencies, describeStoredCurrencyChange, storedCurrencyChanges, unpricedCurrencyChanges } from '@/components/pricing/region-currency';
 
@@ -178,8 +179,11 @@ export function BulkPricingModal({
   // Google Play: each region's billing currency now (live, shared with the
   // product page). A region Play moved to a new currency (AR: ARS -> USD) is
   // flagged and priced in the new one, never the stored price's.
-  const liveCurrencies = useRegionCurrencies(platform === 'google').data?.currencies;
+  const regionCurrencies = useRegionCurrencies(platform === 'google').data;
+  const liveCurrencies = regionCurrencies?.currencies;
   const googleLive = platform === 'google' ? liveCurrencies : undefined;
+  // Play's own USD conversion: the rate for a currency the live exchange rates lack, before the fallback table (PRI-197)
+  const googleUsdRates = platform === 'google' ? regionCurrencies?.usdRates : undefined;
 
   // Currency derived from selected base region: Apple's territory table; on
   // Google Play the region's live billing currency, else the region table's.
@@ -391,16 +395,40 @@ export function BulkPricingModal({
   // stored price's (the strategy's table for regions without either)
   const actualCurrencies = useMemo(() => billingCurrencies(normalizedPrices, googleLive), [normalizedPrices, googleLive]);
 
+  // App Store: a currency without a live exchange rate is priced at Apple's own conversion (the in-app
+  // purchase's price equalizations), else the built-in fallback rates, with a warning on the row (PRI-213).
+  // Read only when some region's currency needs it.
+  const needsAppleStoreRates = useMemo(
+    () =>
+      platform === 'apple' &&
+      open &&
+      exchangeRatesFetched &&
+      [...allRegions.map((r) => r.currency), baseCurrency].some((c) => c !== 'USD' && !(exchangeRates?.rates[c] && exchangeRates.rates[c] > 0)),
+    [platform, open, exchangeRatesFetched, allRegions, baseCurrency, exchangeRates]
+  );
+  const appleStoreRates = useAppleInAppPurchaseStoreRates(product.sku, needsAppleStoreRates).data;
+  const rateOptions = useMemo(
+    () =>
+      platform === 'apple'
+        ? appleStoreRates
+          ? { store: appleStoreRates }
+          : {}
+        : googleUsdRates
+          ? { store: { store: 'google-play' as const, regions: googleUsdRates } }
+          : {},
+    [platform, appleStoreRates, googleUsdRates]
+  );
+
 
   // Custom strategy: the table's multipliers, plus each territory it leaves out filled with its PPP multiplier
   const customPrices = useMemo(
     () =>
       strategy === 'custom'
         ? customPricing(custom.table, baseRegion, targetRegions, (code) =>
-            pppFillMultiplier(code, baseRegion, pppData ?? undefined, actualCurrencies, exchangeRates ?? undefined, baseCurrency)
+            pppFillMultiplier(code, baseRegion, pppData ?? undefined, actualCurrencies, exchangeRates ?? undefined, baseCurrency, rateOptions)
           )
         : undefined,
-    [strategy, custom.table, baseRegion, targetRegions, pppData, actualCurrencies, exchangeRates, baseCurrency]
+    [strategy, custom.table, baseRegion, targetRegions, pppData, actualCurrencies, exchangeRates, baseCurrency, rateOptions]
   );
   // Calculate preview prices using the user-selected base region + currency.
   const previewPrices = useMemo(() => {
@@ -417,7 +445,8 @@ export function BulkPricingModal({
       exchangeRates ?? undefined, // Dynamic exchange rates from API
       baseCurrency,
       baseRegion,
-      platform === 'apple' ? getPriceTiersForCurrency : undefined
+      platform === 'apple' ? getPriceTiersForCurrency : undefined,
+      rateOptions
     );
 
     // For Apple, match each calculated price to the closest available tier
@@ -439,7 +468,7 @@ export function BulkPricingModal({
     }) : calculatedPrices;
 
     return finalPrices;
-  }, [customPrices, basePriceNum, targetRegions, strategy, rounding, pppData, actualCurrencies, exchangeRates, platform, baseCurrency, baseRegion]);
+  }, [customPrices, basePriceNum, targetRegions, strategy, rounding, pppData, actualCurrencies, exchangeRates, platform, baseCurrency, baseRegion, rateOptions]);
 
   // Get current price for a region
   // Google Play: a price below the region's published minimum is raised to it (the review shows, and Apply sends, the raised price)
@@ -1272,11 +1301,11 @@ export function BulkPricingModal({
                                 <TooltipTrigger asChild>
                                   <span className="inline-flex items-center gap-1 text-xs text-destructive cursor-help">
                                     <AlertTriangle className="h-3 w-3" />
-                                    No exchange rate
+                                    Needs a manual price
                                   </span>
                                 </TooltipTrigger>
                                 <TooltipContent side="top">
-                                  <p className="text-xs">{calculated.errorMessage}. This region will not be updated.</p>
+                                  <p className="text-xs">{calculated.errorMessage}. Bulk pricing leaves this region unchanged.</p>
                                 </TooltipContent>
                               </Tooltip>
                             ) : (

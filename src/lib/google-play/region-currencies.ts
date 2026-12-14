@@ -9,31 +9,58 @@ import { convertRegionPrices, type ConvertRegionPricesResponse } from './pricing
 import { ApiError } from '../utils/api-error';
 import type { TokenSource } from '../token-source';
 import type { RequestContext } from '../utils/request-budget';
+import type { StoreExchangeRates } from '../pricing/strategies';
 
 /** Play's current regions version and each region's billing currency in it */
 export interface LiveRegions {
   version?: string;
   /** alpha-2 -> ISO 4217 */
   currencies: Record<string, string>;
+  /**
+   * Play's own conversion out of US dollars per region (alpha-2), tax taken
+   * out: the store rate a pricing strategy uses for a currency without a live
+   * exchange rate. Regions whose conversion can't be read get none.
+   */
+  usdRates?: StoreExchangeRates['regions'];
+}
+
+/**
+ * The USD amount converted to read the regions: large enough that Play's
+ * per-country price patterns (charm endings) barely move the derived rate
+ * (USD 1 -> EUR 0.99 would be 7% off; USD 100 -> EUR 92.99 is 0.1%).
+ */
+export const PLAY_RATE_PROBE_USD = 100;
+
+function moneyNumber(money: { units?: string; nanos?: number } | undefined): number {
+  return Number(money?.units ?? '0') + (money?.nanos ?? 0) / 1e9;
 }
 
 export const REGION_CURRENCY_CHANGED = 'REGION_CURRENCY_CHANGED';
 
 /** The regions version and billing currencies a price conversion reports */
-export function liveRegionsFrom(response: ConvertRegionPricesResponse | undefined): LiveRegions {
+export function liveRegionsFrom(response: ConvertRegionPricesResponse | undefined, usdAmount?: number): LiveRegions {
   const currencies: Record<string, string> = {};
+  const usdRates: NonNullable<LiveRegions['usdRates']> = {};
   for (const [key, converted] of Object.entries(response?.convertedRegionPrices ?? {})) {
     const region = typeof converted?.regionCode === 'string' && converted.regionCode ? converted.regionCode : key;
     const currency = converted?.price?.currencyCode;
-    if (typeof currency === 'string' && /^[A-Z]{3}$/.test(currency)) currencies[region] = currency;
+    if (typeof currency === 'string' && /^[A-Z]{3}$/.test(currency)) {
+      currencies[region] = currency;
+      // Play's price is tax inclusive: take its tax out (same currency only) for a plain conversion rate
+      const tax = converted.taxAmount;
+      if (usdAmount && (!tax || tax.currencyCode === currency)) {
+        const unitsPerUsd = (moneyNumber(converted.price) - moneyNumber(tax)) / usdAmount;
+        if (Number.isFinite(unitsPerUsd) && unitsPerUsd > 0) usdRates[region] = { currency, unitsPerUsd };
+      }
+    }
   }
   const version = response?.regionVersion?.version;
-  return { ...(typeof version === 'string' && version ? { version } : {}), currencies };
+  return { ...(typeof version === 'string' && version ? { version } : {}), currencies, ...(Object.keys(usdRates).length > 0 ? { usdRates } : {}) };
 }
 
-/** One read-only price conversion (USD 1): Play's current regions version and every region's currency */
+/** One read-only price conversion (USD 100): Play's current regions version, every region's currency and Play's USD rate for it */
 export async function fetchLiveRegions(tokens: TokenSource, packageName: string, ctx: RequestContext = {}): Promise<LiveRegions> {
-  return liveRegionsFrom(await convertRegionPrices(tokens, packageName, { currencyCode: 'USD', units: '1' }, ctx));
+  return liveRegionsFrom(await convertRegionPrices(tokens, packageName, { currencyCode: 'USD', units: String(PLAY_RATE_PROBE_USD) }, ctx), PLAY_RATE_PROBE_USD);
 }
 
 interface PricedRegion {

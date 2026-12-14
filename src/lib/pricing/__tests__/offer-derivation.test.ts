@@ -253,13 +253,63 @@ describe('deriveOfferPrices validity flags', () => {
     expect(result.rows[0].ok).toBe(false);
   });
 
-  it('flags an offer that is not below the current price', () => {
+  it('not below the current price: uses the highest price point below it, with a warning naming the target and the price used (PRI-206)', () => {
     const result = deriveOfferPrices(
-      input({ rule: { ...half, percent: '99', snap: 'ceil' }, base: base(territory('US', 'USD', '9.99')), ladders: { US: ladder('US', 'USD', ['9.49', '9.99']) } })
+      input({ rule: { ...half, percent: '99', snap: 'ceil' }, base: base(territory('US', 'USD', '9.99')), ladders: { US: ladder('US', 'USD', ['8.99', '9.49', '9.99']) } })
     );
-    expect(result.rows[0].snappedPrice).toBe('9.99');
-    expect(result.rows[0].flags.map((f) => f.code)).toEqual(['NOT_BELOW_CURRENT']);
-    expect(result.rows[0].ok).toBe(false);
+    const row = result.rows[0];
+    expect(row).toMatchObject({ exactTarget: '9.8901', snappedPrice: '9.49', pricePointId: 'pp-US-9.49', proceeds: '8.07', deviation: '-0.4001', ok: true });
+    expect(row.flags).toEqual([
+      {
+        code: 'NOT_BELOW_CURRENT',
+        severity: 'warning',
+        message: 'The ceil price point for the target 9.8901 USD, 9.99, is not below the current price over the same time (9.99); used 9.49 USD, the highest price point below it',
+      },
+    ]);
+    expect(result.summary).toMatchObject({ ok: 1, errors: 0, warnings: 1 });
+  });
+
+  it('not below the current price over the span: compares with current x duration ratio, never the per-period price', () => {
+    const result = deriveOfferPrices(
+      input({
+        rule: { ...half, percent: '99', basis: 'totalOverDuration' },
+        offer: { mode: 'PAY_UP_FRONT', duration: 'P3M' },
+        billingPeriod: 'P1M',
+        base: base(territory('US', 'USD', '10')),
+        // target 29.7, nearest 30 = 3 x 10 (not below); 27.99 is the highest point below 30
+        ladders: { US: ladder('US', 'USD', ['9.99', '27.99', '30', '31.99']) },
+      })
+    );
+    expect(result.rows[0]).toMatchObject({ fullPriceEquivalent: '30', snappedPrice: '27.99', pricePointId: 'pp-US-27.99', ok: true });
+    // 27.99 is 5.8% from the target: the deviation warning still applies to the price used
+    expect(result.rows[0].flags.map((f) => [f.code, f.severity])).toEqual([
+      ['NOT_BELOW_CURRENT', 'warning'],
+      ['DEVIATION_ABOVE_THRESHOLD', 'warning'],
+    ]);
+    expect(result.rows[0].flags[0].message).toContain('used 27.99 USD, the highest price point below it');
+  });
+
+  it('no price point below the current price: writes the snapped price with a warning, never skips the territory', () => {
+    const result = deriveOfferPrices(
+      input({ rule: { ...half, percent: '99', snap: 'ceil' }, base: base(territory('GB', 'GBP', '9.99')), ladders: { GB: ladder('GB', 'GBP', ['9.99', '10.99']) } })
+    );
+    const row = result.rows[0];
+    expect(row).toMatchObject({ snappedPrice: '9.99', pricePointId: 'pp-GB-9.99', ok: true });
+    expect(row.flags).toEqual([
+      {
+        code: 'NOT_BELOW_CURRENT',
+        severity: 'warning',
+        message: 'The ceil price point for the target 9.8901 GBP, 9.99, is not below the current price over the same time (9.99), and no price point is; used 9.99 GBP',
+      },
+    ]);
+  });
+
+  it('floor below the ladder whose lowest point is the current price: the nearest point is kept, with both warnings', () => {
+    const result = deriveOfferPrices(
+      input({ rule: { ...half, snap: 'floor' }, base: base(territory('US', 'USD', '9.99')), ladders: { US: ladder('US', 'USD', ['9.99', '10.99']) } })
+    );
+    expect(result.rows[0]).toMatchObject({ snappedPrice: '9.99', ok: true });
+    expect(result.rows[0].flags.map((f) => f.code)).toEqual(['NEAREST_PRICE_POINT', 'NOT_BELOW_CURRENT', 'DEVIATION_ABOVE_THRESHOLD']);
   });
 
   it('warns, without blocking, when snapping moves the price more than the threshold (default 5%)', () => {

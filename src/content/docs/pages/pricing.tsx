@@ -31,8 +31,12 @@ export const pricingStrategies: DocPage = {
             warning in the bulk review and in CLI plan warnings, and its price is left as calculated.
           </p>
           <p>
-            A territory whose currency has no exchange rate is never priced as if one unit were one US dollar: it is shown as &quot;No exchange
-            rate&quot;, can&apos;t be selected and is never applied.
+            A territory is never skipped because its currency has no live exchange rate. The bulk dialogs then use the store&apos;s own
+            conversion: on Google Play its price conversion of USD 100 for the region (tax taken out), on the App Store its equalizations of
+            the subscription&apos;s or in-app purchase&apos;s USA price point nearest USD 100 (each territory&apos;s proceeds over the US proceeds). Without one, the
+            built-in fallback rates of 2026-02-01 are used. Either way the row carries a warning naming the source and the rate. Only when none of
+            them has a rate is the territory shown as &quot;Needs a manual price&quot;: it can&apos;t be selected and nothing is applied to it, never
+            a price at a rate of 1 or a zero price. The index checker has no store conversion and goes straight to the fallback rates.
           </p>
           <p>
             Compare the strategies for any base price on the public <Link href="/index-checker">index checker</Link>.
@@ -118,17 +122,20 @@ export const pricingStrategies: DocPage = {
               default) or <code>round-up</code>.
             </li>
             <li>
-              <code>territories</code> defaults to every priced territory. A territory with no price yet, or no exchange rate, is skipped with the
-              reason.
+              <code>territories</code> defaults to every priced territory. A territory with no price yet is skipped with the reason.
             </li>
             <li>
               The built-in indexes and fallback exchange rates make a plan reproducible offline. <code>exchangeRates</code> (units per US dollar, for
-              example <code>{'{ "EUR": "0.92" }'}</code>) overrides rates, and <code>exchangeRatesAsOf</code> dates them.
+              example <code>{'{ "EUR": "0.92" }'}</code>) overrides rates, and <code>exchangeRatesAsOf</code> dates them. A currency missing from{' '}
+              <code>exchangeRates</code> uses the fallback rate; one missing from both uses the store&apos;s own conversion, read at plan time
+              (Google Play&apos;s price conversion, or the App Store&apos;s equalizations of the subscription&apos;s USA price point nearest USD 100, as in the bulk dialog). Each
+              such territory gets a plan warning naming the source and the rate. Only with no rate anywhere is it skipped, as needing a manual price.
             </li>
             <li>
               No strategy has a minimum price of its own: a price is the index figure, then rounding and snapping. The stores&apos; own minimums
               apply: on the App Store a target below the lowest price point snaps up to it (<code>nearest</code> or <code>ceil</code> snapping;
-              with <code>floor</code> there is no price point at or below it, so that territory isn&apos;t priced).
+              with <code>floor</code>, which has no price point at or below it, the lowest price point is used and the plan warns with the
+              difference from the target).
             </li>
           </ul>
         </>
@@ -285,12 +292,13 @@ export const plans: DocPage = {
             re-checks the previewed prices against a fresh read just before sending (<code>PRICE_CHANGED</code>). A percentage change is rounded half-up to the currency&apos;s decimals (USD 9.99 +10% is USD 10.99; whole
             numbers for JPY, KRW and other zero-decimal currencies). &quot;Set fixed price&quot; names its
             currency; regions billed in another currency (or moved to a new billing currency by Google Play) get it converted with the day&apos;s
-            exchange rate, rounded as chosen (nearest price ending by default, up to a price ending, or only to the currency&apos;s decimals) and
+            exchange rate (for a currency without a live rate, or when live rates are unavailable: Google Play&apos;s own price conversion, then the
+            built-in fallback rates), rounded as chosen (nearest price ending by default, up to a price ending, or only to the currency&apos;s decimals) and
             checked against Google Play&apos;s price range. A non-zero amount never converts to 0 (it gets at least the currency&apos;s
             smallest unit), and an amount that converts to less than the smallest price ending (USD 0.99, JPY 1) is rounded up to the
-            currency&apos;s decimals instead of jumping to it; the review says when either happens. The review lists each converted region with its rate, and the update uses the
-            preview&apos;s rates only: if the rates changed in between, that item is refused and you preview again. A region whose currency has no
-            exchange rate refuses its item; it is never priced at a rate of 1. A fixed price with more decimals than its currency has (USD 4.999, JPY 100.5) is
+            currency&apos;s decimals instead of jumping to it; the review says when either happens. The review lists each converted region with its rate and where the rate came from, and the
+            update uses the preview&apos;s rates only: if a rate or its source changed in between, that item is refused and you preview again. Only a
+            region whose currency has no rate in any of the three refuses its item; it is never priced at a rate of 1. A fixed price with more decimals than its currency has (USD 4.999, JPY 100.5) is
             refused, not rounded. Items selected twice, or a subscription and one of its base plans,
             write each base plan once, and the results list what was left out. If Google Play refuses the access token partway through (revoked, or
             the service account removed), the update stops there, the dialog still lists what was written before it, and you are asked to connect

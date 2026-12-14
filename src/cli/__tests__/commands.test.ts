@@ -194,6 +194,17 @@ describe('plan', () => {
     expect(apple.writes()).toEqual([]);
   });
 
+  it('plans a floor snap below the ladder at the nearest point and warns on the op', async () => {
+    const spec = writeSpec(appleSpec({ type: 'fixed', prices: { US: '10' } }, { snap: 'floor' }));
+    const r = await run(['plan', '--spec', spec, '--json'], { env: appleEnv, cwd: tmp.dir });
+    expect(r.code).toBe(2);
+    const plan = parseChangeSet(r.stdout);
+    const ops = basePriceOps(plan);
+    expect(ops.map((op) => [op.target.territory, op.after?.amount])).toEqual([['US', '19.99']]);
+    expect(plan.skipped ?? []).toEqual([]);
+    expect(plan.warnings).toContainEqual({ opId: ops[0].id, message: expect.stringMatching(/^US: No price point at or below the target 10 USD; used the nearest one, 19\.99/) });
+  });
+
   it('plans Google Play base plan prices with only reads (price conversion is a read-only call)', async () => {
     const spec = writeSpec({
       kind: PRICING_SPEC_KIND,

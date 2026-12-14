@@ -4,6 +4,7 @@ import {
   calculateBulkPrices,
   filterApplicablePrices,
 } from '../strategies';
+import { FALLBACK_EXCHANGE_RATES } from '../indexes/exchange-rates';
 import { calculateNewPrice } from '@/lib/google-play/products';
 import {
   TEST_PPP_DATA,
@@ -238,7 +239,7 @@ describe('calculateRegionalPrice — custom strategy', () => {
     // The table asks for 0.99 x 0.3 x 43.41 = 12.89 TRY (below the 19 TRY minimum the old table had)
     const r = calculateRegionalPrice(0.99, 'TR', 'custom', 'none', 0.3, undefined, { TR: 'TRY' });
     expect(r.rawPrice).toBeCloseTo(0.99 * 0.3 * 43.41, 2);
-    expect(r.warnings).toBeUndefined();
+    expect(r.warnings).toEqual([expect.stringMatching(/^TR: no exchange rate for TRY in the live exchange rates; used PricingKit's built-in fallback rate/)]);
   });
 
   it('in another billing currency too', () => {
@@ -262,7 +263,7 @@ describe('calculateRegionalPrice — no index minimum price (PRI-179)', () => {
     // 0.10 USD -> 4.34 TRY; the old table's minimum was 19 TRY
     const r = calculateRegionalPrice(0.1, 'TR', 'direct', 'none', undefined, undefined, { TR: 'TRY' });
     expect(r.rawPrice).toBe(4.34);
-    expect(r.warnings).toBeUndefined();
+    expect(r.warnings).toEqual([expect.stringMatching(/^TR: no exchange rate for TRY in the live exchange rates; used PricingKit's built-in fallback rate/)]);
   });
 
   it('no "not enforced" warning when the local currency has no rate', () => {
@@ -701,7 +702,7 @@ describe('calculateRegionalPrice — missing exchange rate', () => {
     expect(result.error).toBe('MISSING_EXCHANGE_RATE');
   });
 
-  it('falls back to the static rate when the dynamic one is missing', () => {
+  it('without a store conversion, falls back to the built-in rate and says so', () => {
     const result = calculateRegionalPrice(
       49.99,
       'DE',
@@ -713,10 +714,16 @@ describe('calculateRegionalPrice — missing exchange rate', () => {
       ratesWithoutEur
     );
     expect(result.error).toBeUndefined();
-    expect(result.exchangeRate).toBeGreaterThan(0);
-    expect(result.exchangeRate).not.toBe(1);
+    expect(result.exchangeRate).toBe(FALLBACK_EXCHANGE_RATES.EUR);
+    expect(result.exchangeRateSource).toBe('fallback');
+    expect(result.warnings).toContainEqual(expect.stringMatching(/^DE: no exchange rate for EUR in the live exchange rates; used PricingKit's built-in fallback rate \(2026-02-01\)/));
   });
 
+  it('a live rate carries no rate warning', () => {
+    const result = calculateRegionalPrice(49.99, 'DE', 'direct', 'none', undefined, TEST_PPP_DATA, undefined, TEST_EXCHANGE_RATES);
+    expect(result.exchangeRateSource).toBe('live');
+    expect(result.warnings ?? []).not.toContainEqual(expect.stringMatching(/exchange rate/));
+  });
   it('a free price is still 0 without a rate and is not flagged', () => {
     const result = calculateRegionalPrice(
       0,
@@ -746,6 +753,69 @@ describe('calculateRegionalPrice — missing exchange rate', () => {
     expect(result).toHaveLength(2);
     expect(result[1].error).toBe('MISSING_EXCHANGE_RATE');
     expect(filterApplicablePrices(result).map((r) => r.regionCode)).toEqual(['US']);
+  });
+});
+
+describe('calculateRegionalPrice — no live rate: store conversion, then fallback (never skipped)', () => {
+  const ratesWithoutEur = {
+    ...TEST_EXCHANGE_RATES,
+    rates: Object.fromEntries(Object.entries(TEST_EXCHANGE_RATES.rates).filter(([code]) => code !== 'EUR')),
+  };
+  const play = (regions: Record<string, { currency: string; unitsPerUsd: number }>) => ({ store: { store: 'google-play' as const, regions } });
+
+  it("uses the store's own conversion for a currency the live rates lack, and names it", () => {
+    const result = calculateRegionalPrice(10, 'DE', 'direct', 'none', undefined, TEST_PPP_DATA, { DE: 'ZZZ' }, TEST_EXCHANGE_RATES, 'USD', 'US', undefined, play({ DE: { currency: 'ZZZ', unitsPerUsd: 3 } }));
+    expect(result.error).toBeUndefined();
+    expect(result.rawPrice).toBeCloseTo(30, 6);
+    expect(result.exchangeRate).toBe(3);
+    expect(result.exchangeRateSource).toBe('store');
+    expect(result.warnings).toContainEqual("DE: no exchange rate for ZZZ in the live exchange rates; used Google Play's own price conversion (1 USD = 3 ZZZ)");
+  });
+
+  it('prefers the store conversion to the fallback table by default', () => {
+    const result = calculateRegionalPrice(10, 'DE', 'direct', 'none', undefined, TEST_PPP_DATA, undefined, ratesWithoutEur, 'USD', 'US', undefined, play({ DE: { currency: 'EUR', unitsPerUsd: 0.9 } }));
+    expect(result.exchangeRate).toBe(0.9);
+    expect(result.exchangeRateSource).toBe('store');
+  });
+
+  it("order ['fallback', 'store'] (the CLI) tries the fallback table first", () => {
+    const opts = { ...play({ DE: { currency: 'EUR', unitsPerUsd: 0.9 }, XX: { currency: 'ZZZ', unitsPerUsd: 5 } }), order: ['fallback', 'store'] as const, primaryLabel: "the spec's exchangeRates" };
+    const eur = calculateRegionalPrice(10, 'DE', 'direct', 'none', undefined, undefined, undefined, ratesWithoutEur, 'USD', 'US', undefined, opts);
+    expect(eur.exchangeRateSource).toBe('fallback');
+    expect(eur.warnings).toContainEqual(expect.stringMatching(/^DE: no exchange rate for EUR in the spec's exchangeRates; used PricingKit's built-in fallback rate/));
+    const zzz = calculateRegionalPrice(10, 'XX', 'direct', 'none', undefined, undefined, { XX: 'ZZZ' }, ratesWithoutEur, 'USD', 'US', undefined, opts);
+    expect(zzz.exchangeRateSource).toBe('store');
+    expect(zzz.rawPrice).toBeCloseTo(50, 6);
+  });
+
+  it("ignores a store rate for another currency than the region's (it must be the same money)", () => {
+    const result = calculateRegionalPrice(10, 'DE', 'direct', 'none', undefined, undefined, { DE: 'ZZZ' }, TEST_EXCHANGE_RATES, 'USD', 'US', undefined, play({ DE: { currency: 'EUR', unitsPerUsd: 0.9 } }));
+    expect(result.error).toBe('MISSING_EXCHANGE_RATE');
+  });
+
+  it("another region billed in the same currency lends its store rate", () => {
+    const result = calculateRegionalPrice(10, 'DE', 'direct', 'none', undefined, undefined, { DE: 'ZZZ' }, TEST_EXCHANGE_RATES, 'USD', 'US', undefined, play({ FR: { currency: 'ZZZ', unitsPerUsd: 2 } }));
+    expect(result.rawPrice).toBeCloseTo(20, 6);
+    expect(result.exchangeRateSource).toBe('store');
+  });
+
+  it('converts the base currency with the store rate too, and warns', () => {
+    const result = calculateRegionalPrice(30, 'US', 'direct', 'none', undefined, undefined, undefined, TEST_EXCHANGE_RATES, 'ZZZ', 'XX', undefined, play({ XX: { currency: 'ZZZ', unitsPerUsd: 3 } }));
+    expect(result.error).toBeUndefined();
+    expect(result.rawPrice).toBeCloseTo(10, 6);
+    expect(result.warnings).toContainEqual("US: no exchange rate for ZZZ in the live exchange rates; used Google Play's own price conversion (1 USD = 3 ZZZ)");
+  });
+
+  it('App Store equalizations are named as such', () => {
+    const result = calculateRegionalPrice(10, 'DEU', 'direct', 'none', undefined, undefined, { DEU: 'ZZZ' }, undefined, 'USD', 'USA', undefined, { store: { store: 'app-store', regions: { DEU: { currency: 'ZZZ', unitsPerUsd: 2 } } } });
+    expect(result.warnings).toContainEqual("DEU: no exchange rate for ZZZ in the live exchange rates; used the App Store's price equalizations (1 USD = 2 ZZZ)");
+  });
+
+  it('only with no live, store or fallback rate is the region left for a manual price', () => {
+    const result = calculateRegionalPrice(10, 'DE', 'direct', 'none', undefined, undefined, { DE: 'ZZZ' }, TEST_EXCHANGE_RATES, 'USD', 'US', undefined, play({}));
+    expect(result.error).toBe('MISSING_EXCHANGE_RATE');
+    expect(result.rawPrice).toBe(0);
+    expect(result.errorMessage).toBe("No exchange rate for ZZZ in the live exchange rates, Google Play's own price conversion or PricingKit's built-in fallback rates: set this price by hand");
   });
 });
 
