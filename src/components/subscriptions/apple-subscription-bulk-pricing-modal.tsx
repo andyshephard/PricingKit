@@ -174,7 +174,7 @@ interface PreviewPrice {
   multiplierSource?: 'imf-weo' | 'world-bank' | 'big-mac' | 'netflix' | 'static' | 'custom' | 'direct';
   /** Why no price could be calculated (e.g. missing exchange rate); never applied */
   error?: string;
-  /** Non-fatal notes on the calculated price (e.g. raised to the index minimum) */
+  /** Non-fatal notes on the calculated price (e.g. a suspect index figure or stale PPP data) */
   warnings?: string[];
 }
 
