@@ -10,9 +10,20 @@ export const FIXED_CONVERSION_ROUNDINGS = ['nearest-99', 'round-up', 'none'] as 
 
 export const CONVERTED_FIXED_PRICE = 'CONVERTED_FIXED_PRICE';
 export const MISSING_EXCHANGE_RATE = 'MISSING_EXCHANGE_RATE';
+/** A converted amount that isn't the plain rounding of the conversion (FixedConversionAdjustment) */
+export const CONVERTED_PRICE_ADJUSTED = 'CONVERTED_PRICE_ADJUSTED';
+
+/**
+ * Why a converted amount isn't the plain rounding of the conversion (PRI-203):
+ * SMALLEST_UNIT: a non-zero amount that would round to 0 is the currency's
+ * smallest unit instead; BELOW_PRICE_ENDING: the conversion is below the
+ * smallest price ending (USD 0.99, JPY 1, XOF 100), so it is rounded up to the
+ * currency's decimals instead of jumping to that ending.
+ */
+export type FixedConversionAdjustment = 'SMALLEST_UNIT' | 'BELOW_PRICE_ENDING';
 
 export type FixedConversion =
-  | { amount: Decimal; currency: string; rate: number }
+  | { amount: Decimal; currency: string; rate: number; adjustment?: FixedConversionAdjustment }
   | { error: typeof MISSING_EXCHANGE_RATE; currency: string };
 
 /** Units of `currency` per US dollar; USD is 1 even when the table omits it */
@@ -21,12 +32,28 @@ function unitsPerUsd(rates: Readonly<Record<string, number>>, currency: string):
   return typeof rate === 'number' && Number.isFinite(rate) && rate > 0 ? rate : undefined;
 }
 
+/** The smallest non-zero price ending in `currency` (USD 0.99, JPY 1, XOF 100), for both charm roundings */
+export function smallestPriceEnding(currency: string): Decimal {
+  const scale = currencyScale(currency);
+  return decimalFromNumber(applyRounding(10 ** -scale, 'round-up', currency), scale);
+}
+
+/** `value` (> 0) rounded up to `scale` decimals; float noise (0.1 x 0.9) is not rounded up */
+function ceilToScale(value: number, scale: number): number {
+  const factor = 10 ** scale;
+  return Math.ceil(Number((value * factor).toPrecision(12))) / factor;
+}
+
 /**
  * `amount` in `from` converted into `to` with `rates` (units per USD, Open
  * Exchange Rates' shape), rounded (`rounding`), then to `to`'s decimals (0 for
  * JPY, KRW, ...). Never a 1.0 fallback: a currency without a rate is
- * MISSING_EXCHANGE_RATE. Zero stays zero (a charm ending never makes it 0.99).
- * `rate` is `to` per `from`.
+ * MISSING_EXCHANGE_RATE. Zero stays zero (a charm ending never makes it 0.99),
+ * and a non-zero amount never becomes 0 (board rule, 2026-12-14): at least the
+ * currency's smallest unit (`adjustment: 'SMALLEST_UNIT'`). A price ending is
+ * used only when the conversion reaches the smallest one; below it the amount
+ * is rounded up to the currency's decimals (`adjustment: 'BELOW_PRICE_ENDING'`),
+ * so USD 0.10 is EUR 0.09, not EUR 0.99. `rate` is `to` per `from`.
  */
 export function convertFixedAmount(
   amount: Decimal,
@@ -40,10 +67,18 @@ export function convertFixedAmount(
   if (fromRate === undefined || toRate === undefined) return { error: MISSING_EXCHANGE_RATE, currency: fromRate === undefined ? from : to };
   const rate = toRate / fromRate;
   if (isZeroDecimal(amount)) return { amount: '0', currency: to, rate };
+  const scale = currencyScale(to);
+  const smallestUnit = 10 ** -scale;
   const converted = decimalToNumber(amount) * rate;
-  // 'none': only to the currency's decimals (half away from zero, below)
-  const rounded = rounding === 'none' ? converted : applyRounding(converted, rounding, to);
-  return { amount: decimalFromNumber(rounded, currencyScale(to)), currency: to, rate };
+  const result = (value: number, adjustment?: FixedConversionAdjustment): FixedConversion => {
+    const decimal = decimalFromNumber(value, scale);
+    if (isZeroDecimal(decimal)) return { amount: decimalFromNumber(smallestUnit, scale), currency: to, rate, adjustment: 'SMALLEST_UNIT' };
+    return { amount: decimal, currency: to, rate, ...(adjustment ? { adjustment } : {}) };
+  };
+  // 'none': only to the currency's decimals (half away from zero, in decimalFromNumber)
+  if (rounding === 'none') return result(converted);
+  if (converted < decimalToNumber(smallestPriceEnding(to))) return result(Math.max(ceilToScale(converted, scale), smallestUnit), 'BELOW_PRICE_ENDING');
+  return result(applyRounding(converted, rounding, to));
 }
 
 /** A rate for display: 6 significant digits, no exponent ("151.234", "0.00661234") */

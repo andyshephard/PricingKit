@@ -473,6 +473,27 @@ describe('POST /api/bulk', () => {
       expect(body.results[0].warnings.map((w: { code: string }) => w.code)).toEqual(['CONVERTED_FIXED_PRICE', 'RAISED_TO_STORE_MINIMUM']);
     });
 
+    it('converted from a tiny amount never become 0 or jump to a price ending far above it, with a warning (PRI-203)', async () => {
+      // XX billed in EUR: not in Play's range table, so nothing raises a 0
+      getInAppProduct.mockResolvedValue({ ...product, prices: { XX: { currencyCode: 'EUR', units: '5' } } });
+      const preview = async (value: number, currency: string, rounding: string) =>
+        (
+          await (
+            await POST(bulkRequest({ items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'fixed', value, currency, rounding }, targetRegions: ['XX'], dryRun: true }))
+          ).json()
+        ).results[0];
+      // ARS 1 x 0.9 / 1000 = EUR 0.0009: rounds to 0 -> one cent
+      const none = await preview(1, 'ARS', 'none');
+      expect(none.changes).toEqual([{ regionCode: 'XX', oldPrice: 'EUR 5', newPrice: 'EUR 0.01' }]);
+      expect(none.warnings.map((w: { code: string }) => w.code)).toEqual(['CONVERTED_FIXED_PRICE', 'CONVERTED_PRICE_ADJUSTED']);
+      expect(none.warnings[1].message).toBe("XX: ARS 1 converted to EUR rounds to 0, so it is set to EUR 0.01, the currency's smallest unit");
+      // JPY 50 = EUR 0.30: below the smallest price ending (0.99), so not raised to it
+      const charm = await preview(50, 'JPY', 'nearest-99');
+      expect(charm.changes).toEqual([{ regionCode: 'XX', oldPrice: 'EUR 5', newPrice: 'EUR 0.3' }]);
+      expect(charm.warnings[1]).toMatchObject({ regionCode: 'XX', code: 'CONVERTED_PRICE_ADJUSTED' });
+      expect(charm.warnings[1].message).toBe('XX: JPY 50 converted to EUR is below the smallest price ending (EUR 0.99), so it is rounded up to the decimals instead: EUR 0.3');
+    });
+
     it('need a currency and a value of 0 or more', async () => {
       for (const operation of [{ type: 'fixed', value: 9.99 }, { type: 'fixed', value: -1, currency: 'USD' }, { type: 'fixed', currency: 'USD' }]) {
         const res = await POST(bulkRequest({ items: [{ type: 'product', id: 'coins_100' }], operation, targetRegions: ['US'], dryRun: true }));
