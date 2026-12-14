@@ -2,7 +2,7 @@
 // prices Apple actually accepts. Territories come from the `territory`
 // relationship, never from decoding Apple's base64 IDs.
 
-import type { AppleConnection, AppleSubscriptionPricePoint, AppleTerritory } from './types';
+import type { AppleConnection, AppleInAppPurchasePricePoint, AppleSubscriptionPricePoint, AppleTerritory } from './types';
 import { appleListAll, appleListPages } from './pagination';
 import { alpha3ToAlpha2 } from './territories';
 import { APPLE_PRICE_POINT_PAGE_LIMIT } from './subscriptions';
@@ -28,7 +28,7 @@ export interface TerritoryPricePoint {
 export const TERRITORIES_PER_LADDER_REQUEST = 10;
 
 function collect(
-  page: { data: AppleSubscriptionPricePoint[]; included?: unknown[] },
+  page: { data: Array<AppleSubscriptionPricePoint | AppleInAppPurchasePricePoint>; included?: unknown[] },
   into: Map<string, TerritoryPricePoint[]>,
   currencies: Map<string, string>
 ): void {
@@ -150,6 +150,73 @@ interface StrictPriceData {
     subscriptionPricePoint?: { data?: { id: string } | null };
     territory?: { data?: { id: string } | null };
   };
+}
+
+/**
+ * Every price point of an in-app purchase in one territory (alpha-3), with the
+ * territory's currency (GET /v2/inAppPurchases/{id}/pricePoints). Points come
+ * only from the territory relationship; one of another territory is dropped.
+ */
+export async function listInAppPurchasePricePointsForTerritory(
+  connection: AppleConnection,
+  inAppPurchaseId: string,
+  territory: string,
+  ctx: RequestContext = {}
+): Promise<TerritoryPricePoint[]> {
+  const byTerritory = new Map<string, TerritoryPricePoint[]>();
+  const currencies = new Map<string, string>();
+  try {
+    for await (const page of appleListPages<AppleInAppPurchasePricePoint>(connection, `/inAppPurchases/${encodeURIComponent(inAppPurchaseId)}/pricePoints`, {
+      apiVersion: 'v2',
+      queryParams: {
+        'filter[territory]': territory,
+        include: 'territory',
+        'fields[inAppPurchasePricePoints]': 'customerPrice,proceeds,territory',
+        'fields[territories]': 'currency',
+        limit: String(APPLE_PRICE_POINT_PAGE_LIMIT),
+      },
+      budget: ctx.budget,
+    })) {
+      collect(page, byTerritory, currencies);
+    }
+  } catch (error) {
+    throw toApiError(error, 'apple');
+  }
+  return (byTerritory.get(territory) ?? []).map((p) => ({ ...p, currency: currencies.get(territory) }));
+}
+
+/**
+ * Apple's equivalent of one in-app purchase price point in the other
+ * territories (GET /v1/inAppPurchasePricePoints/{id}/equalizations), with each
+ * territory's currency; territories from the relationship only.
+ */
+export async function getInAppPurchasePricePointEqualizations(
+  connection: AppleConnection,
+  pricePointId: string,
+  ctx: RequestContext = {}
+): Promise<TerritoryPricePoint[]> {
+  const byTerritory = new Map<string, TerritoryPricePoint[]>();
+  const currencies = new Map<string, string>();
+  try {
+    for await (const page of appleListPages<AppleInAppPurchasePricePoint>(
+      connection,
+      `/inAppPurchasePricePoints/${encodeURIComponent(pricePointId)}/equalizations`,
+      {
+        queryParams: {
+          include: 'territory',
+          'fields[inAppPurchasePricePoints]': 'customerPrice,proceeds,territory',
+          'fields[territories]': 'currency',
+          limit: String(APPLE_PRICE_POINT_PAGE_LIMIT),
+        },
+        budget: ctx.budget,
+      }
+    )) {
+      collect(page, byTerritory, currencies);
+    }
+  } catch (error) {
+    throw toApiError(error, 'apple');
+  }
+  return [...byTerritory.values()].flat().map((p) => ({ ...p, currency: currencies.get(p.territory) }));
 }
 
 /**

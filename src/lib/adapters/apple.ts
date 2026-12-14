@@ -78,6 +78,8 @@ import {
   updateWinBackOffer,
   type OfferPriceInput,
 } from '@/lib/apple-connect/offer-writes';
+import type { StoreExchangeRates } from '@/lib/pricing/store-rates';
+import { subscriptionStoreRates } from '@/lib/apple-connect/store-rates';
 import { AppleApiError } from '@/lib/apple-connect/client';
 import { SubscriptionOwnership } from '@/lib/apple-connect/ownership';
 import { getSubscriptionById } from '@/lib/apple-connect/subscriptions';
@@ -296,13 +298,23 @@ export class AppleAdapter implements PlatformAdapter {
       const candidates = byProceeds
         ? ladder.filter((p) => isDecimalString(p.proceeds)).map((p) => ({ ...p, customerPrice: normalizeDecimal(p.proceeds), price: normalizeDecimal(p.customerPrice) }))
         : ladder.map((p) => ({ ...p, customerPrice: normalizeDecimal(p.customerPrice), price: normalizeDecimal(p.customerPrice) }));
-      const snapped = snapToPricePoints(normalizeDecimal(target.amount), candidates, options.mode ?? 'nearest');
+      const mode = options.mode ?? 'nearest';
+      const amount = normalizeDecimal(target.amount);
+      // No point on the mode's side of the target (floor below the lowest point, ceil above the
+      // highest): use the nearest point the store has and say so, never skip the territory.
+      let snapped = snapToPricePoints(amount, candidates, mode);
+      const usedNearest = !snapped;
+      if (!snapped) snapped = snapToPricePoints(amount, candidates, 'nearest');
       if (!snapped) {
         result.unresolved[territory] = byProceeds
-          ? `No ${options.mode ?? 'nearest'} price point with proceeds of ${target.amount} ${target.currency}`
-          : `No ${options.mode ?? 'nearest'} price point for ${target.amount} ${target.currency}`;
+          ? `No Apple price points with readable proceeds for ${territory}`
+          : `No Apple price points for ${territory}`;
         continue;
       }
+      const side = mode === 'floor' ? 'at or below' : 'at or above';
+      const warning = usedNearest
+        ? `No price point ${byProceeds ? 'with proceeds ' : ''}${side} the target ${amount} ${target.currency}; used the nearest one, ${snapped.point.price}${byProceeds ? ` (proceeds ${snapped.point.customerPrice}, ` : ' ('}${snapped.deviation} from the target, ratio ${snapped.deviationRatio})`
+        : undefined;
       result.resolved[territory] = {
         currency: target.currency,
         amount: snapped.point.price,
@@ -312,6 +324,7 @@ export class AppleAdapter implements PlatformAdapter {
         target: normalizeDecimal(target.amount),
         deviation: snapped.deviation,
         deviationRatio: snapped.deviationRatio,
+        ...(warning ? { warning } : {}),
       };
     }
     return result;
@@ -331,6 +344,18 @@ export class AppleAdapter implements PlatformAdapter {
       if (alpha2) out[alpha2] = point;
     }
     return out;
+  }
+
+  /**
+   * The App Store's own conversion out of US dollars, for a strategy currency
+   * without an exchange rate (read-only, two reads): the equalizations of the
+   * subscription's USA price point nearest USD 100 (`subscriptionStoreRates`,
+   * the same as the web dialog's), as each territory's proceeds over the US
+   * proceeds. A low point (USD 0.99) would skew the ratio by several percent.
+   */
+  async fetchStoreExchangeRates(state: ProductPriceState): Promise<StoreExchangeRates | undefined> {
+    if (state.product.platform !== 'apple' || state.product.type !== 'subscription') return undefined;
+    return subscriptionStoreRates(this.connection, subscriptionId(state.product), this.ctx);
   }
 
   /** A scheduled-price replacement is two requests (create, then delete); everything else one. */

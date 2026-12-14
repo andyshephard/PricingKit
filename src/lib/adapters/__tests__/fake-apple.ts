@@ -119,6 +119,25 @@ export class FakeAppleServer {
       return { data, included, links: { self: 'x' } };
     }
 
+    // Apple's equivalents of one price point in the other territories: the same tier (p) elsewhere
+    const equalizations = endpoint.match(/^\/subscriptionPricePoints\/([^/]+)\/equalizations$/);
+    if (method === 'GET' && equalizations) {
+      const source = this.points.get(decodeURIComponent(equalizations[1]));
+      if (!source) throw new AppleApiError(404, 'NOT_FOUND', 'Not found', 'No such price point');
+      const tier = (id: string) => JSON.parse(Buffer.from(id, 'base64').toString()).p;
+      const others = [...this.points.values()].filter((p) => p.alpha3 !== source.alpha3 && tier(p.id) === tier(source.id));
+      const data = others.map((p) => ({
+        id: p.id,
+        type: 'subscriptionPricePoints',
+        attributes: { customerPrice: p.customerPrice, proceeds: p.proceeds },
+        relationships: { territory: { data: { id: p.alpha3, type: 'territories' } } },
+      }));
+      const included = Object.values(TERRITORIES)
+        .filter((t) => others.some((p) => p.alpha3 === t.alpha3))
+        .map((t) => ({ id: t.alpha3, type: 'territories', attributes: { currency: t.currency } }));
+      return { data, included, links: { self: 'x' } };
+    }
+
     if (method === 'POST' && endpoint === '/subscriptionPrices') {
       const body = options.body as {
         data: { attributes: { startDate: string | null }; relationships: { territory: { data: { id: string } }; subscriptionPricePoint: { data: { id: string } } } };

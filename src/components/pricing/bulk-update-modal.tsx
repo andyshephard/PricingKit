@@ -42,8 +42,9 @@ import { ReviewDialog, type ReviewChange } from './review-dialog';
 import { bulkPriceRangeLines } from './play-price-range';
 import { apiFetch } from '@/lib/web/client';
 import { currencyChangeLines } from './region-currency';
-import { bulkItemKey, bulkWriteOutcome, changedSinceReview, reviewRequestItems, reviewRowId } from './bulk-outcome';
+import { bulkItemKey, bulkWriteOutcome, changedSinceReview, reviewContext, reviewRequestItems, reviewRowId } from './bulk-outcome';
 import { amountInCurrency } from '@/lib/pricing/rounding';
+import { FIXED_CONVERSION_ROUNDINGS, type FixedConversionRounding } from '@/lib/pricing/convert-fixed';
 
 const bulkUpdateFormSchema = z
   .object({
@@ -51,6 +52,8 @@ const bulkUpdateFormSchema = z
     value: z.number().optional(),
     currency: z.string().optional(),
     roundTo: z.number().min(0).max(0.99).optional(),
+    /** Fixed: how an amount converted into another billing currency is rounded */
+    rounding: z.enum(FIXED_CONVERSION_ROUNDINGS).optional(),
     targetRegions: z.array(z.string()).min(1, 'Select at least one region'),
   })
   .superRefine((data, ctx) => {
@@ -97,8 +100,16 @@ interface BulkDuplicate {
 interface BulkRequestBody {
   /** basePlanId only when a held-back base plan is previewed again */
   items: Array<{ type: 'product' | 'subscription'; id: string; basePlanId?: string }>;
-  operation: { type: BulkUpdateFormData['operationType']; value?: number; currency?: string; roundTo?: number };
+  operation: { type: BulkUpdateFormData['operationType']; value?: number; currency?: string; roundTo?: number; rounding?: FixedConversionRounding };
   targetRegions: string[];
+  /** The preview's exchange rates (fixed prices converted into other currencies), sent back with the write */
+  exchangeRatesUsed?: Record<string, string>;
+}
+
+/** A write converts with the preview's rates only (RATES_CHANGED otherwise): keep them with the request */
+function withPreviewRates(request: BulkRequestBody, preview: { exchangeRates?: { used?: unknown } }): BulkRequestBody {
+  const ratesUsed = preview.exchangeRates?.used;
+  return { ...request, ...(ratesUsed && typeof ratesUsed === 'object' ? { exchangeRatesUsed: ratesUsed as Record<string, string> } : {}) };
 }
 
 /** The preview's current prices, which the update is confirmed against: an item whose prices changed since is held back and reviewed again */
@@ -169,7 +180,7 @@ function PreviewWarnings({
     <div className="space-y-1">
       {rangeLines.length > 0 && (
         <div>
-          <p>Google Play&apos;s published price ranges:</p>
+          <p>Notes on new prices (currency conversions, Google Play&apos;s published price ranges):</p>
           <ul className="mt-1 text-xs">
             {rangeLines.map((line) => (
               <li key={line}>{line}</li>
@@ -198,8 +209,8 @@ function PreviewWarnings({
       )}
       {skippedRegions > 0 && (
         <p>
-          {skippedRegions} target {skippedRegions === 1 ? 'region is' : 'regions are'} skipped (no current price, billed in another currency, or
-          its billing currency changed).
+          {skippedRegions} target {skippedRegions === 1 ? 'region is' : 'regions are'} skipped (no current price, or its billing currency
+          changed).
         </p>
       )}
       {duplicates.length > 0 && <p>{duplicates.length} repeated {duplicates.length === 1 ? 'selection is' : 'selections are'} applied once.</p>}
@@ -229,6 +240,8 @@ export function BulkUpdateModal({
   const [preview, setPreview] = useState<{ request: BulkRequestBody; results: BulkUpdateResult[]; duplicates: BulkDuplicate[]; marks?: Map<string, string> } | null>(null);
   const [duplicates, setDuplicates] = useState<BulkDuplicate[]>([]);
   // Results of the writes so far while held-back items are reviewed again (the held-back ones included, until written)
+  // How many items the update was started for: the page clears its selection after a write
+  const [startedWith, setStartedWith] = useState<number | null>(null);
   const [written, setWritten] = useState<{ results: BulkUpdateResult[]; duplicates: BulkDuplicate[] } | null>(null);
 
   const form = useForm<BulkUpdateFormData>({
@@ -238,6 +251,7 @@ export function BulkUpdateModal({
       value: 10,
       currency: 'USD',
       roundTo: 0.99,
+      rounding: 'nearest-99',
       targetRegions: [],
     },
   });
@@ -275,6 +289,7 @@ export function BulkUpdateModal({
     setResults(null);
     setPreview(null);
     setWritten(null);
+    setStartedWith(selectedIds.length);
     try {
       const request: BulkRequestBody = {
         // No basePlanId: /api/bulk expands each subscription to all of its
@@ -285,11 +300,16 @@ export function BulkUpdateModal({
           value: data.operationType === 'round' ? undefined : data.value,
           currency: data.operationType === 'fixed' ? data.currency?.trim().toUpperCase() : undefined,
           roundTo: data.operationType === 'round' ? data.roundTo : undefined,
+          rounding: data.operationType === 'fixed' ? data.rounding : undefined,
         },
         targetRegions: data.targetRegions,
       };
       const result = await postBulk({ ...request, dryRun: true });
-      setPreview({ request, results: result.results, duplicates: result.duplicates ?? [] });
+      setPreview({
+        request: withPreviewRates(request, result),
+        results: result.results,
+        duplicates: result.duplicates ?? [],
+      });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Preview failed');
     } finally {
@@ -329,11 +349,14 @@ export function BulkUpdateModal({
       if (outcome.refresh) onSuccess();
 
       if (outcome.review.length > 0) {
-        const request = { ...preview.request, items: reviewRequestItems(outcome.review, type) };
+        // The earlier preview's rates don't carry over: the new preview's are the ones reviewed
+        const { exchangeRatesUsed: _earlier, ...rest } = preview.request;
+        void _earlier;
+        const request = { ...rest, items: reviewRequestItems(outcome.review, type) };
         setWritten(all);
         try {
           const again = await postBulk({ ...request, dryRun: true });
-          setPreview({ request, results: again.results, duplicates: [], marks: changedSinceReview(again.results, reviewed) });
+          setPreview({ request: withPreviewRates(request, again), results: again.results, duplicates: [], marks: changedSinceReview(again.results, reviewed) });
           return;
         } catch (error) {
           // The new preview failed: show what was written, the held-back items as not written
@@ -374,6 +397,7 @@ export function BulkUpdateModal({
     setResults(null);
     setPreview(null);
     setWritten(null);
+    setStartedWith(null);
     setDuplicates([]);
     form.reset();
     onOpenChange(false);
@@ -385,7 +409,7 @@ export function BulkUpdateModal({
         <DialogHeader>
           <DialogTitle>Bulk Update Prices</DialogTitle>
           <DialogDescription>
-            Update prices for {selectedIds.length} selected{' '}
+            Update prices for {(results || written) && startedWith !== null ? startedWith : selectedIds.length} selected{' '}
             {type === 'product'
               ? 'products'
               : 'subscriptions (all base plans of each)'}
@@ -480,7 +504,7 @@ export function BulkUpdateModal({
                       {operationType === 'percentage' &&
                         'Increase or decrease prices by a percentage'}
                       {operationType === 'fixed' &&
-                        'Set the selected prices billed in one currency to a fixed value'}
+                        'Set the selected prices to a fixed value, converted into each region\'s currency'}
                       {operationType === 'round' &&
                         'Round prices down to the nearest whole number plus decimal'}
                     </FormDescription>
@@ -535,7 +559,7 @@ export function BulkUpdateModal({
                         />
                       </FormControl>
                       <FormDescription>
-                        Regions billed in this currency get this price; others are left alone
+                        Regions billed in this currency get this price; others get it converted with the day&apos;s exchange rate (else Google Play&apos;s own conversion, else the built-in fallback rates)
                       </FormDescription>
                       <FormMessage />
                     </FormItem>
@@ -553,7 +577,33 @@ export function BulkUpdateModal({
                       <FormControl>
                         <Input {...field} value={field.value ?? ''} onChange={(e) => field.onChange(e.target.value.toUpperCase())} maxLength={3} className="w-24 font-mono" />
                       </FormControl>
-                      <FormDescription>ISO 4217 code, e.g. USD. A fixed price is never converted to other currencies.</FormDescription>
+                      <FormDescription>ISO 4217 code, e.g. USD.</FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              )}
+
+              {operationType === 'fixed' && (
+                <FormField
+                  control={form.control}
+                  name="rounding"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Rounding of converted prices</FormLabel>
+                      <Select onValueChange={field.onChange} defaultValue={field.value}>
+                        <FormControl>
+                          <SelectTrigger className="w-56">
+                            <SelectValue />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          <SelectItem value="nearest-99">Nearest price ending (.99)</SelectItem>
+                          <SelectItem value="round-up">Up to a price ending (.99)</SelectItem>
+                          <SelectItem value="none">None (currency&apos;s decimals only)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <FormDescription>Each converted region is listed with its rate in the review.</FormDescription>
                       <FormMessage />
                     </FormItem>
                   )}
@@ -688,7 +738,7 @@ export function BulkUpdateModal({
           onOpenChange={(next) => {
             if (!next) closeReview();
           }}
-          context={`${selectedIds.length} selected ${type === 'product' ? (selectedIds.length === 1 ? 'product' : 'products') : selectedIds.length === 1 ? 'subscription (every base plan)' : 'subscriptions (every base plan)'} · Google Play`}
+          context={`${reviewContext(preview?.request.items ?? [], type)} · Google Play`}
           changes={reviewChanges}
           noun={{ one: 'region price', other: 'region prices' }}
           warning={
@@ -718,8 +768,9 @@ export function BulkUpdateModal({
           }
           note={
             <>
-              Nothing has changed yet. Each region is applied only if its price is still the one shown here, checked again just before the
-              write; if one has changed, you review that item again before it is written. {fixedCurrency ? <>Only regions billed in {fixedCurrency} change; a fixed price is never converted. </> : null}
+              Nothing has changed yet. Each region is applied only if its price is still the one shown here, and checked again just before the
+              write; if one has changed, you review that item again before it is written.{' '}
+              {fixedCurrency ? <>Regions billed in another currency than {fixedCurrency} get the price converted with the exchange rates shown. </> : null}
               {type === 'subscription' ? 'Existing subscribers stay on their price (a legacy price cohort) until it is migrated.' : null}
             </>
           }

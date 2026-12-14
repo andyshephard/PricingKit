@@ -56,6 +56,11 @@ export interface ResolvedPrice {
   deviation: string;
   /** |deviation| / target, 4 decimal places */
   deviationRatio: string;
+  /**
+   * Usable, but look at it: e.g. a floor/ceil snap with no point on that side
+   * fell back to the nearest point (Apple). Plans carry it as a warning.
+   */
+  warning?: string;
 }
 
 export interface ResolveResult {

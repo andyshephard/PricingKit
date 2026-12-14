@@ -10,6 +10,10 @@ import {
   parseMultiplierCsv,
   parseMultiplierText,
   relativeMultipliers,
+  decimalFromNumber,
+  normalizeDecimal,
+  pppFillMultiplier,
+  fillMissingMultipliers,
   cpiRatioSince,
   latestCpiYear,
   parsePricingSpec,
@@ -81,6 +85,25 @@ describe('stale PPP factors', () => {
     expect(pppStalenessAdjustment(2024, 2030, { mode: 'inflate' }, { baseCpiRatio: 1.2 })).toMatchObject({ ok: false, reason: expect.stringMatching(/no CPI ratio/) });
   });
 
+  it("custom's PPP fills follow the staleness policy: stale data is used with a warning under cap, inflated under inflate (no skips)", () => {
+    const now = new Date('2030-01-01T00:00:00Z');
+    const custom = (extra: object = {}): PricingSpecProduct => ({ product: appleSub, targets: { type: 'strategy', strategy: 'custom', base: { territory: 'US', amount: '10' }, territories: ['US', 'IN'], multipliers: { US: '1' }, ...extra } as PricingSpecProduct['targets'] });
+    const capped = specTargets(custom(), state(appleSub), { now });
+    expect(capped.skipped).toEqual([]);
+    expect(capped.targets.IN).toBeDefined();
+    expect(capped.warnings).toEqual([{ territory: 'IN', message: expect.stringMatching(/PPP data from \d{4} is \d+ years old .*; the PPP fill uses it anyway \(no skips\)/) }]);
+    const today = specTargets(custom(), state(appleSub), { now: new Date('2026-10-27T00:00:00Z') });
+    expect(today.warnings).toBeUndefined();
+    expect(capped.targets.IN).toEqual(today.targets.IN);
+    const inflated = specTargets(custom({ pppStaleness: { mode: 'inflate', cpi: { US: '1.1', IN: '1.32' } } }), state(appleSub), { now });
+    expect(Number(inflated.targets.IN.amount) / Number(today.targets.IN.amount)).toBeCloseTo(1.2, 2);
+    expect(Number(inflated.filled!.IN) / Number(today.filled!.IN)).toBeCloseTo(1.2, 3);
+    expect(inflated.warnings).toEqual([{ territory: 'IN', message: expect.stringMatching(/^PPP fill: PPP data from \d{4} inflated by relative CPI x1\.2000/) }]);
+    // A full table reads no PPP data, so no staleness warning
+    expect(specTargets(custom({ multipliers: { US: '1', IN: '0.4' } }), state(appleSub), { now }).warnings).toBeUndefined();
+    expect(problems(spec([custom({ pppStaleness: { maxAgeYears: 10 } })]))).toEqual([]);
+  });
+
   it('a spec plan in 2030 skips PPP territories (cap), or inflates them with the spec CPI table', () => {
     const now = new Date('2030-01-01T00:00:00Z');
     const ppp = (extra: object = {}): PricingSpecProduct => ({ product: appleSub, targets: { type: 'strategy', strategy: 'ppp', base: { territory: 'US', amount: '9.99' }, ...extra } as PricingSpecProduct['targets'] });
@@ -116,7 +139,7 @@ describe('stale PPP factors', () => {
     const inflated = specTargets(ppp({ pppStaleness: { mode: 'inflate', cpi: { US: '1', TR: '30' } } }), state(appleSub), { now });
     expect(Number(inflated.targets.TR.amount) / Number(fresh.targets.TR.amount)).toBeCloseTo(30, 1);
     expect(inflated.warnings).toEqual(expect.arrayContaining([
-      { territory: 'TR', message: expect.stringMatching(/^TR: PPP figure \d+\.\d\dx the US level is outside 0\.1 to 2\.0; .*The price was not adjusted\.$/) },
+      { territory: 'TR', message: expect.stringMatching(/^PPP figure \d+\.\d\dx the US level is outside 0\.1 to 2\.0; .*The price was not adjusted\.$/) },
     ]));
   });
 });
@@ -150,10 +173,20 @@ describe('custom strategy', () => {
     expect(result.warnings).toBeUndefined();
   });
 
-  it('"all" or a list skips territories without a multiplier', () => {
+  it('"all" or a list fills territories without a multiplier from PPP (static index), never skipped, never 1.0', () => {
     const result = specTargets(custom({ multipliers: { GB: '0.9' }, territories: 'all' }), state(appleSub));
-    expect(Object.keys(result.targets).sort()).toEqual(['GB', 'US']);
-    expect(result.skipped.map((s) => `${s.territory}:${s.reason}`).sort()).toEqual(['IN:NO_TARGET', 'TR:NO_TARGET']);
+    expect(Object.keys(result.targets).sort()).toEqual(['GB', 'IN', 'TR', 'US']);
+    expect(result.skipped).toEqual([]);
+    expect(Object.keys(result.filled ?? {})).toEqual(['IN', 'TR']);
+    // The fill is the PPP strategy's own multiplier relative to the base, so the price matches the ppp strategy's
+    const ppp = specTargets({ ...custom({}), targets: { type: 'strategy', strategy: 'ppp', base: { territory: 'US', amount: '10' }, territories: ['IN'] } } as PricingSpecProduct, state(appleSub));
+    expect(Number(result.targets.IN.amount)).toBeCloseTo(Number(ppp.targets.IN.amount), 0);
+    expect(result.filled!.IN).toBe(normalizeDecimal(decimalFromNumber(pppFillMultiplier('IN', 'US'), 4)));
+    expect(result.filled!.IN).not.toBe('1');
+    // In table units: with a base multiplier of 2, the fill doubles (so the ratio, and the price, stay the same)
+    const doubled = specTargets(custom({ multipliers: { US: '2', GB: '0.9' }, territories: ['IN'] }), state(appleSub));
+    expect(Number(doubled.filled!.IN)).toBeCloseTo(Number(result.filled!.IN) * 2, 3);
+    expect(doubled.targets.IN).toEqual(result.targets.IN);
   });
 
   it('is validated: a table, in range, covering the listed territories, custom only', () => {
@@ -164,8 +197,42 @@ describe('custom strategy', () => {
     expect(p({ strategy: 'custom', multipliers: { GB: '11' } })).toHaveLength(1);
     expect(p({ strategy: 'custom', multipliers: { GB: 'x' } })).toHaveLength(1);
     expect(p({ strategy: 'custom', multipliers: { GBR: '1' } })).toEqual([expect.stringMatching(/multipliers\.GBR/)]);
-    expect(p({ strategy: 'custom', multipliers: { GB: '0.9' }, territories: ['GB', 'IN', 'US'] })).toEqual([expect.stringMatching(/no multiplier for IN/)]);
+    // Listed territories missing from the table are filled from PPP, not refused
+    expect(p({ strategy: 'custom', multipliers: { GB: '0.9' }, territories: ['GB', 'IN', 'US'] })).toEqual([]);
     expect(p({ strategy: 'ppp', multipliers: { GB: '0.9' } })).toEqual([expect.stringMatching(/custom strategy only/)]);
+  });
+});
+
+describe('fillMissingMultipliers', () => {
+  it('fills only the territories the table leaves out: priced with the unclamped ratio, table units for display', () => {
+    const ppp = (t: string) => ({ IN: 0.333333, TR: 50, BR: 0.0001 })[t] ?? NaN;
+    expect(fillMissingMultipliers({ GB: '0.9' }, 'US', ['US', 'GB', 'IN', 'TR', 'BR', 'IN'], ppp)).toEqual({
+      BR: { relative: 0.0001, table: '0.0001', copyable: false },
+      IN: { relative: 0.333333, table: '0.3333', copyable: true },
+      TR: { relative: 50, table: '50', copyable: false },
+    });
+    expect(fillMissingMultipliers({ US: '2' }, 'US', ['IN'], ppp)).toEqual({ IN: { relative: 0.333333, table: '0.6667', copyable: true } });
+  });
+
+  it('a table base multiplier never changes the ratio, even where the table-unit value is out of range (review PRI-202)', () => {
+    const small = fillMissingMultipliers({ US: '0.05' }, 'US', ['IN'], () => 0.15);
+    expect(small.IN.relative).toBe(0.15);
+    expect(small.IN).toMatchObject({ table: '0.0075', copyable: false });
+    const large = fillMissingMultipliers({ US: '8' }, 'US', ['IN'], () => 1.5);
+    expect(large.IN).toEqual({ relative: 1.5, table: '12', copyable: false });
+    // ...and the spec prices IN with PPP's ratio, as the ppp strategy does
+    const base = (multipliers: Record<string, string>) =>
+      specTargets({ product: appleSub, targets: { type: 'strategy', strategy: 'custom', base: { territory: 'US', amount: '10' }, territories: ['US', 'IN'], multipliers } as PricingSpecProduct['targets'] }, state(appleSub));
+    expect(base({ US: '0.05' }).targets.IN).toEqual(base({ US: '1' }).targets.IN);
+    expect(base({ US: '8' }).targets.IN).toEqual(base({ US: '1' }).targets.IN);
+  });
+
+  it('pppFillMultiplier is the ppp strategy multiplier relative to the base (dynamic data when given)', () => {
+    expect(pppFillMultiplier('US', 'US')).toBe(1);
+    expect(pppFillMultiplier('IN', 'US')).toBe(calculateRegionalPrice(1, 'IN', 'ppp', 'none', undefined, undefined, { IN: 'INR' }, undefined, 'USD', 'US').multiplier);
+    const dynamic = { IN: { pppMultiplier: 0.5, minPrice: 0, suggestedRounding: 1 }, US: { pppMultiplier: 1, minPrice: 0, suggestedRounding: 1 } } as never;
+    expect(pppFillMultiplier('IN', 'US', dynamic)).toBeCloseTo(0.5, 6);
+    expect(pppFillMultiplier('IND', 'USA', dynamic)).toBeCloseTo(0.5, 6);
   });
 });
 
@@ -288,7 +355,7 @@ describe('proceeds and consent spec options', () => {
     expect(problems(spec([{ product: appleSub, targets: ppp }], { freshness: { maxAgeDays: { ppp: 400, fallbackExchangeRates: 30 }, refuseStale: true } }))).toEqual([]);
     expect(problems(spec([{ product: appleSub, targets: ppp }], { freshness: { maxAgeDays: { nope: 1 } } }))).toHaveLength(1);
     expect(problems(spec([{ product: appleSub, targets: { ...ppp, pppStaleness: { mode: 'inflate', cpi: { IN: '1.2' } } } }]))).toEqual([expect.stringMatching(/needs cpi for the base territory US/)]);
-    expect(problems(spec([{ product: appleSub, targets: { ...ppp, strategy: 'direct', pppStaleness: { maxAgeYears: 2 } } }]))).toEqual([expect.stringMatching(/ppp strategy only/)]);
+    expect(problems(spec([{ product: appleSub, targets: { ...ppp, strategy: 'direct', pppStaleness: { maxAgeYears: 2 } } }]))).toEqual([expect.stringMatching(/pppStaleness goes with the ppp strategy, or custom/)]);
     expect(problems(spec([{ product: appleSub, targets: { ...ppp, exchangeRatesAsOf: '2030-01-01' } }]))).toEqual([expect.stringMatching(/goes with exchangeRates/)]);
   });
 });

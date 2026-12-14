@@ -56,8 +56,6 @@ import { formatPlanSummary, summarizeChangeSet, type PlanSummary } from './diff'
 import {
   assertSpecGuards,
   baseApplyNote,
-  deviationNote,
-  deviationSkips,
   formatOfferPlan,
   formatSyncPlan,
   planFromSpec,
@@ -105,7 +103,7 @@ export function header(appId: string, app: AppRef, part: string): string {
 // plan --workspace
 
 interface AppPlans {
-  prices?: { changeSet: ChangeSet; text: string[]; manual: number; failed: boolean };
+  prices?: { changeSet: ChangeSet; text: string[]; manual: number };
   offers?: { changeSet: ChangeSet; text: string[]; failed: boolean };
   states: ProductPriceState[];
   csv: CsvRowOutcome[];
@@ -125,7 +123,6 @@ async function planApp(loaded: LoadedWorkspaceApp, adapter: WorkspacePlanningVie
     let changeSet: ChangeSet;
     let text: string[];
     let manual = 0;
-    let failed = false;
     if (loaded.rules) {
       const plan = await adapter.planOfferSync({
         rules: loaded.rules,
@@ -138,7 +135,6 @@ async function planApp(loaded: LoadedWorkspaceApp, adapter: WorkspacePlanningVie
       changeSet = plan.changeSet;
       manual = plan.manualActions.length;
       text = [formatSyncPlan(plan)];
-      failed = deviationSkips(changeSet).length > 0;
     } else {
       changeSet = basePlan!.changeSet;
       text = [formatPlanSummary(summarizeChangeSet(changeSet))];
@@ -146,8 +142,8 @@ async function planApp(loaded: LoadedWorkspaceApp, adapter: WorkspacePlanningVie
     const csv = csvImportOutcomes(baseImports, changeSet, out.states);
     out.csv.push(...csv);
     changeSet = withCsvWarnings(changeSet, csv);
-    text.push(...formatCsvOutcomes(csv), ...deviationNote(deviationSkips(changeSet)));
-    out.prices = { changeSet, text, manual, failed };
+    text.push(...formatCsvOutcomes(csv));
+    out.prices = { changeSet, text, manual };
   }
   if (loaded.offers) {
     const plan = await adapter.planOffers({ app: loaded.offers.app, offers: loaded.offers.offers, createdAt, ...(loaded.offers.description ? { description: loaded.offers.description } : {}) });
@@ -155,11 +151,10 @@ async function planApp(loaded: LoadedWorkspaceApp, adapter: WorkspacePlanningVie
     const csv = csvImportOutcomes(offerImports, plan.changeSet, await offerImportStates(offerImports, readOnly(adapter)));
     out.csv.push(...csv);
     const changeSet = withCsvWarnings(plan.changeSet, csv);
-    const deviating = deviationSkips(changeSet);
     out.offers = {
       changeSet,
-      text: [formatOfferPlan({ ...plan, changeSet }), ...formatCsvOutcomes(csv), ...deviationNote(deviating)],
-      failed: plan.entries.some((e) => e.action === 'refused') || deviating.length > 0,
+      text: [formatOfferPlan({ ...plan, changeSet }), ...formatCsvOutcomes(csv)],
+      failed: plan.entries.some((e) => e.action === 'refused'),
     };
   }
   return out;
@@ -328,7 +323,7 @@ export async function planWorkspaceCommand(ctx: CommandContext, workspacePath: s
       const entry = planEntry(app.entry.id, app.entry.app, part, file, plan.changeSet);
       entries.push(entry);
       plans[file] = plan.changeSet;
-      failed ||= plan.failed;
+      failed ||= 'failed' in plan && plan.failed;
       changes ||= entry.ops > 0 || entry.manualActions > 0;
       anyBase ||= entry.baseOps > 0;
       text.push('', header(app.entry.id, app.entry.app, part === 'prices' ? 'base prices and offer sync' : 'offers'), ...plan.text, `Plan written to ${written}`);

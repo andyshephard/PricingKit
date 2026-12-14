@@ -19,6 +19,10 @@ vi.mock('@/lib/web/client', () => ({ apiFetch }));
 const regionCurrencies = vi.hoisted(() => vi.fn());
 vi.mock('@/hooks/use-region-currencies', () => ({ useRegionCurrencies: regionCurrencies }));
 
+// App Store: Apple's own conversion (equalizations), read only when a currency lacks a live rate
+const appleStoreRates = vi.hoisted(() => vi.fn((..._args: unknown[]): { data: unknown } => ({ data: undefined })));
+vi.mock('@/hooks/use-apple-store-rates', () => ({ useAppleInAppPurchaseStoreRates: appleStoreRates }));
+
 vi.mock('@/hooks/use-apple-app-price', () => ({ useAppleAppPrice: () => ({ data: undefined }) }));
 vi.mock('@/hooks/use-products', () => ({ useUpdateProductPrices: () => ({ mutateAsync: vi.fn() }) }));
 
@@ -28,6 +32,8 @@ const { Checkbox } = await import('@/components/ui/checkbox');
 const { TableCell, TableRow } = await import('@/components/ui/table');
 const { Button } = await import('@/components/ui/button');
 const { Select } = await import('@/components/ui/select');
+const { RegionPriceWarnings } = await import('@/components/pricing/region-price-warnings');
+const { getSupportedAppleTerritories } = await import('@/lib/apple-connect/territories');
 
 const product = {
   packageName: 'com.example.app',
@@ -161,5 +167,55 @@ describe('BulkPricingModal (Google Play): base price follows the base region cur
     const ar = await chooseBase(product, 'AR');
     expect(textOf(basePriceLabel(ar.tree))).toBe('Base Price (USD — AR)');
     expect(basePriceInput(ar.tree).props.value).toBe('');
+  });
+});
+
+describe('BulkPricingModal (App Store in-app purchase): no live rate -> the App Store conversion (PRI-213)', () => {
+  const appleProduct = {
+    ...product,
+    prices: {
+      USA: { customerPrice: '4.99', currency: 'USD' },
+      GBR: { customerPrice: '4.99', currency: 'GBP' },
+    },
+    _appleProduct: { baseTerritory: 'USA' },
+  } as unknown as InAppProduct;
+
+  function liveRates(rates: Record<string, number>) {
+    apiFetch.mockImplementation(async (url: string) =>
+      url === '/api/exchange-rates'
+        ? { ok: true, json: async () => ({ success: true, data: { base: 'USD', rates, fetchedAt: '2026-12-14T00:00:00Z' } }) }
+        : { ok: false, json: async () => ({ success: false }) }
+    );
+  }
+
+  async function openApple() {
+    const harness = new Harness<Props>(BulkPricingModal, { product: appleProduct, open: true, onOpenChange: vi.fn() });
+    harness.render();
+    return harness.settle();
+  }
+
+  beforeEach(() => {
+    apiFetch.mockReset();
+    regionCurrencies.mockReset();
+    regionCurrencies.mockReturnValue({ data: undefined });
+    appleStoreRates.mockReset();
+    appleStoreRates.mockReturnValue({ data: { store: 'app-store', regions: { US: { currency: 'USD', unitsPerUsd: 1 }, GB: { currency: 'GBP', unitsPerUsd: 0.5 } } } });
+  });
+
+  it("prices GBP, missing from the live rates, at the App Store's equalizations and says so on the row", async () => {
+    liveRates({ EUR: 0.9 });
+    const { tree } = await openApple();
+    expect(appleStoreRates).toHaveBeenLastCalledWith('coins_100', true);
+    expect(regionCurrencies).toHaveBeenCalledWith(false);
+    const warnings = find(row(tree, 'GBR'), (el) => el.type === RegionPriceWarnings, 'GBR warnings').props.warnings as string[];
+    expect(warnings).toContain("GBR: no exchange rate for GBP in the live exchange rates; used the App Store's price equalizations (1 USD = 0.5 GBP)");
+  });
+
+  it('every currency has a live rate: the equalizations are never asked for', async () => {
+    const rates = Object.fromEntries(getSupportedAppleTerritories().map((t) => [t.currency, 1.5]));
+    liveRates(rates);
+    await openApple();
+    expect(appleStoreRates).toHaveBeenLastCalledWith('coins_100', false);
+    expect(appleStoreRates.mock.calls.every((c) => c[1] === false)).toBe(true);
   });
 });

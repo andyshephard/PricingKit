@@ -168,3 +168,36 @@ describe('explainInvalidCurrency', () => {
     expect(explainInvalidCurrency(other)).toBe(other);
   });
 });
+
+describe('Play USD rates (store conversion for strategies without a live rate, PRI-197)', () => {
+  it('converts USD 100 and derives each region\'s units per USD with Play\'s tax taken out', async () => {
+    const { fetchLiveRegions, PLAY_RATE_PROBE_USD } = await import('../region-currencies');
+    fetchMock.mockResolvedValue({
+      regionVersion: { version: '2025/03' },
+      convertedRegionPrices: {
+        US: { regionCode: 'US', price: { currencyCode: 'USD', units: '100' } },
+        DE: { regionCode: 'DE', price: { currencyCode: 'EUR', units: '109', nanos: 990000000 }, taxAmount: { currencyCode: 'EUR', units: '17', nanos: 560000000 } },
+        JP: { regionCode: 'JP', price: { currencyCode: 'JPY', units: '15800' }, taxAmount: { currencyCode: 'JPY', units: '1436' } },
+        XX: { regionCode: 'XX', price: { currencyCode: 'ZZZ', units: '0' } },
+      },
+    } as never);
+    const live = await fetchLiveRegions(tokens, PKG);
+    expect(PLAY_RATE_PROBE_USD).toBe(100);
+    expect(fetchMock.mock.calls[0][2]).toMatchObject({ body: { price: { currencyCode: 'USD', units: '100' } } });
+    expect(live.currencies).toEqual({ US: 'USD', DE: 'EUR', JP: 'JPY', XX: 'ZZZ' });
+    expect(live.usdRates?.US).toEqual({ currency: 'USD', unitsPerUsd: 1 });
+    expect(live.usdRates?.DE.currency).toBe('EUR');
+    expect(live.usdRates?.DE.unitsPerUsd).toBeCloseTo(0.9243, 6);
+    expect(live.usdRates?.JP.unitsPerUsd).toBeCloseTo(143.64, 6);
+    // a zero (or unreadable) conversion gives no rate, never 1.0
+    expect(live.usdRates?.XX).toBeUndefined();
+  });
+
+  it('a tax amount in another currency than the price is not subtracted from it (no rate)', () => {
+    const live = liveRegionsFrom(
+      { convertedRegionPrices: { DE: { regionCode: 'DE', price: { currencyCode: 'EUR', units: '110' }, taxAmount: { currencyCode: 'USD', units: '1' } } } } as never,
+      100
+    );
+    expect(live.usdRates?.DE).toBeUndefined();
+  });
+});

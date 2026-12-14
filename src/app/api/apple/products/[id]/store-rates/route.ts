@@ -1,0 +1,37 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { requireAppleAuth } from '@/middleware/auth';
+import { appleErrorResponse } from '../../../_lib/error-response';
+import { getInAppPurchase } from '@/lib/apple-connect/products';
+import { inAppPurchaseStoreRates } from '@/lib/apple-connect/store-rates';
+import { validateAndDecodeAppleProductId, ValidationError } from '@/lib/validation';
+import { RequestBudget } from '@/lib/utils/request-budget';
+
+// GET /api/apple/products/[id]/store-rates ([id] = the product ID / SKU)
+// Read-only: the App Store's own conversion out of US dollars per territory
+// (alpha-2), from Apple's equalizations of this in-app purchase's USA price
+// point nearest USD 100 (proceeds over the US proceeds). The bulk pricing
+// dialog uses it for a currency the live exchange rates lack, before the
+// built-in fallback rates (PRI-213, as PRI-197 for subscriptions). The product
+// is found by SKU in the selected app's own list, so another app's in-app
+// purchase (API keys are team-wide) is never read.
+export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  try {
+    const auth = requireAppleAuth(request);
+    if (!auth.ok) return auth.response;
+    const { id } = await params;
+    let productId: string;
+    try {
+      productId = validateAndDecodeAppleProductId(id);
+    } catch (error) {
+      if (error instanceof ValidationError) return NextResponse.json({ error: error.message, details: error.details }, { status: 400 });
+      throw error;
+    }
+    const ctx = { budget: new RequestBudget() };
+    const product = await getInAppPurchase(auth.connection, productId, ctx);
+    if (!product) return NextResponse.json({ error: 'Product not found' }, { status: 404 });
+    return NextResponse.json(await inAppPurchaseStoreRates(auth.connection, product.id, ctx));
+  } catch (error) {
+    console.error('Error reading App Store price equalizations:', error);
+    return appleErrorResponse(error, 'Failed to read App Store price equalizations');
+  }
+}

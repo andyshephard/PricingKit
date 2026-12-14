@@ -298,8 +298,9 @@ export const specFiles: DocPage = {
         <>
           <p>
             <code>pricingkit.spec</code>, version 1. <code>plan</code> reads the products&apos; current prices, turns the targets into per-territory
-            amounts and snaps them: on the App Store to each territory&apos;s own price points (<code>snap</code>, default <code>nearest</code>), on
-            Google Play through Play&apos;s price conversion (a read-only call). A spec never names price point IDs.
+            amounts and snaps them: on the App Store to each territory&apos;s own price points (<code>snap</code>, default <code>nearest</code>; with{' '}
+            <code>floor</code> or <code>ceil</code> and no price point on that side of the target, the nearest point is used and the plan warns with
+            the difference), on Google Play through Play&apos;s price conversion (a read-only call). A spec never names price point IDs.
           </p>
           <CodeBlock
             example

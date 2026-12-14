@@ -82,6 +82,7 @@ import {
 import { deleteBasePlanRegionPrice, getSubscription, updateBasePlanPrices } from '@/lib/google-play/subscriptions';
 import { deleteRegionPrice, getInAppProductRaw, updateInAppProductPrices } from '@/lib/google-play/products';
 import { convertRegionPrices, type ConvertRegionPricesResponse } from '@/lib/google-play/pricing';
+import type { StoreExchangeRates } from '@/lib/pricing/strategies';
 import { assertRegionCurrencies, fetchLiveRegions, regionCurrencyMismatches, REGION_CURRENCY_CHANGED, type LiveRegions } from '@/lib/google-play/region-currencies';
 import { explainPlayPriceRefusal, PRICE_OUT_OF_RANGE } from '@/lib/google-play/price-range';
 import { ApiError, getErrorStatus } from '@/lib/utils/api-error';
@@ -452,6 +453,16 @@ export class PlayAdapter implements PlatformAdapter {
   async fetchBillingPeriod(product: ProductRef): Promise<string> {
     const { basePlan } = await this.readBasePlan(product);
     return billingPeriodOf(product, basePlan);
+  }
+
+  /**
+   * Google Play's own conversion out of US dollars, for a strategy currency
+   * without an exchange rate: the rates of the live-regions price conversion
+   * (read-only, shared with the regions version read).
+   */
+  async fetchStoreExchangeRates(): Promise<StoreExchangeRates | undefined> {
+    const rates = (await this.liveRegions()).usdRates;
+    return rates ? { store: 'google-play', regions: rates } : undefined;
   }
 
   /**

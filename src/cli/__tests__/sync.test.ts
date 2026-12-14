@@ -81,10 +81,14 @@ describe('pricingkit plan --rules (on demand)', () => {
   });
 
   it('an offer with a territory the rule could not price is not in step: manual action, exit 2 (PRI-48)', async () => {
-    // GB has no price point below the base price, so the rule can't price it (NOT_BELOW_CURRENT)
-    store = new FakeOfferStore().addSubscription(A, 'ONE_YEAR', { USA: '49.99', GBR: '44.99' }, { USA: ['24.99', '27.99', '49.99', '54.99'], GBR: ['44.99', '49.99'] });
+    // GB's price points can't be read, so the rule can't price it (NO_PRICE_LADDER)
+    store = new FakeOfferStore().addSubscription(A, 'ONE_YEAR', { USA: '49.99', GBR: '44.99' }, { USA: ['24.99', '27.99', '49.99', '54.99'], GBR: ['22.99', '44.99'] });
     store.seedPromo(A, 'example_annual_50', {}, { USA: '24.99', GBR: '44.99' });
-    appleApiRequest.mockImplementation(store.handle);
+    appleApiRequest.mockImplementation(async (credentials: unknown, endpoint: string, options?: Record<string, unknown>) => {
+      const page = (await store.handle(credentials, endpoint, options)) as { data: Array<{ relationships: { territory: { data: { id: string } } } }> };
+      if (/\/pricePoints$/.test(endpoint)) page.data = page.data.filter((d) => d.relationships.territory.data.id !== 'GBR');
+      return page;
+    });
     writeJson('one.json', rulesFile([promoRules[0]]));
     const r = await run(['plan', '--rules', 'one.json', '--out', 'one-plan.json'], { env, cwd: tmp.dir });
     expect(r.code).toBe(2);
@@ -94,6 +98,24 @@ describe('pricingkit plan --rules (on demand)', () => {
     const diff = await run(['diff', 'one-plan.json', '--json'], { env: {}, cwd: tmp.dir });
     expect(diff.code).toBe(2);
     expect(JSON.parse(diff.stdout).manualActions).toEqual([expect.objectContaining({ code: 'RULE_NOT_APPLICABLE', territories: ['GB'] })]);
+  });
+
+  it('a target that is not below the base price takes the highest point below it, with a warning, never a skip (PRI-206)', async () => {
+    // 99% of 44.99 snaps to 44.99 (the base price itself); the highest point below it is 39.99
+    store = new FakeOfferStore().addSubscription(A, 'ONE_YEAR', { USA: '49.99', GBR: '44.99' }, { USA: ['24.99', '49.99'], GBR: ['39.99', '44.99', '49.99'] });
+    store.seedPromo(A, 'example_annual_50', {}, { USA: '24.99', GBR: '49.99' });
+    appleApiRequest.mockImplementation(store.handle);
+    writeJson('one.json', rulesFile([{ ...promoRules[0], pricing: { ...half, percent: '99' }, territories: ['GB'] }]));
+    const r = await run(['plan', '--rules', 'one.json', '--out', 'one-plan.json'], { env, cwd: tmp.dir });
+    expect(r.code).toBe(2);
+    expect(r.stdout).not.toMatch(/RULE_NOT_APPLICABLE/);
+    const plan = parseChangeSet(readFileSync(join(tmp.dir, 'one-plan.json'), 'utf8'));
+    expect(plan.manualActions ?? []).toEqual([]);
+    expect(plan.skipped ?? []).toEqual([]);
+    const op = plan.ops[0] as OfferOp;
+    expect(op.kind).toBe('updateOfferPrices');
+    expect(op.after!.prices.GB).toMatchObject({ currency: 'GBP', amount: '39.99' });
+    expect(JSON.stringify(plan)).toMatch(/"GB: The nearest price point for the target 44\.5401 GBP, 44\.99, is not below the current price over the same time \(44\.99\); used 39\.99 GBP, the highest price point below it/);
   });
 
   it('lists offers the store cannot re-price as manual actions, in plan and diff', async () => {

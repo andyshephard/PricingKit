@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { bulkWriteOutcome, changedSinceReview, reviewRequestItems, reviewRowId } from '../bulk-outcome';
+import { bulkWriteOutcome, changedSinceReview, reviewRequestItems, reviewRowId, reviewContext } from '../bulk-outcome';
 
 const ok = { id: 'coins_100', success: true, committed: true };
 const refusedItem = { id: 'coins_200', success: false, committed: false, error: 'Google Play refused the access token. Connect again if this keeps happening.' };
@@ -92,5 +92,15 @@ describe('re-review helpers', () => {
       [reviewRowId(fresh[0], 'JP'), 'New since review'],
     ]);
     expect(reviewRowId({ id: 'coins_100' }, 'US')).toBe('coins_100//US');
+  });
+});
+
+describe('reviewContext', () => {
+  it('describes what the preview was asked for, not the page selection a write cleared', () => {
+    expect(reviewContext([{ id: 'a' }, { id: 'b' }], 'product')).toBe('2 selected products');
+    expect(reviewContext([{ id: 'a' }], 'product')).toBe('1 selected product');
+    expect(reviewContext([{ id: 's' }], 'subscription')).toBe('1 selected subscription (every base plan)');
+    expect(reviewContext([{ id: 's', basePlanId: 'monthly' }, { id: 't', basePlanId: 'yearly' }], 'subscription')).toBe('2 base plans (s · monthly, t · yearly)');
+    expect(reviewContext([{ id: 's', basePlanId: 'monthly' }], 'subscription')).toBe('1 base plan (s · monthly)');
   });
 });

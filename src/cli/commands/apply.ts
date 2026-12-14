@@ -51,19 +51,25 @@ export const BASE_PRICE_NOTE =
 /**
  * Refusals meaning the store no longer matches what the plan's reviewer saw:
  * the executor's own read (STATE_CHANGED) or a Google Play write helper's
- * fresh read just before the PATCH (PRICE_CHANGED). Nothing was sent, and
- * resuming would only hit the same price again: the plan is made again.
+ * fresh read just before the PATCH (PRICE_CHANGED). Nothing was sent. A resume
+ * applies such an op only if the price is back at the plan's `before`, so the
+ * usual way on is to make the plan again from the store's current prices.
  */
 const CHANGED_SINCE_PLAN = ['STATE_CHANGED', 'PRICE_CHANGED'];
 
 const changedSincePlan = (run: ApplyRun) =>
   run.ops.filter((r) => r.status === 'failed' && CHANGED_SINCE_PLAN.includes(String(r.error?.code ?? '')));
 
-/** Whether resuming can still do something: an op left that didn't fail on a changed price */
-const resumable = (run: ApplyRun) =>
-  run.ops.some((r) => r.status === 'pending' || (r.status === 'failed' && !CHANGED_SINCE_PLAN.includes(String(r.error?.code ?? ''))));
+/** How a single plan file is made again: whichever command made it */
+export const REPLAN_SINGLE =
+  'make it again the way it was made: pricingkit plan --spec <spec file> (or --rules <rules file>) --out <new plan file>, pricingkit offer ... for an offer lifecycle plan, or pricingkit undo for an undo plan';
 
-/** The lines saying which ops found a changed price, and the `plan` command that makes the plan again */
+/** How a workspace plan is made again */
+export function replanWorkspace(outDir: string): string {
+  return `make it again the way it was made: pricingkit plan --workspace <workspace file> --out-dir ${outDir} --force (it moves the old plans and their run logs aside, never deletes them), or pricingkit undo --workspace-plan for an undo plan`;
+}
+
+/** The lines saying which ops found a changed price, and how to make the plan again */
 export function replanLines(runs: ApplyRun[], replan: string, keep?: string): string[] {
   const changed = runs.flatMap(changedSincePlan);
   if (changed.length === 0) return [];
@@ -71,8 +77,8 @@ export function replanLines(runs: ApplyRun[], replan: string, keep?: string): st
   const them = changed.length === 1 ? 'it' : 'them';
   return [
     '',
-    `${changed.length} ${changed.length === 1 ? 'op' : 'ops'} found a price that changed since the plan was made (${codes}): nothing was sent for ${them}, and resuming won't apply ${them}. Make the plan again from the store's current prices, check it with "pricingkit diff", then apply the new plan.`,
-    `Re-plan with: ${replan}${keep ? ` (keep ${keep}: they undo what this run did apply)` : ''}`,
+    `${changed.length} ${changed.length === 1 ? 'op' : 'ops'} found a price that changed since the plan was made (${codes}): nothing was sent for ${them}. Resuming applies ${them} only if the price is back at what the plan expected; otherwise make the plan again from the store's current prices, check it with "pricingkit diff", then apply the new plan.`,
+    `Re-plan: ${replan}${keep ? ` (keep ${keep}: they undo what this run did apply)` : ''}`,
   ];
 }
 
@@ -199,8 +205,8 @@ export async function applyCommand(ctx: CommandContext): Promise<CommandResult> 
       .join(', ')})`,
     ...(run.stoppedReason ? [`Stopped: ${run.stoppedReason}${run.stoppedDetail ? ` (${run.stoppedDetail})` : ''}`] : []),
     `Run log written to ${saved || resolve(ctx.cwd, runOut)}`,
-    ...(run.status === 'completed' || !resumable(run) ? [] : [`Resume with: ${resume}`]),
-    ...replanLines([run], 'pricingkit plan --spec <spec file> --out <new plan file>', `${planPath} and ${runOut}`),
+    ...(run.status === 'completed' ? [] : [`Resume with: ${resume}`]),
+    ...replanLines([run], REPLAN_SINGLE, `${planPath} and ${runOut}`),
     ...(baseOps.length > 0 && 'bundleId' in changeSet.app ? ['', `Note: ${BASE_PRICE_NOTE}`] : []),
   ].join('\n');
   return { exitCode: run.status === 'completed' ? EXIT_OK : EXIT_ERROR, json: run, text };
@@ -325,8 +331,7 @@ async function applyWorkspaceCommand(ctx: CommandContext, indexPath: string): Pr
   }
   const complete = runs.every((r) => r.status === 'completed' || r.status === 'nothingToApply');
   const finished = runs.flatMap((r) => (r.run ? [r.run] : []));
-  // --force moves the old plans' run logs aside (never deletes them): they undo what was applied
-  text.push(...replanLines(finished, `pricingkit plan --workspace <workspace file> --out-dir ${dirname(indexPath)} --force`));
+  text.push(...replanLines(finished, replanWorkspace(dirname(indexPath))));
   if (!complete) {
     text.push(
       '',

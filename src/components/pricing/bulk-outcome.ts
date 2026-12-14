@@ -81,6 +81,21 @@ export function reviewRequestItems(
 }
 
 /**
+ * The review dialog's context line, from the items the preview was asked for
+ * (not the page's selection, which a write clears): "2 selected products",
+ * "1 selected subscription (every base plan)", or in a second review of
+ * held-back base plans "2 base plans (sub_a · monthly, sub_b · yearly)".
+ */
+export function reviewContext(items: Array<{ id: string; basePlanId?: string }>, type: 'product' | 'subscription'): string {
+  const n = items.length;
+  if (type === 'product') return `${n} selected ${n === 1 ? 'product' : 'products'}`;
+  if (items.some((i) => i.basePlanId)) {
+    return `${n} ${n === 1 ? 'base plan' : 'base plans'} (${items.map((i) => (i.basePlanId ? `${i.id} · ${i.basePlanId}` : i.id)).join(', ')})`;
+  }
+  return `${n} selected ${n === 1 ? 'subscription' : 'subscriptions'} (every base plan)`;
+}
+
+/**
  * Review rows to mark in the second review: regions whose current price is
  * not the one last reviewed ("Changed since review (was ...)"), or that the
  * last review didn't show ("New since review"). Keyed by `reviewRowId`.
