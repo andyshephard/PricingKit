@@ -70,6 +70,7 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
   const unresolvedSkips: PlanSkip[] = [];
   const strategyWarnings: Array<{ product: ProductRef; territory: string; message: string }> = [];
   const filledWarnings: string[] = [];
+  const pppPastLimitByProduct: string[] = [];
   const states: ProductPriceState[] = [];
   const noteInputs: PriceNoteProductInput[] = [];
   const now = new Date(createdAt);
@@ -84,7 +85,8 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
       const storeRates = await reader.fetchStoreExchangeRates(state);
       if (storeRates) result = specTargets(entry, state, { now, storeRates });
     }
-    const { targets: raw, skipped, warnings, filled } = result;
+    const { targets: raw, skipped, warnings, filled, pppPastLimit } = result;
+    if (pppPastLimit) pppPastLimitByProduct.push(`${productKey(entry.product)} ${pppPastLimit.join(', ')}`);
     unresolvedSkips.push(...skipped);
     for (const w of warnings ?? []) strategyWarnings.push({ product: entry.product, ...w });
     if (filled && entry.targets.type === 'strategy') {
@@ -201,7 +203,7 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
   const { notes: priceChanges, referenceData: noteData } = priceChangeNotesWithData(basePriceOps(changeSet), noteInputs, createdAt);
   // A custom table's PPP fills read the static PPP index: record its age (only then, so a full table can't trip refuseStale)
   const extraData: Array<PriceChangeReferenceData | 'playPriceRanges' | 'ppp'> = [...noteData, ...(checkedPlayRanges ? (['playPriceRanges'] as const) : []), ...(filledWarnings.length > 0 ? (['ppp'] as const) : [])];
-  const dataFreshness = specFreshness(spec, states, now, extraData);
+  const dataFreshness = markPppPastLimit(specFreshness(spec, states, now, extraData), pppPastLimitByProduct);
   for (const f of dataFreshness) if (f.stale) warnings.push({ opId: '-', message: `Reference data: ${f.message}` });
   return {
     changeSet: {
@@ -239,6 +241,17 @@ export function specFreshness(spec: PricingSpec, states: ProductPriceState[], no
   });
   for (const id of noteData) add(REFERENCE_DATA[id]);
   return [...entries.values()];
+}
+
+/**
+ * Territories priced with PPP data older than the spec's staleness policy allows (never skipped, board
+ * decision PRI-211) make the PPP index entry stale even when it is within its maxAgeDays, so the plan
+ * warns and freshness.refuseStale refuses it.
+ */
+export function markPppPastLimit(entries: FreshnessEntry[], pastLimit: string[]): FreshnessEntry[] {
+  if (pastLimit.length === 0) return entries;
+  const note = `used past the PPP staleness limit (pppStaleness) for ${pastLimit.join('; ')}`;
+  return entries.map((e) => (e.id === 'ppp' ? { ...e, stale: true, message: `${e.message}; ${note}` } : e));
 }
 
 /** Planning stops here, before any file is written, when the spec's guards say so */

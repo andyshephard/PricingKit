@@ -335,15 +335,18 @@ describe('custom multipliers from CSV', () => {
 describe('reference data freshness', () => {
   const ppp = (extra: object = {}) => [{ product, targets: { type: 'strategy', strategy: 'ppp', base: { territory: 'US', amount: '24.99' }, ...extra } }];
 
-  it('records the data used and its age; PPP data from 2024 is capped in 2030', async () => {
+  it('records the data used and its age; PPP data from 2024 is past the cap in 2030 and priced anyway, with warnings (PRI-211)', async () => {
     writeSpec(ppp());
     const r = await plan(appleEnv, ['--json']);
-    expect(r.code).toBe(0);
+    expect(r.code).toBe(2);
     const changeSet = parseChangeSet(r.stdout);
-    expect(changeSet.ops).toEqual([]);
-    expect(new Set(changeSet.skipped?.map((s) => s.reason))).toEqual(new Set(['STALE_REFERENCE_DATA']));
+    expect(changeSet.ops.length).toBeGreaterThan(0);
+    expect(changeSet.skipped?.filter((s) => s.reason === 'STALE_REFERENCE_DATA') ?? []).toEqual([]);
     expect(changeSet.dataFreshness?.map((f) => `${f.id}:${f.stale}`)).toEqual(['ppp:true', 'fallbackExchangeRates:true']);
-    expect(changeSet.warnings?.map((w) => w.message)).toEqual(expect.arrayContaining([expect.stringMatching(/^Reference data: PPP index/)]));
+    expect(changeSet.dataFreshness?.[0].message).toMatch(/; used past the PPP staleness limit \(pppStaleness\) for apple:subscription:\S+ [A-Z]{2}(, [A-Z]{2})*$/);
+    expect(changeSet.warnings?.map((w) => w.message)).toEqual(
+      expect.arrayContaining([expect.stringMatching(/^Reference data: PPP index/), expect.stringMatching(/^[A-Z]{2}: PPP data from 2024 is 6 years old .*; priced with it anyway \(no skips\)$/)])
+    );
     const text = await run(['diff', 'plan.json'], { cwd: tmp.dir });
     expect(text.stdout).toMatch(/Reference data:\n\s+STALE PPP index \(World Bank PA\.NUS\.PPP, static\): as of 2024-12-31/);
   });
@@ -362,6 +365,18 @@ describe('reference data freshness', () => {
     expect(full.dataFreshness?.map((f) => f.id)).not.toContain('ppp');
     writeSpec(custom({ DE: '1.5' }), { freshness: { refuseStale: true } });
     const refused = await plan(appleEnv, ['--json']);
+    expect(JSON.parse(refused.stdout).error.code).toBe('STALE_REFERENCE_DATA');
+  });
+
+  it('PPP data past the pppStaleness limit marks the PPP entry stale even within its maxAgeDays, so refuseStale refuses (PRI-211)', async () => {
+    writeSpec(ppp({ territories: ['US', 'GB'], exchangeRates: { USD: '1', GBP: '0.8', EUR: '0.9' }, exchangeRatesAsOf: '2029-12-30' }), { freshness: { maxAgeDays: { ppp: 5000 } } });
+    const planned = parseChangeSet((await plan(appleEnv, ['--json'])).stdout);
+    expect(planned.dataFreshness?.find((f) => f.id === 'ppp')).toMatchObject({ stale: true, message: expect.stringMatching(/used past the PPP staleness limit/) });
+    writeSpec(ppp({ territories: ['US', 'GB'], exchangeRates: { USD: '1', GBP: '0.8', EUR: '0.9' }, exchangeRatesAsOf: '2029-12-30', pppStaleness: { maxAgeYears: 10 } }), { freshness: { refuseStale: true, maxAgeDays: { ppp: 5000 } } });
+    expect((await plan()).code).toBe(2);
+    writeSpec(ppp({ territories: ['US', 'GB'], exchangeRates: { USD: '1', GBP: '0.8', EUR: '0.9' }, exchangeRatesAsOf: '2029-12-30' }), { freshness: { refuseStale: true, maxAgeDays: { ppp: 5000 } } });
+    const refused = await plan(appleEnv, ['--json']);
+    expect(refused.code).toBe(1);
     expect(JSON.parse(refused.stdout).error.code).toBe('STALE_REFERENCE_DATA');
   });
 
