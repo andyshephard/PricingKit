@@ -146,6 +146,33 @@ function resolveExchangeRate(
   return undefined;
 }
 
+/**
+ * Units of `currency` per US dollar for one region, with where it came from:
+ * `dynamicRates`, else (in `options.order`, store then fallback by default)
+ * the store's conversion and the built-in fallback table. Undefined when
+ * nobody has a rate: never 1.0. USD is 1 (`live`).
+ */
+export function exchangeRateFor(
+  currencyCode: string,
+  regionCode: string | undefined,
+  dynamicRates: Pick<DynamicExchangeRates, 'rates'> | undefined,
+  options: ExchangeRateOptions = {}
+): { rate: number; source: ExchangeRateSource } | undefined {
+  return resolveExchangeRate(currencyCode, regionCode, dynamicRates as DynamicExchangeRates | undefined, options);
+}
+
+/** What a rate source is, in warnings: "Google Play's own price conversion", "PricingKit's built-in fallback rate (2026-02-01)" */
+export function exchangeRateSourceLabel(source: ExchangeRateSource, options: ExchangeRateOptions = {}): string {
+  if (source === 'store' && options.store) return STORE_RATE_LABEL[options.store.store];
+  if (source === 'fallback') return `PricingKit's built-in fallback rate (${REFERENCE_DATA.fallbackExchangeRates.asOf})`;
+  return options.primaryLabel ?? 'the live exchange rates';
+}
+
+/** "the live exchange rates, Google Play's own price conversion or PricingKit's built-in fallback rates" */
+export function exchangeRateSourcesLabel(options: ExchangeRateOptions = {}): string {
+  return rateSourcesLabel(options);
+}
+
 /** "DE: no exchange rate for EUR in the live exchange rates; used Google Play's own price conversion (1 USD = 0.92 EUR)" */
 function rateWarning(regionCode: string, currencyCode: string, resolved: ResolvedRate, options: ExchangeRateOptions): string | undefined {
   if (resolved.source === 'live') return undefined;
