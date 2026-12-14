@@ -82,6 +82,8 @@ import {
 import { deleteBasePlanRegionPrice, getSubscription, updateBasePlanPrices } from '@/lib/google-play/subscriptions';
 import { deleteRegionPrice, getInAppProductRaw, updateInAppProductPrices } from '@/lib/google-play/products';
 import { convertRegionPrices, type ConvertRegionPricesResponse } from '@/lib/google-play/pricing';
+import type { StoreExchangeRates } from '@/lib/pricing/strategies';
+import { BUILT_IN_CONVERSION_RATES, storeConversionRates, type ConversionRates } from '@/lib/pricing/currency-change';
 import { assertRegionCurrencies, fetchLiveRegions, regionCurrencyMismatches, REGION_CURRENCY_CHANGED, type LiveRegions } from '@/lib/google-play/region-currencies';
 import { explainPlayPriceRefusal, PRICE_OUT_OF_RANGE } from '@/lib/google-play/price-range';
 import { ApiError, getErrorStatus } from '@/lib/utils/api-error';
@@ -455,6 +457,16 @@ export class PlayAdapter implements PlatformAdapter {
   }
 
   /**
+   * Google Play's own conversion out of US dollars, for a strategy currency
+   * without an exchange rate: the rates of the live-regions price conversion
+   * (read-only, shared with the regions version read).
+   */
+  async fetchStoreExchangeRates(): Promise<StoreExchangeRates | undefined> {
+    const rates = (await this.liveRegions()).usdRates;
+    return rates ? { store: 'google-play', regions: rates } : undefined;
+  }
+
+  /**
    * The regionsVersion.version to send with offer creates and patches. Play's
    * subscription resource has no regionsVersion field (discovery document),
    * so it is read from a price conversion's regionVersion (one read-only
@@ -499,6 +511,7 @@ export class PlayAdapter implements PlatformAdapter {
     this.verifyApp(input.app);
     const cache = new Map<string, { billingPeriod: string; base: ProductPriceState; offers: StoreOffer[] }>();
     const inputs: PlayOfferPlanInput[] = [];
+    const conversionRates = await this.conversionRates();
     for (const spec of input.offers) {
       const product = spec.productRef;
       const key = productKey(product);
@@ -510,7 +523,7 @@ export class PlayAdapter implements PlatformAdapter {
       }
       let snapped: PlayOfferPlanInput['snapped'];
       if (spec.pricing.type === 'percentOfCurrent') {
-        const targets = playPercentTargets({ pricing: spec.pricing as PlayPhasePricing, phase: playSpecPhase(spec), billingPeriod: data.billingPeriod, base: data.base, territories: spec.territories });
+        const targets = playPercentTargets({ pricing: spec.pricing as PlayPhasePricing, phase: playSpecPhase(spec), billingPeriod: data.billingPeriod, base: data.base, territories: spec.territories, conversionRates });
         snapped = await this.snap(product, targets);
       }
       // fetchState already read Play's live regions (version and currencies): no extra request
@@ -522,6 +535,7 @@ export class PlayAdapter implements PlatformAdapter {
         base: data.base,
         existing: data.offers,
         ...(snapped ? { snapped } : {}),
+        conversionRates,
         ...(regionsVersion ? { regionsVersion } : {}),
         ...(currentRegionsVersion ? { currentRegionsVersion } : {}),
         ...(input.deviationThreshold ? { deviationThreshold: input.deviationThreshold } : {}),
@@ -534,6 +548,16 @@ export class PlayAdapter implements PlatformAdapter {
       ...(input.createdAt ? { createdAt: input.createdAt } : {}),
       ...(input.description ? { description: input.description } : {}),
     });
+  }
+
+  /**
+   * Rates for a region Play moved to a new billing currency, offline first as
+   * for strategies (PRI-197): the built-in fallback rates, then Play's own
+   * conversion (read with the live regions: no extra request)
+   */
+  private async conversionRates(): Promise<ConversionRates[]> {
+    const store = await this.fetchStoreExchangeRates();
+    return [BUILT_IN_CONVERSION_RATES, ...(store ? [storeConversionRates(store)] : [])];
   }
 
   /** Plan activating, deactivating or deleting one existing Play offer. Reads only. */
@@ -583,7 +607,8 @@ export class PlayAdapter implements PlatformAdapter {
   async planOfferSync(input: { rules: OfferRules; base?: ChangeSet; states?: ProductPriceState[]; id?: string; createdAt?: string; description?: string }): Promise<OfferSyncPlan> {
     const products = await this.readRuleProducts(input.rules, input.states ? { states: input.states } : {});
     const projected = projectedPlayBases(products, input.base);
-    const snaps = await this.snapRules(playRuleTargets(input.rules.offers, products, projected));
+    const conversionRates = await this.conversionRates();
+    const snaps = await this.snapRules(playRuleTargets(input.rules.offers, products, projected, conversionRates));
     const needsPatch = input.rules.offers.some((r) => r.syncWithBase && products.some((p) => productKey(p.product) === productKey(r.product) && findPlayRuleOffer(r, p.offers).length === 1));
     const regionsVersion = needsPatch ? await this.fetchRegionsVersion() : undefined;
     if (needsPatch && !regionsVersion) {
@@ -594,6 +619,7 @@ export class PlayAdapter implements PlatformAdapter {
       rules: input.rules.offers,
       products,
       snaps,
+      conversionRates,
       ...(regionsVersion ? { regionsVersion } : {}),
       ...(input.base ? { base: input.base } : {}),
       ...(input.id ? { id: input.id } : {}),

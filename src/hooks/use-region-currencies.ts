@@ -6,6 +6,8 @@ export interface RegionCurrencies {
   regionsVersion?: string;
   /** alpha-2 -> the currency Google Play bills the region in now */
   currencies: Record<string, string>;
+  /** alpha-2 -> Play's own conversion out of US dollars (tax taken out), for currencies without a live exchange rate */
+  usdRates?: Record<string, { currency: string; unitsPerUsd: number }>;
 }
 
 /**

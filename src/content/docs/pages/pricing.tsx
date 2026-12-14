@@ -31,8 +31,12 @@ export const pricingStrategies: DocPage = {
             warning in the bulk review and in CLI plan warnings, and its price is left as calculated.
           </p>
           <p>
-            A territory whose currency has no exchange rate is never priced as if one unit were one US dollar: it is shown as &quot;No exchange
-            rate&quot;, can&apos;t be selected and is never applied.
+            A territory is never skipped because its currency has no live exchange rate. The bulk dialogs then use the store&apos;s own
+            conversion: on Google Play its price conversion of USD 100 for the region (tax taken out), on the App Store its equalizations of
+            the subscription&apos;s or in-app purchase&apos;s USA price point nearest USD 100 (each territory&apos;s proceeds over the US proceeds). Without one, the
+            built-in fallback rates of 2026-02-01 are used. Either way the row carries a warning naming the source and the rate. Only when none of
+            them has a rate is the territory shown as &quot;Needs a manual price&quot;: it can&apos;t be selected and nothing is applied to it, never
+            a price at a rate of 1 or a zero price. The index checker has no store conversion and goes straight to the fallback rates.
           </p>
           <p>
             Compare the strategies for any base price on the public <Link href="/index-checker">index checker</Link>.
@@ -118,17 +122,20 @@ export const pricingStrategies: DocPage = {
               default) or <code>round-up</code>.
             </li>
             <li>
-              <code>territories</code> defaults to every priced territory. A territory with no price yet, or no exchange rate, is skipped with the
-              reason.
+              <code>territories</code> defaults to every priced territory. A territory with no price yet is skipped with the reason.
             </li>
             <li>
               The built-in indexes and fallback exchange rates make a plan reproducible offline. <code>exchangeRates</code> (units per US dollar, for
-              example <code>{'{ "EUR": "0.92" }'}</code>) overrides rates, and <code>exchangeRatesAsOf</code> dates them.
+              example <code>{'{ "EUR": "0.92" }'}</code>) overrides rates, and <code>exchangeRatesAsOf</code> dates them. A currency missing from{' '}
+              <code>exchangeRates</code> uses the fallback rate; one missing from both uses the store&apos;s own conversion, read at plan time
+              (Google Play&apos;s price conversion, or the App Store&apos;s equalizations of the subscription&apos;s USA price point nearest USD 100, as in the bulk dialog). Each
+              such territory gets a plan warning naming the source and the rate. Only with no rate anywhere is it skipped, as needing a manual price.
             </li>
             <li>
               No strategy has a minimum price of its own: a price is the index figure, then rounding and snapping. The stores&apos; own minimums
               apply: on the App Store a target below the lowest price point snaps up to it (<code>nearest</code> or <code>ceil</code> snapping;
-              with <code>floor</code> there is no price point at or below it, so that territory isn&apos;t priced).
+              with <code>floor</code>, which has no price point at or below it, the lowest price point is used and the plan warns with the
+              difference from the target).
             </li>
           </ul>
         </>
@@ -152,8 +159,12 @@ export const pricingStrategies: DocPage = {
           />
           <ul>
             <li>
-              Without <code>territories</code> it prices the territories in its table. With <code>&quot;all&quot;</code> or a list, territories without
-              a multiplier are skipped, never priced at 1.0.
+              Without <code>territories</code> it prices the territories in its table. With <code>&quot;all&quot;</code> or a list, a territory without a
+              multiplier gets its PPP multiplier relative to the base territory (the built-in index, as the <code>ppp</code> strategy), never 1.0, and
+              the plan warns, listing the filled territories and their multipliers. The fill is PPP&apos;s own ratio whatever the table gives the base
+              territory. The plan then records the PPP index&apos;s age (so <code>freshness.refuseStale</code> applies), and{' '}
+              <code>pppStaleness</code> may be given: <code>inflate</code> carries the filled multipliers forward with <code>cpi</code>; under the
+              default cap, PPP data that is too old is still used for the fill, with a warning, rather than leaving the territory unpriced.
             </li>
             <li>
               <code>&quot;multipliersFile&quot;: &quot;multipliers.csv&quot;</code> reads the table from a CSV next to the spec (inside the working
@@ -162,7 +173,10 @@ export const pricingStrategies: DocPage = {
               skipped and so are its offer rows. Rows with an empty multiplier are skipped. Errors name the file&apos;s line numbers.
             </li>
             <li>
-              The web app&apos;s bulk pricing dialogs take the same table: one <code>GB=0.9</code> per line, or the CSV.
+              The web app&apos;s bulk pricing dialogs take the same table: one <code>GB=0.9</code> per line, or the CSV. Territories the table leaves
+              out are priced with their PPP multiplier (the same data as the PPP strategy) and marked &quot;PPP fill&quot; in the preview and the review;
+              <strong>Copy into the table to edit</strong> adds them to your table so you can change them before reviewing (except a fill that would be
+              outside 0.01 to 10 in your table&apos;s units, which stays priced from PPP and says so). The PPP data badge is shown while there are fills.
             </li>
           </ul>
         </>
@@ -277,7 +291,12 @@ export const plans: DocPage = {
             previewed prices (<code>expectedPrices</code>). A region whose price changed in between is left alone and reported, and the write
             re-checks the previewed prices against a fresh read just before sending (<code>PRICE_CHANGED</code>). A percentage change is rounded half-up to the currency&apos;s decimals (USD 9.99 +10% is USD 10.99; whole
             numbers for JPY, KRW and other zero-decimal currencies). &quot;Set fixed price&quot; names its
-            currency and changes only regions billed in it: it is never converted. A fixed price with more decimals than its currency has (USD 4.999, JPY 100.5) is
+            currency; regions billed in another currency (or moved to a new billing currency by Google Play) get it converted with the day&apos;s
+            exchange rate (for a currency without a live rate, or when live rates are unavailable: Google Play&apos;s own price conversion, then the
+            built-in fallback rates), rounded as chosen (nearest price ending by default, up to a price ending, or only to the currency&apos;s decimals) and
+            checked against Google Play&apos;s price range. The review lists each converted region with its rate and where the rate came from, and the
+            update uses the preview&apos;s rates only: if a rate or its source changed in between, that item is refused and you preview again. Only a
+            region whose currency has no rate in any of the three refuses its item; it is never priced at a rate of 1. A fixed price with more decimals than its currency has (USD 4.999, JPY 100.5) is
             refused, not rounded. Items selected twice, or a subscription and one of its base plans,
             write each base plan once, and the results list what was left out. If Google Play refuses the access token partway through (revoked, or
             the service account removed), the update stops there, the dialog still lists what was written before it, and you are asked to connect
@@ -313,10 +332,11 @@ export const plans: DocPage = {
               <code>pricingkit plan</code> prices it in the new currency from a strategy, or from a fixed price that names the currency (
               <code>{'{ "amount": "4.99", "currency": "USD" }'}</code>). A bare amount (or one in the old currency) is read as the old currency
               and converted, and <code>percentOfCurrent</code> converts the old currency&apos;s price and then takes the percentage: both use the
-              target&apos;s own <code>exchangeRates</code> (units per US dollar, optional <code>exchangeRatesAsOf</code>) or else the built-in
-              fallback rates, and the op carries a warning naming both currencies and the rate, for example{' '}
-              <code>AR: billing now in USD (was ARS 9999); converted ARS 9999 to USD 6.8669 at 1 USD = 1456.11 ARS (built-in fallback rates of 2026-02-01), then took 110% of it</code>
-              . Only a region no rate table covers is still skipped (<code>CURRENCY_MISMATCH</code>). The op goes from <code>9999 ARS</code> to{' '}
+              target&apos;s own <code>exchangeRates</code> (units per US dollar, optional <code>exchangeRatesAsOf</code>), else the built-in
+              fallback rates, else the store&apos;s own conversion (read only then, like a strategy), and the op carries a warning naming both
+              currencies, the rate and its source, for example{' '}
+              <code>{"AR: billing now in USD (was ARS 9999); converted ARS 9999 to USD 6.8669 at 1 USD = 1456.11 ARS (PricingKit's built-in fallback rates (2026-02-01)), then took 110% of it"}</code>
+              . Only a region no source covers is still skipped (<code>CURRENCY_MISMATCH</code>). The op goes from <code>9999 ARS</code> to{' '}
               <code>4.99 USD</code>, <code>diff</code> shows <code>currency ARS -&gt; USD</code> and a warning naming the region, and{' '}
               <code>apply</code> writes it only with the plan&apos;s hash. A plan that leaves the region out warns that it still needs a price.
               Undo can&apos;t restore the old currency&apos;s price: the undo plan lists it as not reversible.
@@ -326,12 +346,13 @@ export const plans: DocPage = {
               <code>ARS → USD</code> in the change column); it won&apos;t open the review while the region is deselected. Chosen as the base
               region, it takes a base price in the new currency, and the dialog never prefills it with the old currency&apos;s price. The bulk update of
               several products or subscriptions converts each such region: for a percentage or rounding, the stored old-currency price goes into the
-              new currency at the day&apos;s exchange rate (the daily snapshot or the operator&apos;s cached rates, else the built-in fallback rates)
-              and the change applies to that; a fixed price in the old currency is converted the same way. The preview and the results name both
-              currencies, the rate and its source (<code>CURRENCY_CONVERTED</code>), e.g.{' '}
-              <code>AR: billing now in USD (was ARS 9999); converted ARS 9999 to USD 6.8669 at 1 USD = 1456.11 ARS (built-in fallback rates of 2026-02-01)</code>
-              . Only a region no rate covers is skipped (<code>CURRENCY_CHANGED</code>), and an item that would keep a region in the old currency is
-              refused (<code>REGION_CURRENCY_CHANGED</code>), nothing written.
+              new currency with the same rates as a fixed price (the day&apos;s exchange rates, else Google Play&apos;s own conversion, else the
+              built-in fallback rates) and the change applies to that; a fixed price is converted into the region&apos;s new currency as for any
+              other region. The preview and the results name both currencies, the rate and its source (<code>CURRENCY_CONVERTED</code>), e.g.{' '}
+              <code>AR: billing now in USD (was ARS 9999): converted to USD 9.999 at 0.001 USD per ARS (exchange rates of 2026-12-14), then the percentage applied: USD 11</code>
+              , and Apply writes it only at the preview&apos;s rates (<code>RATES_CHANGED</code> otherwise: preview again). With no rate anywhere the
+              item is refused (<code>MISSING_EXCHANGE_RATE</code>), and an item that would keep a region in the old currency is refused
+              (<code>REGION_CURRENCY_CHANGED</code>), nothing written.
             </li>
             <li>
               Any other edit of that product or base plan (editor, bulk update, plan) is refused, by PricingKit or by Google Play, with{' '}
@@ -347,8 +368,9 @@ export const plans: DocPage = {
               Google Play offers follow the base plan. While the base plan still has the old currency&apos;s price, an offer plan or sync priced
               with <code>fixed</code>, <code>play.absoluteDiscount</code> or <code>percentOfCurrent</code> converts it: the base plan&apos;s
               old-currency price, and a <code>fixed</code> or <code>absoluteDiscount</code> amount given for the region (read as the old currency),
-              go into the new currency at the built-in fallback rates, and the region gets a <code>CURRENCY_CONVERTED</code> warning naming both
-              currencies and the rate. Only a region no rate covers is left out (<code>CURRENCY_MISMATCH</code>). A relative discount or free
+              go into the new currency at the built-in fallback rates, else Google Play&apos;s own conversion, and the region gets a{' '}
+              <code>CURRENCY_CONVERTED</code> warning naming both currencies and the rate. Only a region no rate covers is left out
+              (<code>CURRENCY_MISMATCH</code>). A relative discount or free
               trial gets a warning. An existing offer that still prices a region the plan or rule doesn&apos;t cover in the old currency can&apos;t
               be changed, because a change sends every region: the plan refuses it (<code>REGION_CURRENCY_CHANGED</code>), and sync lists it as a{' '}
               <code>REGION_CURRENCY_CHANGED</code> manual action instead of an op. Include the region in the offer&apos;s territories, or re-price
@@ -361,10 +383,13 @@ export const plans: DocPage = {
           <p>
             The App Store subscription bulk pricing dialog prices each territory in the currency its current price is in (the built-in table only
             for a territory with no price yet). On Apply, a territory Apple now bills in another currency than the review is converted: the
-            reviewed price goes into Apple&apos;s currency at the day&apos;s exchange rate (the built-in rates when live rates can&apos;t be read)
-            and snaps to Apple&apos;s nearest price point in it, and a warning after the update names both currencies and the rate. Only a
-            territory no rate covers is skipped (<code>CURRENCY_MISMATCH</code>). If any other territory&apos;s live price point isn&apos;t
-            exactly the price the review showed, nothing is sent: deselect those territories and apply again. Reviewing again doesn&apos;t help, since the review
+            reviewed price goes into Apple&apos;s currency at the day&apos;s exchange rate (for a currency without one, the App Store&apos;s own
+            price equalizations, then PricingKit&apos;s built-in rates) and snaps to Apple&apos;s nearest price point in it, and a warning after
+            the update names both currencies, the rate and its source. Only a territory no rate covers is skipped (<code>CURRENCY_MISMATCH</code>).
+            If Apple&apos;s price points come back without their territory&apos;s currency, the territory isn&apos;t skipped: PricingKit takes the
+            currency from Apple&apos;s territory list, else its built-in territory table, else the review&apos;s currency, and the Apply message
+            warns naming the source. If any other territory&apos;s live price point isn&apos;t exactly the price the review showed (another
+            amount or currency), nothing is sent: deselect those territories and apply again. Reviewing again doesn&apos;t help, since the review
             takes its prices from the built-in price table, not Apple&apos;s live price points.
           </p>
         </>
@@ -389,7 +414,8 @@ export const plans: DocPage = {
               <strong>Below the minimum:</strong> the price is raised to the country&apos;s minimum, like the App Store&apos;s lowest price point,
               with a warning naming the country, the computed price and the minimum (<code>RAISED_TO_STORE_MINIMUM</code>). The bulk pricing
               dialogs&apos; review and the bulk update&apos;s preview show the raised price, and that is what Apply sends; in{' '}
-              <code>pricingkit plan</code> the op&apos;s new price is the minimum and the warning is a plan warning; the product and base plan
+              <code>pricingkit plan</code> the op&apos;s new price is the minimum and the warning is a plan warning (with{' '}
+              <code>measure: proceeds</code>, the op&apos;s note says the price was raised and estimates no proceeds); the product and base plan
               editors send the minimum and show the warning after saving. A price you don&apos;t change is never judged.
             </li>
             <li>
@@ -700,7 +726,8 @@ export const referenceData: DocPage = {
         <>
           <p>
             PPP conversion factors are annual and lag. For high-inflation currencies an old factor against today&apos;s exchange rate prices badly. With
-            the <code>ppp</code> strategy:
+            the <code>ppp</code> strategy (and the territories a <code>custom</code> table fills from PPP, except that cap never leaves them
+            unpriced; see Custom multipliers):
           </p>
           <ul>
             <li>

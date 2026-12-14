@@ -148,6 +148,25 @@ describe('AppleAdapter.resolvePricePoints', () => {
     expect(result.unresolved.GB).toMatch(/priced in GBP/);
     expect(result.unresolved.XX).toMatch(/Unknown Apple territory/);
   });
+
+  it('uses the nearest point with a warning when floor/ceil has no point on that side, never skipping the territory', async () => {
+    const adapter = new AppleAdapter(connection);
+    const floor = await adapter.resolvePricePoints(product, { US: { currency: 'USD', amount: '10' }, GB: { currency: 'GBP', amount: '26.10' } }, { mode: 'floor' });
+    expect(floor.unresolved).toEqual({});
+    expect(floor.resolved.US).toMatchObject({ amount: '19.99', pricePointId: server.point('US', '19.99'), target: '10', deviation: '9.99' });
+    expect(floor.resolved.US.warning).toBe('No price point at or below the target 10 USD; used the nearest one, 19.99 (9.99 from the target, ratio 0.999)');
+    expect(floor.resolved.GB.warning).toBeUndefined();
+
+    const ceil = await adapter.resolvePricePoints(product, { US: { currency: 'USD', amount: '50' } }, { mode: 'ceil' });
+    expect(ceil.unresolved).toEqual({});
+    expect(ceil.resolved.US).toMatchObject({ amount: '34.99', deviation: '-15.01' });
+    expect(ceil.resolved.US.warning).toMatch(/^No price point at or above the target 50 USD; used the nearest one, 34\.99/);
+
+    // Proceeds: the warning names proceeds (the fake's are 70% of the price: 34.99 -> 24.49)
+    const proceeds = await adapter.resolvePricePoints(product, { US: { currency: 'USD', amount: '30' } }, { mode: 'ceil', measure: 'proceeds' });
+    expect(proceeds.resolved.US).toMatchObject({ amount: '34.99', measure: 'proceeds' });
+    expect(proceeds.resolved.US.warning).toMatch(/^No price point with proceeds at or above the target 30 USD; used the nearest one, 34\.99 \(proceeds 24\.49/);
+  });
 });
 
 async function plan(targets: Record<string, { currency: string; amount: string; startDate?: string }>) {
@@ -373,5 +392,32 @@ describe('AppleAdapter with the executor', () => {
     const run = await applyChangeSet(changeSet, { adapter });
     expect(run.ops[0].response?.createdPriceId).toEqual(expect.any(String));
     expect(appleApiRequest.mock.calls.find((c) => c[2]?.method === 'POST')?.[2].body.data.relationships.territory.data.id).toBe('GBR');
+  });
+});
+
+describe('AppleAdapter.fetchStoreExchangeRates (PRI-197)', () => {
+  it('equalizes the USA point nearest USD 100, not the current (low) one: the same rates as the web dialog', async () => {
+    const adapter = new AppleAdapter(connection);
+    const state = await adapter.fetchState(product);
+    server.calls.length = 0;
+    const rates = await adapter.fetchStoreExchangeRates(state);
+    // the fake's USA ladder tops out at 34.99 (tier 3), not the current 29.99: GB 29.99, DE 31.99 (proceeds 70%)
+    expect(server.calls.map((c) => `${c.method} ${c.endpoint}`)).toEqual([
+      `GET /subscriptions/${SUB_ID}/pricePoints`,
+      `GET /subscriptionPricePoints/${encodeURIComponent(server.point('US', '34.99'))}/equalizations`,
+    ]);
+    expect(rates?.store).toBe('app-store');
+    expect(rates?.regions.US).toEqual({ currency: 'USD', unitsPerUsd: 1 });
+    expect(rates?.regions.GB.currency).toBe('GBP');
+    expect(rates?.regions.GB.unitsPerUsd).toBeCloseTo(20.99 / 24.49, 6);
+    expect(rates?.regions.DE.unitsPerUsd).toBeCloseTo(22.39 / 24.49, 6);
+  });
+
+  it('none for an in-app purchase (nothing read)', async () => {
+    const adapter = new AppleAdapter(connection);
+    const state = await adapter.fetchState(product);
+    server.calls.length = 0;
+    expect(await adapter.fetchStoreExchangeRates({ ...state, product: { platform: 'apple', type: 'inapp', id: '1' } })).toBeUndefined();
+    expect(server.calls).toEqual([]);
   });
 });

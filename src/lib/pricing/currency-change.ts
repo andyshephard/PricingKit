@@ -76,26 +76,34 @@ function rateDecimal(rate: number | Decimal | undefined): Decimal | undefined {
 }
 
 /**
- * Convert `amount` from `from` into `to` with the first rate table that has
- * both currencies (rates per US dollar: amount x rate[to] / rate[from]).
- * Undefined when none has both: never a rate of 1.
+ * Convert `amount` from `from` into `to` (rates per US dollar: amount x
+ * rate[to] / rate[from]), each currency's rate from the first table that has
+ * it, as the strategies' rate chain does (PRI-197). `source` names both
+ * tables when they differ. Undefined when a currency is in none: never a
+ * rate of 1.
  */
 export function convertAmount(amount: Decimal, from: string, to: string, sources: ConversionRates[]): CurrencyConversion | undefined {
-  for (const source of sources) {
-    const fromRate = from === 'USD' ? '1' : rateDecimal(source.rates[from]);
-    const toRate = to === 'USD' ? '1' : rateDecimal(source.rates[to]);
-    if (!fromRate || !toRate) continue;
-    return {
-      from,
-      to,
-      amount: normalizeDecimal(amount),
-      converted: normalizeDecimal(divideDecimal(multiplyDecimal(amount, toRate), fromRate, CONVERTED_SCALE)),
-      rate: normalizeDecimal(divideDecimal(toRate, fromRate, CONVERTED_SCALE)),
-      inverseRate: normalizeDecimal(divideDecimal(fromRate, toRate, CONVERTED_SCALE)),
-      source: source.source,
-    };
-  }
-  return undefined;
+  const find = (currency: string): { rate: Decimal; source?: string } | undefined => {
+    if (currency === 'USD') return { rate: '1' };
+    for (const source of sources) {
+      const rate = rateDecimal(source.rates[currency]);
+      if (rate) return { rate, source: source.source };
+    }
+    return undefined;
+  };
+  const fromRate = find(from);
+  const toRate = find(to);
+  if (!fromRate || !toRate) return undefined;
+  const names = [...new Set([fromRate.source, toRate.source].filter((s): s is string => s !== undefined))];
+  return {
+    from,
+    to,
+    amount: normalizeDecimal(amount),
+    converted: normalizeDecimal(divideDecimal(multiplyDecimal(amount, toRate.rate), fromRate.rate, CONVERTED_SCALE)),
+    rate: normalizeDecimal(divideDecimal(toRate.rate, fromRate.rate, CONVERTED_SCALE)),
+    inverseRate: normalizeDecimal(divideDecimal(fromRate.rate, toRate.rate, CONVERTED_SCALE)),
+    source: names.length > 0 ? names.join('; ') : (sources[0]?.source ?? 'USD'),
+  };
 }
 
 /** The built-in fallback rates (FALLBACK_EXCHANGE_RATES), for plans made offline */
@@ -103,6 +111,21 @@ export const BUILT_IN_CONVERSION_RATES: ConversionRates = {
   rates: FALLBACK_EXCHANGE_RATES,
   source: `built-in fallback rates of ${FALLBACK_EXCHANGE_RATES_AS_OF}`,
 };
+
+/**
+ * A store's own conversion out of US dollars (Play's `usdRates`, Apple's
+ * equalizations) as a rate table by currency: each currency's rate from the
+ * first region billed in it (sorted, so it's stable). For plans: after the
+ * built-in rates, as the strategies do offline (PRI-197).
+ */
+export function storeConversionRates(store: { store: 'google-play' | 'app-store'; regions: Readonly<Record<string, { currency: string; unitsPerUsd: number }>> }): ConversionRates {
+  const rates: Record<string, number> = {};
+  for (const region of Object.keys(store.regions).sort()) {
+    const { currency, unitsPerUsd } = store.regions[region];
+    if (!(currency in rates) && Number.isFinite(unitsPerUsd) && unitsPerUsd > 0) rates[currency] = unitsPerUsd;
+  }
+  return { rates, source: store.store === 'google-play' ? "Google Play's own price conversion" : "the App Store's price equalizations" };
+}
 
 /** "1 USD = 1456.11 ARS" (whichever way round reads as a number of at least 1) */
 export function describeRate(conversion: CurrencyConversion): string {

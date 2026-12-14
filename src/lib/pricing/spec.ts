@@ -33,7 +33,10 @@
 // "GB": "0.9" } }. A territory's price is the base price converted to its
 // currency times multipliers[territory] / multipliers[base territory] (the
 // base territory's multiplier defaults to 1). Without "territories" it prices
-// the territories in the table. The CLI also reads the table from a CSV file
+// the territories in the table. A territory "territories" names that the
+// table leaves out is filled with its PPP multiplier relative to the base
+// (static index, as the ppp strategy) and listed in a plan warning; never a
+// silent 1.0, never skipped. The CLI also reads the table from a CSV file
 // ("multipliersFile", see src/cli/spec-file.ts).
 //
 // Phase 8 options:
@@ -47,6 +50,8 @@
 //   refuses a plan in which any territory would need subscribers' consent.
 // - "pppStaleness" (ppp strategy): cap (default; skip PPP data older than
 //   maxAgeYears) or inflate (carry it forward with the "cpi" ratios given).
+//   Also allowed on custom, for the territories it fills from PPP: inflate
+//   works the same; data cap would refuse is used anyway, with a warning.
 // - "freshness": maximum ages of the reference data (freshness.ts); stale
 //   data is a warning, or refuses the plan with "refuseStale".
 //
@@ -63,18 +68,28 @@ import { isCalendarDate, type AppRef, type ProductPriceState, type ProductRef } 
 import type { ResolveTarget } from './adapter';
 import { currencyScale } from './rounding';
 import type { SnapMode } from './snap';
-import { calculateRegionalPrice, type DynamicExchangeRates, type DynamicPPPData } from './strategies';
+import {
+  calculateRegionalPrice,
+  exchangeRateFor,
+  exchangeRateSourceLabel,
+  exchangeRateSourcesLabel,
+  pppFillMultiplier,
+  type DynamicExchangeRates,
+  type DynamicPPPData,
+  type ExchangeRateOptions,
+  type StoreExchangeRates,
+} from './strategies';
+import { FALLBACK_EXCHANGE_RATES } from './indexes/exchange-rates';
+import { fillMissingMultipliers } from './multipliers';
 import type { TargetMeasure } from './adapter';
 import { DEFAULT_PPP_MAX_AGE_YEARS, pppStalenessAdjustment, REFERENCE_DATA, REFERENCE_DATA_IDS, type ReferenceDataId } from './freshness';
 import { getPricingIndexEntry } from './indexes/ppp';
 import { isLongerThanAYear } from './price-increase';
 import {
-  BUILT_IN_CONVERSION_RATES,
   convertAmount,
   describeConversion,
   describeCurrencyChange,
   territoryCurrencyChange,
-  type ConversionRates,
   type CurrencyChange,
   type CurrencyConversion,
 } from './currency-change';
@@ -130,7 +145,7 @@ export interface StrategyTargets {
   exchangeRatesAsOf?: string;
   /** custom strategy: multiplier per territory, relative to the base territory (whose own defaults to 1) */
   multipliers?: Record<string, Decimal>;
-  /** ppp strategy: what to do with PPP data older than maxAgeYears */
+  /** ppp strategy (and custom's PPP fills): what to do with PPP data older than maxAgeYears */
   pppStaleness?: {
     mode?: 'cap' | 'inflate';
     maxAgeYears?: number;
@@ -241,7 +256,7 @@ const targetsSchema = z.discriminatedUnion('type', [
       } else if (t.multipliers) {
         ctx.addIssue({ code: 'custom', message: 'multipliers go with the custom strategy only', path: ['multipliers'] });
       }
-      if (t.pppStaleness && t.strategy !== 'ppp') ctx.addIssue({ code: 'custom', message: 'pppStaleness goes with the ppp strategy only', path: ['pppStaleness'] });
+      if (t.pppStaleness && t.strategy !== 'ppp' && t.strategy !== 'custom') ctx.addIssue({ code: 'custom', message: 'pppStaleness goes with the ppp strategy, or custom (for the territories it fills from PPP)', path: ['pppStaleness'] });
       if (t.exchangeRatesAsOf && !t.exchangeRates) ctx.addIssue({ code: 'custom', message: 'exchangeRatesAsOf goes with exchangeRates', path: ['exchangeRatesAsOf'] });
     }),
   z
@@ -305,10 +320,6 @@ const specProductSchema = z
     }
     if (t.base.territory && entry.baseTerritory && t.base.territory !== entry.baseTerritory) {
       ctx.addIssue({ code: 'custom', message: `targets.base.territory (${t.base.territory}) and the product's baseTerritory (${entry.baseTerritory}) differ; give one`, path: ['targets', 'base', 'territory'] });
-    }
-    if (t.strategy === 'custom' && t.multipliers && Array.isArray(t.territories)) {
-      const missing = t.territories.filter((x) => !(x in t.multipliers!) && x !== base);
-      if (missing.length > 0) ctx.addIssue({ code: 'custom', message: `no multiplier for ${missing.join(', ')}`, path: ['targets', 'territories'] });
     }
     if (t.pppStaleness?.mode === 'inflate' && !t.pppStaleness.cpi?.[base]) {
       ctx.addIssue({ code: 'custom', message: `the inflate policy needs cpi for the base territory ${base}`, path: ['targets', 'pppStaleness', 'cpi'] });
@@ -408,6 +419,15 @@ export interface SpecTargetResult {
   warnings?: Array<{ territory: string; message: string }>;
   /** Rates a fixed or percentOfCurrent target converted a moved territory's price with (for dataFreshness) */
   referenceData?: Array<'exchangeRates' | 'fallbackExchangeRates'>;
+  /**
+   * Territories with no exchange rate in the spec or the fallback table
+   * (strategy targets, and territories the store moved to a new currency),
+   * priced only if the caller reads the store's own conversion
+   * (`options.storeRates`) and asks again. Set only when none were given.
+   */
+  needsStoreRates?: string[];
+  /** custom strategy: territories the table left out and priced with their PPP multiplier (static index), shown in table units */
+  filled?: Record<string, Decimal>;
 }
 
 /**
@@ -417,24 +437,52 @@ export interface SpecTargetResult {
  * Play it is rounded to the currency's minor unit, since Play takes the
  * amount as given.
  */
-export function specTargets(entry: PricingSpecProduct, state: ProductPriceState, options: { now?: Date } = {}): SpecTargetResult {
+export function specTargets(
+  entry: PricingSpecProduct,
+  state: ProductPriceState,
+  options: { now?: Date; storeRates?: StoreExchangeRates } = {}
+): SpecTargetResult {
   const product = state.product;
   const targets: Record<string, ResolveTarget> = {};
   const skipped: PlanSkip[] = [];
   const skip = (territory: string, reason: PlanSkip['reason'], detail: string) => skipped.push({ product, territory, reason, detail });
 
-  if (entry.targets.type === 'strategy') return strategyTargets(entry.targets, state, skip, targets, skipped, options.now ?? new Date());
+  if (entry.targets.type === 'strategy') return strategyTargets(entry.targets, state, skip, targets, skipped, options.now ?? new Date(), options.storeRates);
 
-  // A territory the store moved to a new billing currency is converted with the spec's rates, else the built-in ones
+  // A territory the store moved to a new billing currency is converted (board decision 2026-12-14: never skipped),
+  // offline first as for strategies (PRI-197): the spec's exchangeRates, then the built-in fallback table, then
+  // the store's own conversion read at plan time (`options.storeRates`, asked for through needsStoreRates)
   const specRates = entry.targets.exchangeRates;
-  const rateTables: ConversionRates[] = [
-    ...(specRates ? [{ rates: specRates, source: `the spec's exchangeRates${entry.targets.exchangeRatesAsOf ? ` of ${entry.targets.exchangeRatesAsOf}` : ''}` }] : []),
-    BUILT_IN_CONVERSION_RATES,
-  ];
+  const primaryRates = specRates ? { rates: Object.fromEntries(Object.entries(specRates).map(([c, r]) => [c, decimalToNumber(r)])) } : { rates: FALLBACK_EXCHANGE_RATES };
+  const rateOptions: ExchangeRateOptions = specRates
+    ? {
+        order: ['fallback', 'store'],
+        primaryLabel: `the spec's exchangeRates${entry.targets.exchangeRatesAsOf ? ` of ${entry.targets.exchangeRatesAsOf}` : ''}`,
+        ...(options.storeRates ? { store: options.storeRates } : {}),
+      }
+    : { order: ['store'], primaryLabel: `PricingKit's built-in fallback rates (${REFERENCE_DATA.fallbackExchangeRates.asOf})`, ...(options.storeRates ? { store: options.storeRates } : {}) };
   const warnings: Array<{ territory: string; message: string }> = [];
   const referenceData = new Set<'exchangeRates' | 'fallbackExchangeRates'>();
-  const converted = (conversion: CurrencyConversion) =>
-    referenceData.add(conversion.source === BUILT_IN_CONVERSION_RATES.source ? 'fallbackExchangeRates' : 'exchangeRates');
+  const needsStoreRates: string[] = [];
+  /** `amount` (in the old currency) in the territory's new one, or undefined (no rate anywhere; the store's conversion asked for) */
+  const convertMoved = (amount: Decimal, change: CurrencyChange): CurrencyConversion | undefined => {
+    const fromRate = exchangeRateFor(change.from, undefined, primaryRates, rateOptions);
+    const toRate = exchangeRateFor(change.to, change.territory, primaryRates, rateOptions);
+    if (!fromRate || !toRate) {
+      if (!options.storeRates) needsStoreRates.push(change.territory);
+      return undefined;
+    }
+    const used = [
+      { currency: change.from, ...fromRate },
+      { currency: change.to, ...toRate },
+    ].filter((r) => r.currency !== 'USD');
+    for (const r of used) {
+      if (r.source === 'live') referenceData.add(specRates ? 'exchangeRates' : 'fallbackExchangeRates');
+      if (r.source === 'fallback') referenceData.add('fallbackExchangeRates');
+    }
+    const source = [...new Set(used.map((r) => exchangeRateSourceLabel(r.source, rateOptions)))].join('; ');
+    return convertAmount(amount, change.from, change.to, [{ rates: { [change.from]: fromRate.rate, [change.to]: toRate.rate }, source }]);
+  };
   // Apple snaps to its ladder from the exact amount; Play takes the amount as given
   const roundForTarget = (amount: Decimal, currency: string) =>
     normalizeDecimal(product.platform === 'apple' ? amount : roundDecimal(amount, currencyScale(currency)));
@@ -445,6 +493,7 @@ export function specTargets(entry: PricingSpecProduct, state: ProductPriceState,
     skipped,
     ...(warnings.length > 0 ? { warnings } : {}),
     ...(referenceData.size > 0 ? { referenceData: [...referenceData].sort() } : {}),
+    ...(needsStoreRates.length > 0 ? { needsStoreRates } : {}),
   });
 
   if (entry.targets.type === 'fixed') {
@@ -460,12 +509,11 @@ export function specTargets(entry: PricingSpecProduct, state: ProductPriceState,
       const change = territoryCurrencyChange(state.territories[territory]);
       // A bare amount (or one in the old currency) was written for the old currency: convert it into the new one
       if (change && (typeof price === 'string' || price.currency === change.from)) {
-        const conversion = convertAmount(amount, change.from, change.to, rateTables);
+        const conversion = convertMoved(amount, change);
         if (!conversion) {
-          skip(territory, 'CURRENCY_MISMATCH', `${describeCurrencyChange(change)}; no exchange rate from ${change.from} to ${change.to}: give { "amount", "currency": "${change.to}" } or "exchangeRates"`);
+          skip(territory, 'CURRENCY_MISMATCH', `${describeCurrencyChange(change)}; no exchange rate from ${change.from} to ${change.to} in ${exchangeRateSourcesLabel(rateOptions)}: give { "amount", "currency": "${change.to}" } or "exchangeRates"`);
           continue;
         }
-        converted(conversion);
         targets[territory] = { currency: change.to, amount: roundForTarget(conversion.converted, change.to) };
         warnings.push({ territory, message: `${movedTo(change)}; the fixed price ${amount} was read as ${change.from} and ${describeConversion(conversion)}` });
         continue;
@@ -494,12 +542,11 @@ export function specTargets(entry: PricingSpecProduct, state: ProductPriceState,
     let base = { currency: current.current.currency, amount: current.current.amount };
     if (change) {
       // A percentage of the old-currency price: convert that price into the new currency first
-      const conversion = convertAmount(change.current.amount, change.from, change.to, rateTables);
+      const conversion = convertMoved(change.current.amount, change);
       if (!conversion) {
-        skip(territory, 'CURRENCY_MISMATCH', `${describeCurrencyChange(change)}; no exchange rate from ${change.from} to ${change.to}: give "exchangeRates" or a fixed price in ${change.to}`);
+        skip(territory, 'CURRENCY_MISMATCH', `${describeCurrencyChange(change)}; no exchange rate from ${change.from} to ${change.to} in ${exchangeRateSourcesLabel(rateOptions)}: give "exchangeRates" or a fixed price in ${change.to}`);
         continue;
       }
-      converted(conversion);
       base = { currency: change.to, amount: conversion.converted };
       warnings.push({ territory, message: `${movedTo(change)}; ${describeConversion(conversion)}, then took ${normalizeDecimal(percent)}% of it` });
     }
@@ -523,7 +570,8 @@ function strategyTargets(
   skip: (territory: string, reason: PlanSkip['reason'], detail: string) => void,
   targets: Record<string, ResolveTarget>,
   skipped: PlanSkip[],
-  now: Date
+  now: Date,
+  storeRates: StoreExchangeRates | undefined
 ): SpecTargetResult {
   const platform = state.product.platform;
   const baseState = state.territories[t.base.territory];
@@ -546,15 +594,39 @@ function strategyTargets(
     return { targets, skipped };
   }
   const rounding = t.rounding ?? (platform === 'apple' ? 'none' : 'nearest-99');
-  const rates: DynamicExchangeRates | undefined = t.exchangeRates
+  // Offline first (board decision PRI-197: a currency without a rate is never skipped): the spec's
+  // exchangeRates, then the built-in fallback table, then the store's own conversion read at plan time
+  const rates: DynamicExchangeRates = t.exchangeRates
     ? { base: 'USD', fetchedAt: t.exchangeRatesAsOf ?? '', rates: Object.fromEntries(Object.entries(t.exchangeRates).map(([c, r]) => [c, decimalToNumber(r)])) }
-    : undefined;
+    : { base: 'USD', fetchedAt: REFERENCE_DATA.fallbackExchangeRates.asOf, rates: FALLBACK_EXCHANGE_RATES };
+  const rateOptions: ExchangeRateOptions = t.exchangeRates
+    ? { order: ['fallback', 'store'], primaryLabel: "the spec's exchangeRates", ...(storeRates ? { store: storeRates } : {}) }
+    : { order: ['store'], primaryLabel: `PricingKit's built-in fallback rates (${REFERENCE_DATA.fallbackExchangeRates.asOf})`, ...(storeRates ? { store: storeRates } : {}) };
+  const needsStoreRates: string[] = [];
   const baseAmount = decimalToNumber(t.base.amount);
   const warnings: Array<{ territory: string; message: string }> = [];
 
   // PPP data older than the policy allows: skip (cap) or inflate by relative CPI
   const ppp = t.strategy === 'ppp' ? pppAdjustments(t, now) : undefined;
   const baseMultiplier = custom ? decimalToNumber(custom[t.base.territory] ?? '1') : 1;
+  // Territories the custom table leaves out are priced from their PPP multiplier (static index), never skipped.
+  // The spec's PPP staleness policy applies to them as to the ppp strategy: inflate by relative CPI, and data
+  // the cap policy would refuse is still used (no skips), with a warning saying so.
+  const fillStaleness = custom ? pppAdjustments(t, now) : undefined;
+  const fillNotes: Record<string, string> = {};
+  const filled = custom
+    ? fillMissingMultipliers(custom, t.base.territory, wanted, (territory) => {
+        const currency = state.territories[territory]?.currency || undefined;
+        const relative = pppFillMultiplier(territory, t.base.territory, undefined, currency ? { [territory]: currency } : undefined, rates, baseCurrency, rateOptions);
+        const adjustment = fillStaleness!(territory);
+        if (!adjustment.ok) {
+          fillNotes[territory] = `${adjustment.reason}; the PPP fill uses it anyway (no skips)`;
+          return relative;
+        }
+        if (adjustment.stale) fillNotes[territory] = `PPP fill: ${adjustment.note}`;
+        return relative * adjustment.factorRatio;
+      })
+    : {};
 
   for (const territory of [...new Set(wanted)].sort()) {
     const current = state.territories[territory];
@@ -565,12 +637,10 @@ function strategyTargets(
     }
     let customMultiplier: number | undefined;
     if (custom) {
-      const m = custom[territory] ?? (territory === t.base.territory ? '1' : undefined);
-      if (m === undefined) {
-        skip(territory, 'NO_TARGET', `no multiplier for ${territory} in the custom table`);
-        continue;
-      }
-      customMultiplier = decimalToNumber(m) / baseMultiplier;
+      // A filled territory is priced with its unclamped PPP ratio; only the base territory falls to 1
+      const fill = filled[territory];
+      customMultiplier = fill ? fill.relative : decimalToNumber(custom[territory] ?? '1') / baseMultiplier;
+      if (fill && fillNotes[territory]) warnings.push({ territory, message: fillNotes[territory] });
     }
     let dynamicPPP: DynamicPPPData | undefined;
     if (ppp) {
@@ -587,15 +657,18 @@ function strategyTargets(
         warnings.push({ territory, message: adjustment.note });
       }
     }
-    const price = calculateRegionalPrice(baseAmount, territory, t.strategy, rounding, customMultiplier, dynamicPPP, { [territory]: currency }, rates, baseCurrency, t.base.territory);
+    const price = calculateRegionalPrice(baseAmount, territory, t.strategy, rounding, customMultiplier, dynamicPPP, { [territory]: currency }, rates, baseCurrency, t.base.territory, undefined, rateOptions);
+    if (price.error === 'MISSING_EXCHANGE_RATE' && !storeRates) needsStoreRates.push(territory);
     if (price.error || !Number.isFinite(price.rawPrice) || price.rawPrice <= 0) {
       skip(territory, 'INVALID_TARGET', price.errorMessage ?? `the ${t.strategy} strategy gave no price`);
       continue;
     }
     targets[territory] = { currency, amount: normalizeDecimal(decimalFromNumber(price.rawPrice, currencyScale(currency))) };
-    for (const message of price.warnings ?? []) warnings.push({ territory, message });
+    // The plan names the territory itself: drop the strategy's own "XX: " prefix
+    for (const message of price.warnings ?? []) warnings.push({ territory, message: message.startsWith(`${territory}: `) ? message.slice(territory.length + 2) : message });
   }
-  return { targets, skipped, ...(warnings.length > 0 ? { warnings } : {}) };
+  const usedFills = Object.fromEntries(Object.entries(filled).filter(([territory]) => territory in targets).map(([territory, fill]) => [territory, fill.table]));
+  return { targets, skipped, ...(warnings.length > 0 ? { warnings } : {}), ...(Object.keys(usedFills).length > 0 ? { filled: usedFills } : {}), ...(needsStoreRates.length > 0 ? { needsStoreRates } : {}) };
 }
 
 /** Per territory: may the static PPP data be used (and scaled by how much) under the spec's staleness policy? */

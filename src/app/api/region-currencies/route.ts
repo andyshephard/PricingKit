@@ -10,12 +10,19 @@ import { RequestBudget } from '@/lib/utils/request-budget';
 // the selected app (X-PK-App). The product and subscription pages compare it
 // with each stored region price to flag a region Play moved to a new billing
 // currency (e.g. AR: ARS -> USD). Nothing is hard-coded or stored.
+// `usdRates`: Play's own conversion of USD 100 per region, tax taken out, as
+// units per USD: the bulk strategies' rate for a currency the live exchange
+// rates lack, before the built-in fallback rates (PRI-197).
 export async function GET(request: NextRequest) {
   try {
     const auth = requireGoogleAuth(request);
     if (!auth.ok) return auth.response;
     const live = await fetchLiveRegions(auth.tokens, auth.packageName, { budget: new RequestBudget() });
-    return NextResponse.json({ ...(live.version ? { regionsVersion: live.version } : {}), currencies: live.currencies });
+    return NextResponse.json({
+      ...(live.version ? { regionsVersion: live.version } : {}),
+      currencies: live.currencies,
+      ...(live.usdRates ? { usdRates: live.usdRates } : {}),
+    });
   } catch (error) {
     console.error('Error reading Google Play region currencies:', error);
     const status = getErrorStatus(error);

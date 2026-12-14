@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { requireAppleAuth } from '@/middleware/auth';
 import { listSubscriptionPricePointsByTerritory, type TerritoryPricePoint } from '@/lib/apple-connect/price-points';
 import { appleErrorResponse, getAppleErrorMessage } from '../../../../_lib/error-response';
-import { alpha2ToAlpha3 } from '@/lib/apple-connect/territories';
+import { alpha2ToAlpha3, getCurrencyForTerritory } from '@/lib/apple-connect/territories';
+import { listTerritoryCurrencies } from '@/lib/apple-connect/territory-currencies';
 import { assertSubscriptionInApp } from '@/lib/apple-connect/ownership';
 import { appleInternalIdSchema, regionCodeSchema } from '@/lib/validation';
 import { executeWithRateLimit, RateLimitError } from '@/lib/utils/rate-limit';
@@ -11,8 +12,18 @@ import { getErrorStatus } from '@/lib/utils/api-error';
 import { createNdjsonStream, NDJSON_HEADERS } from '@/lib/utils/ndjson-stream';
 import { isBudgetExceeded, RequestBudget } from '@/lib/utils/request-budget';
 import { rejectCrossSite, readJsonBody, LARGE_BODY_LIMIT } from '@/lib/request-guard';
-import { conversionRates } from '@/lib/exchange-rates/conversion';
-import { convertAmount, decimalFromNumber, decimalToNumber, describeConversion, type ConversionRates } from '@/lib/pricing';
+import { getExchangeRates, type ExchangeRatesData } from '@/lib/exchange-rates/client';
+import { subscriptionStoreRates } from '@/lib/apple-connect/store-rates';
+import {
+  convertAmount,
+  decimalFromNumber,
+  decimalToNumber,
+  describeConversion,
+  exchangeRateFor,
+  exchangeRateSourceLabel,
+  type ExchangeRateOptions,
+  type StoreExchangeRates,
+} from '@/lib/pricing';
 
 const batchSchema = z.object({
   territories: z.record(
@@ -25,14 +36,21 @@ const batchSchema = z.object({
 });
 
 // POST /api/apple/subscriptions/[id]/price-points/batch
-// Resolves the closest Apple price point for each territory server-side. A
-// territory Apple now bills in another currency than the review priced it in
-// is converted (the day's exchange rates, snapshot first, else the built-in
-// rates), snapped in the live currency and reported in `warnings` /
-// `warningCodes` (CURRENCY_CONVERTED) with both currencies and the rate; only
-// when no rate exists is it skipped (CURRENCY_MISMATCH). A territory whose
-// currency Apple didn't report is skipped (CURRENCY_UNKNOWN). The client
-// compares each `tierPrice` with its review.
+// Resolves the closest Apple price point for each territory server-side. When
+// the price points come back without their territory's currency, it is taken
+// from Apple's territory list (GET /v1/territories, read at most once per
+// request with the run's budget), else PricingKit's territory table, else the
+// review's own currency, and the territory carries a warning naming the source.
+// A territory Apple now bills in another currency than the review priced it in
+// is converted, never skipped (board decision 2026-12-14): the reviewed price
+// goes into the live currency at the day's exchange rates (getExchangeRates,
+// snapshot first), else the App Store's own conversion (its price
+// equalizations, read at most once, only when a currency has no live rate),
+// else PricingKit's built-in fallback rates, then snaps in the live currency,
+// with a CURRENCY_CONVERTED warning naming both currencies, the rate and its
+// source. Only with no rate anywhere is it skipped (CURRENCY_MISMATCH).
+// Warnings are in `warnings` / `warningCodes`. The client compares each
+// `tierPrice` with its review.
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -86,23 +104,96 @@ export async function POST(
         const skipped: string[] = [];
         // Why each skipped territory couldn't be resolved
         const skippedReasons: Record<string, string> = {};
-        // Machine-readable reason, where there is one (CURRENCY_MISMATCH, CURRENCY_UNKNOWN)
+        // Machine-readable reason, where there is one (CURRENCY_MISMATCH)
         const skippedCodes: Record<string, string> = {};
+        // Territories resolved with a caveat: whose currency came from elsewhere
+        const warnings: Record<string, string> = {};
+        // CURRENCY_FROM_APPLE_TERRITORY | CURRENCY_FROM_TERRITORY_TABLE | CURRENCY_FROM_REVIEW | CURRENCY_CONVERTED
+        const warningCodes: Record<string, string> = {};
+
+        // Apple's territory list, read once and only if a ladder lacks its currency.
+        // Auth failures abort the run; anything else (a spent budget included)
+        // falls back to the table.
+        let territoryCurrencies: Promise<Map<string, string> | null> | undefined;
+        const appleTerritoryCurrencies = () =>
+          (territoryCurrencies ??= listTerritoryCurrencies(connection, ctx).catch((error) => {
+            const status = getErrorStatus(error);
+            if (status === 401 || status === 403) throw error;
+            console.error('Error reading Apple territory currencies:', getAppleErrorMessage(error, 'failed'));
+            return null;
+          }));
+
+        const fillInCurrency = async (territoryCode: string, reviewCurrency: string) => {
+          const alpha3 = alpha2ToAlpha3(territoryCode) || territoryCode;
+          const unreported = `Apple didn't report ${territoryCode}'s currency with its price points`;
+          const fromApple = await appleTerritoryCurrencies();
+          const appleCurrency = fromApple?.get(alpha3);
+          if (appleCurrency) {
+            return {
+              currency: appleCurrency,
+              code: 'CURRENCY_FROM_APPLE_TERRITORY',
+              message: `${unreported}; priced in ${appleCurrency}, the currency Apple's territory list gives for ${territoryCode}`,
+            };
+          }
+          const tableCurrency = getCurrencyForTerritory(alpha3);
+          const appleSilence = fromApple
+            ? `Apple's territory list doesn't name ${territoryCode}`
+            : `its territory list couldn't be read`;
+          if (tableCurrency) {
+            return {
+              currency: tableCurrency,
+              code: 'CURRENCY_FROM_TERRITORY_TABLE',
+              message: `${unreported} and ${appleSilence}; priced in ${tableCurrency}, the currency PricingKit's territory table gives for ${territoryCode}`,
+            };
+          }
+          return {
+            currency: reviewCurrency,
+            code: 'CURRENCY_FROM_REVIEW',
+            message: `${unreported}, and neither Apple's territory list nor PricingKit's territory table names one; priced in ${reviewCurrency}, the review's currency`,
+          };
+        };
 
         const skip = (territoryCode: string, reason: string, code?: string) => {
           skipped.push(territoryCode);
           skippedReasons[territoryCode] = reason;
           if (code) skippedCodes[territoryCode] = code;
         };
-        // Resolved territories with something to know (CURRENCY_CONVERTED)
-        const warnings: Record<string, string> = {};
-        const warningCodes: Record<string, string> = {};
-        const warn = (territoryCode: string, message: string, code: string) => {
-          warnings[territoryCode] = message;
-          warningCodes[territoryCode] = code;
+        // The day's exchange rates, read once and only if a territory needs converting
+        let liveRates: Promise<ExchangeRatesData | undefined> | undefined;
+        const readLiveRates = () =>
+          (liveRates ??= getExchangeRates().catch((error) => {
+            console.warn('Price points: no live exchange rates:', error instanceof Error ? error.name : 'unknown error');
+            return undefined;
+          }));
+        // The App Store's own conversion, read once and only if a currency has no live rate.
+        // Auth failures abort the run; anything else (a spent budget included) leaves the fallback rates.
+        let appleRates: Promise<StoreExchangeRates | undefined> | undefined;
+        const readAppleRates = () =>
+          (appleRates ??= subscriptionStoreRates(connection, subscriptionId, ctx).catch((error) => {
+            const status = getErrorStatus(error);
+            if (status === 401 || status === 403) throw error;
+            console.error('Error reading the App Store conversion:', getAppleErrorMessage(error, 'failed'));
+            return undefined;
+          }));
+        /** `amount` in `from` converted into `to` (live, else Apple's conversion, else the fallback rates), or undefined (no rate anywhere) */
+        const convert = async (territoryCode: string, amount: number, from: string, to: string) => {
+          const live = await readLiveRates();
+          const hasLive = (c: string) => c === 'USD' || (live?.rates[c] ?? 0) > 0;
+          const store = hasLive(from) && hasLive(to) ? undefined : await readAppleRates();
+          const options: ExchangeRateOptions = store ? { store } : {};
+          const fromRate = exchangeRateFor(from, undefined, live, options);
+          const toRate = exchangeRateFor(to, territoryCode, live, options);
+          if (!fromRate || !toRate) return undefined;
+          const used = [
+            { currency: from, ...fromRate },
+            { currency: to, ...toRate },
+          ].filter((r) => r.currency !== 'USD');
+          const source = [
+            ...(used.some((r) => r.source === 'live') && live ? [`exchange rates of ${new Date(live.timestamp * 1000).toISOString().slice(0, 10)}`] : []),
+            ...used.filter((r) => r.source !== 'live').map((r) => `no live exchange rate for ${r.currency}; ${exchangeRateSourceLabel(r.source, options)}`),
+          ].join('; ');
+          return convertAmount(decimalFromNumber(amount, 8), from, to, [{ rates: { [from]: fromRate.rate, [to]: toRate.rate }, source }]);
         };
-        // Exchange rates, read once and only if a territory needs converting
-        let rates: ConversionRates[] | undefined;
 
         // Build tasks — one per territory. A failed lookup skips that territory
         // with its reason; auth failures abort the whole run.
@@ -151,35 +242,44 @@ export async function POST(
             skip(territoryCode, `No Apple price points available for ${territoryCode} (${currency})`);
             continue;
           }
-          const liveCurrency = pricePoints[0].currency;
+          let liveCurrency = pricePoints[0].currency;
+          let candidates = pricePoints;
+          let warning: { code: string; message: string } | undefined;
           if (!liveCurrency || pricePoints.some((pp) => pp.currency !== liveCurrency)) {
-            skip(territoryCode, `Apple didn't report the currency of ${territoryCode}'s price points`, 'CURRENCY_UNKNOWN');
-            continue;
+            const filled = await fillInCurrency(territoryCode, currency);
+            liveCurrency = filled.currency;
+            warning = filled;
+            // Never snap to a point Apple did label with another currency
+            candidates = pricePoints.filter((pp) => !pp.currency || pp.currency === liveCurrency);
           }
           let target = targetPrice;
           if (liveCurrency !== currency) {
             // Apple bills the territory in another currency than the review
-            // priced it in: convert the reviewed price with the day's rates,
-            // then snap in the live currency, and say so
-            rates ??= await conversionRates();
-            const conversion = convertAmount(decimalFromNumber(targetPrice, 8), currency, liveCurrency, rates);
+            // priced it in: convert the reviewed price, snap in the live currency, and say so
+            const conversion = await convert(territoryCode, targetPrice, currency, liveCurrency);
             if (!conversion) {
               skip(
                 territoryCode,
-                `${territoryCode} is billed in ${liveCurrency} now, but the review priced it in ${currency}, and no exchange rate from ${currency} to ${liveCurrency} was found`,
+                `${territoryCode} is billed in ${liveCurrency} now, but the review priced it in ${currency}, and no exchange rate from ${currency} to ${liveCurrency} was found in the live exchange rates, the App Store's price equalizations or PricingKit's built-in fallback rates`,
                 'CURRENCY_MISMATCH'
               );
               continue;
             }
             target = decimalToNumber(conversion.converted);
-            warn(
-              territoryCode,
-              `${territoryCode} is billed in ${liveCurrency} now, not ${currency} as reviewed: ${describeConversion(conversion)}, then snapped to Apple's nearest ${liveCurrency} price point`,
-              'CURRENCY_CONVERTED'
-            );
+            const message = `${territoryCode} is billed in ${liveCurrency} now, not ${currency} as reviewed: ${describeConversion(conversion)}, then snapped to Apple's nearest ${liveCurrency} price point`;
+            warning = { code: 'CURRENCY_CONVERTED', message: warning ? `${warning.message}; ${message}` : message };
           }
 
-          const closest = pricePoints.reduce((best, pp) => {
+          if (candidates.length === 0) {
+            skip(territoryCode, `No Apple price points available for ${territoryCode} (${currency})`);
+            continue;
+          }
+          if (warning) {
+            warnings[territoryCode] = warning.message;
+            warningCodes[territoryCode] = warning.code;
+          }
+
+          const closest = candidates.reduce((best, pp) => {
             const ppPrice = parseFloat(pp.customerPrice);
             const bestPrice = parseFloat(best.customerPrice);
             return Math.abs(ppPrice - target) < Math.abs(bestPrice - target)
@@ -195,13 +295,7 @@ export async function POST(
           };
         }
 
-        writer.done({
-          resolved,
-          skipped,
-          skippedReasons,
-          skippedCodes,
-          ...(Object.keys(warnings).length > 0 ? { warnings, warningCodes } : {}),
-        });
+        writer.done({ resolved, skipped, skippedReasons, skippedCodes, warnings, warningCodes });
       } catch (error) {
         console.error('Error resolving subscription price points:', error);
 

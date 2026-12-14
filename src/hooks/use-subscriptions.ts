@@ -308,11 +308,11 @@ export interface BatchResolvedPricePoints {
   skipped: string[];
   /** Why each skipped territory couldn't be resolved */
   skippedReasons?: Record<string, string>;
-  /** CURRENCY_MISMATCH (Apple bills it in another currency and no exchange rate converts it), CURRENCY_UNKNOWN */
+  /** CURRENCY_MISMATCH (Apple bills it in another currency and no exchange rate converts it) */
   skippedCodes?: Record<string, string>;
-  /** Resolved territories with something to know, e.g. the review's price converted into Apple's live currency */
+  /** Resolved territories with a caveat: the review's price converted into Apple's live currency, or a currency Apple's price points didn't report */
   warnings?: Record<string, string>;
-  /** CURRENCY_CONVERTED per territory in `warnings` */
+  /** CURRENCY_CONVERTED | CURRENCY_FROM_APPLE_TERRITORY | CURRENCY_FROM_TERRITORY_TABLE | CURRENCY_FROM_REVIEW */
   warningCodes?: Record<string, string>;
 }
 

@@ -92,8 +92,12 @@ pricingkit apply offers-plan.json --confirm <hash from diff>`}
             <code>basis</code> out. A pay-up-front promotional offer&apos;s price is the total for its whole duration.
           </li>
           <li>
-            The preview flags a territory where the offer isn&apos;t below the current price, no price point fits, or snapping moves the price by more
-            than 5%.
+            The preview flags a territory where snapping moves the price by more than 5%. When the snapped price isn&apos;t below the current price
+            over the same time, the offer takes the highest price point below it instead (or, if there is none, the snapped price) and the plan warns
+            with the target and the price used; the territory isn&apos;t skipped. When{' '}
+            <code>snap</code> is <code>floor</code> or <code>ceil</code> and the territory has no price point on that side of the target (for example a
+            target below its lowest point), the territory isn&apos;t skipped: the offer takes the nearest price point it has, and the plan warns with the
+            difference from the target.
           </li>
         </ul>
       ),
@@ -271,7 +275,8 @@ pricingkit apply play-plan.json --confirm <hash>`}
           </li>
           <li>
             Percent-of-current regions where Play&apos;s price is further from the target than <code>play.deviationThreshold</code> (default{' '}
-            <code>&quot;0.05&quot;</code>) are left out, and <code>pricingkit plan</code> exits 1. Fixed prices and amounts off may not have more
+            <code>&quot;0.05&quot;</code>) are still priced at Play&apos;s price, with a plan warning naming the region, the target and how far off
+            it is; the threshold never leaves a region out. Fixed prices and amounts off may not have more
             decimals than the region&apos;s currency.
           </li>
           <li>
@@ -348,7 +353,7 @@ export const offersInStep: DocPage = {
             </li>
             <li>
               Optional: <code>territories</code> (default: all of the offer&apos;s) and <code>deviationThreshold</code> (default{' '}
-              <code>&quot;0.05&quot;</code>).
+              <code>&quot;0.05&quot;</code>; a warning threshold: a region further from its target is still synced, with a warning).
             </li>
             <li>
               <code>syncWithBase: false</code> keeps an offer out of sync plans.
@@ -387,8 +392,8 @@ pricingkit plan --spec pricing.json --rules offer-rules.json --out plan.json # b
               action naming it.
             </li>
             <li>
-              A Google Play region whose price is further from the target than the rule&apos;s <code>deviationThreshold</code> is left out and{' '}
-              <code>pricingkit plan</code> exits 1.
+              A Google Play region whose price is further from the target than the rule&apos;s <code>deviationThreshold</code> is still synced to
+              Play&apos;s price, with a plan warning; it doesn&apos;t change the exit code.
             </li>
           </ul>
           <p>

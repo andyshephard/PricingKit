@@ -67,6 +67,33 @@ describe('planOfferChanges', () => {
     expect(op.idempotencyKey).toBe(computeOfferIdempotencyKey(op));
   });
 
+  it('prices a territory whose target is below the floor ladder at its lowest point and lists the warning', () => {
+    const result = plan([input({ pricing: { type: 'percentOfCurrent', percent: '40', basis: 'totalOverDuration', snap: 'floor' } })]);
+    const op = result.changeSet.ops[0] as OfferOp;
+    expect(op.after!.prices).toEqual({ US: { currency: 'USD', amount: '29.99', pricePointId: 'us-2999' }, GB: { currency: 'GBP', amount: '24.99', pricePointId: 'gb-2499' } });
+    expect(result.changeSet.skipped).toEqual([expect.objectContaining({ territory: 'FR', reason: 'NOT_CONFIGURED' })]);
+    expect(result.entries[0].warnings).toEqual(
+      expect.arrayContaining([
+        'GB: No price point at or below the target 19.996 GBP; used the nearest one, 24.99 (4.994 from the target, ratio 0.2497)',
+        'US: No price point at or below the target 23.996 USD; used the nearest one, 29.99 (5.994 from the target, ratio 0.2498)',
+      ])
+    );
+  });
+
+  it('prices a territory whose target is not below the current price at the highest point below it, with a warning (PRI-206)', () => {
+    // 95%: US 56.9905 -> nearest 59.99 (the current price) -> 34.99; GB 47.4905 -> 49.99 -> 24.99
+    const result = plan([input({ pricing: { type: 'percentOfCurrent', percent: '95', basis: 'totalOverDuration', snap: 'nearest' } })]);
+    const op = result.changeSet.ops[0] as OfferOp;
+    expect(op.after!.prices).toEqual({ US: { currency: 'USD', amount: '34.99', pricePointId: 'us-3499' }, GB: { currency: 'GBP', amount: '24.99', pricePointId: 'gb-2499' } });
+    expect(result.changeSet.skipped).toEqual([expect.objectContaining({ territory: 'FR', reason: 'NOT_CONFIGURED' })]);
+    expect(result.entries[0].warnings).toEqual(
+      expect.arrayContaining([
+        'GB: The nearest price point for the target 47.4905 GBP, 49.99, is not below the current price over the same time (49.99); used 24.99 GBP, the highest price point below it',
+        'US: The nearest price point for the target 56.9905 USD, 59.99, is not below the current price over the same time (59.99); used 34.99 USD, the highest price point below it',
+      ])
+    );
+  });
+
   it('is deterministic: the same inputs give the same ops and keys', () => {
     expect(plan([input()]).changeSet).toEqual(plan([input()]).changeSet);
   });

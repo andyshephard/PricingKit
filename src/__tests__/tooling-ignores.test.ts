@@ -12,7 +12,9 @@ const ROOT = join(__dirname, '..', '..');
 const WORKTREE_FILE = '.paperclip/worktrees/PRI-1-example/src/lib/example.ts';
 
 describe('tooling ignores .paperclip/', () => {
-  it('ESLint ignores files under .paperclip/ and still lints src/', async () => {
+  // Building ESLint cold takes about 3.5 s, past vitest's 5 s default under a loaded parallel run
+  // (PRI-220): a generous timeout, like the other tests that start heavy tooling.
+  it('ESLint ignores files under .paperclip/ and still lints src/', { timeout: 30_000 }, async () => {
     const eslint = new ESLint({ cwd: ROOT });
     expect(await eslint.isPathIgnored(join(ROOT, WORKTREE_FILE))).toBe(true);
     expect(await eslint.isPathIgnored(join(ROOT, 'src/lib/example.ts'))).toBe(false);

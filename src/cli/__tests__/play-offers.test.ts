@@ -9,7 +9,7 @@ const googlePlayFetch = vi.fn();
 vi.mock('@/lib/google-play/client', () => ({ googlePlayFetch: (...args: unknown[]) => googlePlayFetch(...args) }));
 
 import { FakePlayOffers, money, PKG, PRODUCT, retentionOfferResource } from '@/lib/adapters/__tests__/fake-play-offers';
-import { changeSetHash, parseChangeSet, parseRun } from '@/lib/pricing';
+import { changeSetHash, parseChangeSet, parseRun, type ChangeSet } from '@/lib/pricing';
 import { run, tempDir, throwawayRsaPem } from './fixtures';
 
 let store: FakePlayOffers;
@@ -179,14 +179,19 @@ describe('pricingkit plan, diff, apply and undo with Play offers', () => {
     expect(text.stdout).toMatch(/Tags: rc-customer-center, rc-ignore-offer -> rc-customer-center \(removes rc-ignore-offer\)/);
   });
 
-  it('exits 1 when Play prices a region further from its target than the threshold, leaving it out', async () => {
+  it('writes a region Play prices further from its target than the threshold, with a warning (exit 2, not 1)', async () => {
     const spec = structuredClone(offerSpec);
     // 33% of 59.99 = 19.80; the fake's Play price is 19.99 (1%); a 0.5% threshold refuses it
     spec.offers = [{ ...spec.offers[0], id: 'annual-third', tags: [], pricing: { type: 'percentOfCurrent', percent: '33', basis: 'totalOverDuration', snap: 'nearest' }, territories: ['US'], play: { deviationThreshold: '0.005' } } as never];
     writeJson('deviation.json', spec);
     const r = await run(['plan', '--spec', 'deviation.json', '--out', 'deviation-plan.json'], { env, cwd: tmp.dir });
-    expect(r.code).toBe(1);
-    expect(r.stdout).toMatch(/ERROR: 1 region was left out because Play's price is further from the target/);
+    expect(r.code).toBe(2);
+    expect(r.stdout).not.toMatch(/left out/);
+    expect(r.stdout).toMatch(/US: Play's price 19\.99 is .* away from the target .* \(threshold 0\.005\); written as Play's price/);
+    const plan = JSON.parse(readFileSync(join(tmp.dir, 'deviation-plan.json'), 'utf8')) as ChangeSet;
+    expect(plan.skipped ?? []).toEqual([]);
+    expect(JSON.stringify(plan.ops[0])).toContain('"amount":"19.99"');
+    expect(plan.warnings?.some((w) => /threshold 0\.005/.test(w.message))).toBe(true);
     // The default threshold (5%) accepts it
     (spec.offers[0] as Record<string, unknown>).play = undefined;
     writeJson('deviation.json', spec);
@@ -247,7 +252,7 @@ describe('pricingkit plan --rules with Play offers', () => {
     expect((await run(['plan', '--rules', 'rules.json', '--out', 'after.json'], { env, cwd: tmp.dir })).code).toBe(0);
   });
 
-  it('plan --rules exits 1 with no ops and no manual actions when a region is left out beyond the deviation threshold', async () => {
+  it('plan --rules syncs a region beyond the deviation threshold to Play\'s price with a warning (exit 2, no skip)', async () => {
     store.seed('annual', {
       offerId: 'annual-third',
       state: 'ACTIVE',
@@ -262,11 +267,13 @@ describe('pricingkit plan --rules with Play offers', () => {
       ])
     );
     const r = await run(['plan', '--rules', 'rules.json', '--out', 'sync.json', '--json'], { env, cwd: tmp.dir });
-    expect(r.code).toBe(1);
+    expect(r.code).toBe(2);
     const out = JSON.parse(r.stdout);
-    expect(out.changeSet.ops).toEqual([]);
+    expect(out.changeSet.ops).toHaveLength(1);
+    expect(out.changeSet.ops[0].after.phases[0].regions.US).toEqual({ type: 'price', currency: 'USD', amount: '19.99' });
     expect(out.manualActions).toEqual([]);
-    expect(out.changeSet.skipped).toMatchObject([{ reason: 'DEVIATION_ABOVE_THRESHOLD', territory: 'US' }]);
+    expect(out.changeSet.skipped ?? []).toEqual([]);
+    expect(out.changeSet.warnings).toEqual(expect.arrayContaining([expect.objectContaining({ message: expect.stringMatching(/US: Play's price 19\.99 .*\(threshold 0\.005\); written as Play's price/) })]));
   });
 
   it('plan --rules: a region the rule can not price is a manual action, never "in step" (PRI-99)', async () => {

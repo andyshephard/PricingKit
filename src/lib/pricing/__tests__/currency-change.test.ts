@@ -50,7 +50,7 @@ describe('spec targets for a changed-currency territory', () => {
     expect(bare.warnings).toEqual([
       {
         territory: 'AR',
-        message: expect.stringMatching(/^billing now in USD \(was ARS 9999\); the fixed price 14561\.1 was read as ARS and converted ARS 14561\.1 to USD 10(\.00)? at 1 USD = 1456\.11 ARS \(built-in fallback rates of \d{4}-\d{2}-\d{2}\)$/),
+        message: expect.stringMatching(/^billing now in USD \(was ARS 9999\); the fixed price 14561\.1 was read as ARS and converted ARS 14561\.1 to USD 10(\.00)? at 1 USD = 1456\.11 ARS \(PricingKit's built-in fallback rates \(\d{4}-\d{2}-\d{2}\)\)$/),
       },
     ]);
     expect(bare.referenceData).toEqual(['fallbackExchangeRates']);
@@ -73,10 +73,27 @@ describe('spec targets for a changed-currency territory', () => {
     expect(result.referenceData).toEqual(['exchangeRates']);
   });
 
-  it('still skips when no rate table has both currencies (never a rate of 1)', () => {
+  it("asks for the store's own conversion when neither the spec nor the fallback table has a rate, and converts with it", () => {
+    // Play moved AR to XQQ, which no built-in table knows
+    const moved: ProductPriceState = { ...state(), territories: { AR: { territory: 'AR', currency: 'XQQ', current: { currency: 'ARS', amount: '9999' } } } };
+    const entry = { product, targets: { type: 'percentOfCurrent' as const, percent: '100', exchangeRates: { ARS: '1000' } } };
+    const first = specTargets(entry, moved);
+    expect(first.needsStoreRates).toEqual(['AR']);
+    expect(first.targets.AR).toBeUndefined();
+
+    const second = specTargets(entry, moved, { storeRates: { store: 'google-play', regions: { AR: { currency: 'XQQ', unitsPerUsd: 2 } } } });
+    expect(second.needsStoreRates).toBeUndefined();
+    expect(second.skipped).toEqual([]);
+    // 9999 ARS / 1000 x 2 = XQQ 19.998 -> 20 (2 decimals)
+    expect(second.targets.AR).toEqual({ currency: 'XQQ', amount: '20' });
+    expect(second.warnings?.[0].message).toContain("the spec's exchangeRates; Google Play's own price conversion");
+  });
+
+  it('skips only when no source has a rate, even with the store conversion read (never a rate of 1)', () => {
     const odd: ProductPriceState = { ...state(), territories: { AR: { territory: 'AR', currency: 'USD', current: { currency: 'XYZ', amount: '5' } } } };
-    const result = specTargets({ product, targets: { type: 'percentOfCurrent', percent: '110' } }, odd);
+    const result = specTargets({ product, targets: { type: 'percentOfCurrent', percent: '110' } }, odd, { storeRates: { store: 'google-play', regions: {} } });
     expect(result.targets.AR).toBeUndefined();
+    expect(result.needsStoreRates).toBeUndefined();
     expect(result.skipped).toEqual([expect.objectContaining({ territory: 'AR', reason: 'CURRENCY_MISMATCH', detail: expect.stringMatching(/no exchange rate from XYZ to USD/) })]);
   });
 });

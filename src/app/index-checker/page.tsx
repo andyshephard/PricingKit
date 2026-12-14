@@ -429,7 +429,7 @@ export default function IndexCheckerPage() {
                               <TooltipTrigger asChild>
                                 <span className="inline-flex items-center gap-1 text-xs text-destructive cursor-help">
                                   <AlertTriangle className="h-3 w-3" />
-                                  No exchange rate
+                                  Needs a manual price
                                 </span>
                               </TooltipTrigger>
                               <TooltipContent side="top">

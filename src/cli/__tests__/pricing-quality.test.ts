@@ -253,6 +253,21 @@ describe("Google Play's published price ranges", () => {
     expect(changeSet.dataFreshness?.map((f) => f.id)).toEqual(['playPriceRanges']);
     expect(play.writes()).toEqual([]);
   });
+
+  it('a proceeds target raised to the minimum: the note gives no deviation or proceeds for the lower price', async () => {
+    writeSpec(
+      [{ product: { platform: 'google', type: 'subscription', productId: 'pro', basePlanId: 'annual' }, targets: { type: 'fixed', prices: { US: '0.03' } }, measure: 'proceeds' }],
+      {},
+      { packageName: 'com.example.app' }
+    );
+    expect((await plan(googleEnv)).code).toBe(2);
+    const changeSet = readPlan();
+    const [us] = changeSet.ops as BasePriceOp[];
+    expect(us.after).toEqual({ currency: 'USD', amount: '0.05' });
+    expect(us.note).toBe("target proceeds 0.03 USD, price raised to Google Play's minimum 0.05; proceeds not estimated");
+    expect(changeSet.warnings).toContainEqual({ opId: us.id, message: expect.stringMatching(/^US: USD 0\.0\d is below Google Play's minimum of USD 0\.05 there; raised to USD 0\.05$/) });
+    expect(changeSet.priceChanges?.[0]).not.toHaveProperty('proceeds.after');
+  });
 });
 
 describe('custom multipliers from CSV', () => {
@@ -267,6 +282,17 @@ describe('custom multipliers from CSV', () => {
     const ops = readPlan().ops as BasePriceOp[];
     // DE: 24.99 USD x 1.5 in EUR, snapped; GB has no multiplier and isn't priced; US is already at 24.99
     expect(ops.map((o) => o.target.territory)).toEqual(['DE']);
+  });
+
+  it('fills listed territories the table leaves out from PPP (static index) and lists them in a plan warning', async () => {
+    writeSpec(custom({ multipliers: { DE: '1.5' }, territories: ['DE', 'GB'] }));
+    const r = await run(['plan', '--spec', 'spec.json', '--out', 'plan.json'], { env: appleEnv, cwd: tmp.dir });
+    expect(r.code).toBe(2);
+    const p = readPlan();
+    expect((p.ops as BasePriceOp[]).map((o) => o.target.territory).sort()).toEqual(['DE', 'GB']);
+    expect(p.skipped ?? []).toEqual([]);
+    const warning = (p.warnings as Array<{ opId: string; message: string }>).find((w) => /custom table/.test(w.message));
+    expect(warning).toEqual({ opId: '-', message: expect.stringMatching(/no multiplier in the custom table for GB; priced with their PPP multiplier relative to US \(static index\), in table units: GB \d/) });
   });
 
   it('refuses a CSV outside the working directory, a bad table, or both forms', async () => {
@@ -320,6 +346,23 @@ describe('reference data freshness', () => {
     expect(changeSet.warnings?.map((w) => w.message)).toEqual(expect.arrayContaining([expect.stringMatching(/^Reference data: PPP index/)]));
     const text = await run(['diff', 'plan.json'], { cwd: tmp.dir });
     expect(text.stdout).toMatch(/Reference data:\n\s+STALE PPP index \(World Bank PA\.NUS\.PPP, static\): as of 2024-12-31/);
+  });
+
+  it("a custom table's PPP fills record the PPP index's age (a full table doesn't), and refuseStale applies to them", async () => {
+    const custom = (multipliers: object) => [{ product, targets: { type: 'strategy', strategy: 'custom', base: { territory: 'US', amount: '24.99' }, territories: ['DE', 'GB'], multipliers } }];
+    writeSpec(custom({ DE: '1.5' }));
+    const filled = parseChangeSet((await plan(appleEnv, ['--json'])).stdout);
+    expect(filled.skipped ?? []).toEqual([]);
+    expect(filled.dataFreshness?.map((f) => `${f.id}:${f.stale}`)).toContain('ppp:true');
+    expect(filled.warnings?.map((w) => w.message)).toEqual(
+      expect.arrayContaining([expect.stringMatching(/^Reference data: PPP index/), expect.stringMatching(/^GB: PPP data from \d{4} is \d+ years old .*the PPP fill uses it anyway/)])
+    );
+    writeSpec(custom({ DE: '1.5', GB: '1' }));
+    const full = parseChangeSet((await plan(appleEnv, ['--json'])).stdout);
+    expect(full.dataFreshness?.map((f) => f.id)).not.toContain('ppp');
+    writeSpec(custom({ DE: '1.5' }), { freshness: { refuseStale: true } });
+    const refused = await plan(appleEnv, ['--json']);
+    expect(JSON.parse(refused.stdout).error.code).toBe('STALE_REFERENCE_DATA');
   });
 
   it('refuseStale stops the plan; larger limits and spec rates with a date pass', async () => {
