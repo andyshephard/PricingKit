@@ -179,6 +179,18 @@ describe('apply --allow-base-prices (App Store)', () => {
     }
   });
 
+  it('a price changed since planning stops the op with STATE_CHANGED, sends nothing, and prints the plan command to re-plan', async () => {
+    const { hash } = await planBase({ US: '54.99' });
+    store.subs.get(A)!.base.USA = '27.99';
+    const r = await run(['apply', 'base-plan.json', '--confirm', hash, '--allow-base-prices'], { env, cwd: tmp.dir });
+    expect(r.code).toBe(1);
+    expect(store.writes()).toEqual([]);
+    expect(r.stdout).toMatch(/1 op found a price that changed since the plan was made \(STATE_CHANGED\)/);
+    expect(r.stdout).toContain('Re-plan with: pricingkit plan --spec <spec file> --out <new plan file> (keep base-plan.json and base-plan.run.json: they undo what this run did apply)');
+    // Resuming would only hit the same changed price again
+    expect(r.stdout).not.toContain('Resume with');
+  });
+
   it('replaces a scheduled price create-first, delete-after, and undo puts the old one back', async () => {
     const first = await planBase({ US: '54.99' }, 'sched-1.json', { startDate: '2030-06-01' });
     expect(first.plan.ops.map((op) => op.kind)).toEqual(['schedulePrice']);
