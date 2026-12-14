@@ -207,7 +207,7 @@ describe('deriveOfferPrices validity flags', () => {
     expect(result.summary).toMatchObject({ territories: 3, ok: 0, errors: 3 });
   });
 
-  it('flags a missing ladder, a currency mismatch and no point on the snap side', () => {
+  it('flags a missing ladder and a currency mismatch, and prices a territory with no point on the snap side', () => {
     const result = deriveOfferPrices(
       input({
         rule: { ...half, snap: 'floor' },
@@ -216,9 +216,41 @@ describe('deriveOfferPrices validity flags', () => {
       })
     );
     const codes = Object.fromEntries(result.rows.map((r) => [r.territory, r.flags.map((f) => f.code)]));
-    expect(codes).toEqual({ DE: ['CURRENCY_MISMATCH'], GB: ['NO_PRICE_POINT'], US: ['NO_PRICE_LADDER'] });
-    // The exact target is still shown for review
-    expect(result.rows.find((r) => r.territory === 'GB')!.exactTarget).toBe('13.995');
+    expect(codes).toEqual({ DE: ['CURRENCY_MISMATCH'], GB: ['NEAREST_PRICE_POINT'], US: ['NO_PRICE_LADDER'] });
+    expect(result.rows.find((r) => r.territory === 'GB')).toMatchObject({ exactTarget: '13.995', snappedPrice: '14.49', ok: true });
+  });
+
+  it('never skips for want of a point on the snap side: floor below the ladder takes the lowest point, with a warning', () => {
+    const result = deriveOfferPrices(
+      input({ rule: { ...half, snap: 'floor' }, base: base(territory('US', 'USD', '19.99')), ladders: { US: ladder('US', 'USD', ['10.99', '12.99']) } })
+    );
+    expect(result.rows[0]).toMatchObject({
+      exactTarget: '9.995',
+      snappedPrice: '10.99',
+      pricePointId: 'pp-US-10.99',
+      deviation: '0.995',
+      deviationRatio: '0.0995',
+      ok: true,
+    });
+    const nearest = result.rows[0].flags.find((f) => f.code === 'NEAREST_PRICE_POINT')!;
+    expect(nearest.severity).toBe('warning');
+    expect(nearest.message).toBe('No price point at or below the target 9.995 USD; used the nearest one, 10.99 (0.995 from the target, ratio 0.0995)');
+    expect(result.summary).toMatchObject({ ok: 1, errors: 0, warnings: 1 });
+  });
+
+  it('ceil above the ladder takes the highest point, with a warning', () => {
+    const result = deriveOfferPrices(
+      input({ rule: { ...half, percent: '90', snap: 'ceil' }, base: base(territory('US', 'USD', '59.99')), ladders: { US: ladder('US', 'USD', ['29.99', '49.99']) } })
+    );
+    expect(result.rows[0]).toMatchObject({ snappedPrice: '49.99', ok: true });
+    expect(result.rows[0].flags.map((f) => f.code)).toEqual(['NEAREST_PRICE_POINT', 'DEVIATION_ABOVE_THRESHOLD']);
+    expect(result.rows[0].flags[0].message).toContain('No price point at or above the target 53.991 USD');
+  });
+
+  it('flags a ladder with no readable price as having no price points', () => {
+    const result = deriveOfferPrices(input({ base: base(territory('US', 'USD', '59.99')), ladders: { US: ladder('US', 'USD', ['n/a']) } }));
+    expect(result.rows[0].flags.map((f) => f.code)).toEqual(['NO_PRICE_LADDER']);
+    expect(result.rows[0].ok).toBe(false);
   });
 
   it('flags an offer that is not below the current price', () => {

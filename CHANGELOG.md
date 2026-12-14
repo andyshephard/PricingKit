@@ -72,6 +72,7 @@ PricingKit has no tagged releases yet; everything below is on its way to `main`.
 
 ### Changed
 
+- Offer prices derived from a percent of the current price no longer skip a territory when its price points have none on the `snap` side (`floor` with a target below the lowest point, `ceil` above the highest). The offer uses the nearest price point the store has, and the plan warns with the difference from the target. App Store offer plans now list these warnings, and the other row warnings, with each territory.
 - `PRICINGKIT_EXPECT_BUNDLE_ID` and `PRICINGKIT_EXPECT_PACKAGE` accept a comma-separated list of apps.
 - Strategy plans now warn when the built-in data they use is stale; the fallback exchange rates (2026-02-01) already are by the default 45-day limit. Give `exchangeRates` with `exchangeRatesAsOf` in the spec, or raise `freshness.maxAgeDays`. From 2028, PPP strategy plans skip territories unless the PPP snapshot is refreshed, `pppStaleness.maxAgeYears` is raised, or the inflate policy is used.
 - **Plan files are schema version 3.** Version 2 added two planner-note fields, `priceChanges` and `dataFreshness`, which are not covered by the plan hash; version 3 marks plans confirmed with the SHA-256 hash (see Security). PricingKit reads versions 1 to 3. A plan from a newer version is refused with "written by a newer PricingKit; upgrade". Older builds refuse v3 plans.

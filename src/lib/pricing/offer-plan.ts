@@ -201,6 +201,8 @@ export interface PlanOffersInput {
 interface Derived {
   prices: Record<string, OfferTerritoryPrice>;
   skipped: PlanSkip[];
+  /** Warnings on territories that are priced (e.g. the nearest price point used), "<territory>: <message>" */
+  warnings?: string[];
   derivation?: OfferDerivation;
   refusal?: { code: OfferRefusalCode; message: string };
 }
@@ -210,7 +212,7 @@ function skipReason(row: OfferPreviewRow): PlanSkip['reason'] {
   if (codes.includes('NO_CURRENT_PRICE')) return 'NOT_CONFIGURED';
   if (codes.includes('CURRENT_PRICE_UNREADABLE')) return 'AMBIGUOUS_STATE';
   if (codes.includes('CURRENCY_MISMATCH')) return 'CURRENCY_MISMATCH';
-  if (codes.includes('NO_PRICE_POINT') || codes.includes('NO_PRICE_LADDER')) return 'UNRESOLVED_PRICE_POINT';
+  if (codes.includes('NO_PRICE_LADDER')) return 'UNRESOLVED_PRICE_POINT';
   return 'INVALID_TARGET';
 }
 
@@ -237,7 +239,9 @@ function derivePrices(input: OfferPlanInput): Derived {
         territories: spec.territories,
         deviationThreshold: input.deviationThreshold,
       });
+      const warnings: string[] = [];
       for (const row of derivation.rows) {
+        if (row.ok) for (const f of row.flags) if (f.severity === 'warning') warnings.push(`${row.territory}: ${f.message}`);
         if (!row.ok || row.snappedPrice === null) {
           skip(row.territory, skipReason(row), row.flags.filter((f) => f.severity === 'error').map((f) => f.message).join('; '));
         } else if (!row.pricePointId) {
@@ -251,7 +255,7 @@ function derivePrices(input: OfferPlanInput): Derived {
           };
         }
       }
-      return { prices, skipped, derivation };
+      return { prices, skipped, warnings, derivation };
     }
     case 'free':
       for (const territory of scopeTerritories(spec, base)) {
@@ -375,6 +379,7 @@ function planOne(input: OfferPlanInput, today: string): { entry: OfferPlanEntry;
 
   const derived = derivePrices(input);
   if (derived.derivation) entry.derivation = derived.derivation;
+  if (derived.warnings) entry.warnings.push(...derived.warnings);
   if (derived.refusal) return refuse(derived.refusal.code, derived.refusal.message);
   const target = targetState(spec, derived.prices);
   entry.key = target.key;
