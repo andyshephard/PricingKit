@@ -4,29 +4,41 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, it, expect } from 'vitest';
 import { calculateBulkPrices } from '@/lib/pricing';
+import { FALLBACK_EXCHANGE_RATES } from '@/lib/pricing/indexes/exchange-rates';
 import { priceWarnings } from '../price-warnings';
 import { RegionPriceWarnings } from '../region-price-warnings';
+
+// Live rates for TRY (the built-in table's figure), so only the notes under test appear
+const live = { base: 'USD', fetchedAt: '2026-12-14T00:00:00Z', rates: { ...FALLBACK_EXCHANGE_RATES } };
 
 describe('priceWarnings', () => {
   it("passes on calculateRegionalPrice's notes for the preview row", () => {
     const stale = { TR: { pppMultiplier: 0.26, source: 'static' as const, pppYear: 2019, pppStale: true } };
-    const [tr] = calculateBulkPrices(9.99, ['TR'], 'ppp', 'none', undefined, stale, { TR: 'TRY' });
+    const [tr] = calculateBulkPrices(9.99, ['TR'], 'ppp', 'none', undefined, stale, { TR: 'TRY' }, live);
     expect(priceWarnings(tr)).toEqual(['TR: PPP data from 2019 is older than the staleness limit; the price may be off if prices or the currency moved since.']);
   });
 
   it('a price below the old index minimum is not raised, so there is no note (PRI-179)', () => {
     // direct: 0.10 USD -> 4.34 TRY (the old table's minimum was 19 TRY)
-    const [tr] = calculateBulkPrices(0.1, ['TR'], 'direct', 'none', undefined, undefined, { TR: 'TRY' });
+    const [tr] = calculateBulkPrices(0.1, ['TR'], 'direct', 'none', undefined, undefined, { TR: 'TRY' }, live);
     expect(tr.rawPrice).toBe(4.34);
     expect(priceWarnings(tr)).toEqual([]);
   });
 
   it('none when the price needed no adjustment', () => {
-    const [tr] = calculateBulkPrices(9.99, ['TR'], 'direct', 'none', undefined, undefined, { TR: 'TRY' });
+    const [tr] = calculateBulkPrices(9.99, ['TR'], 'direct', 'none', undefined, undefined, { TR: 'TRY' }, live);
     expect(priceWarnings(tr)).toEqual([]);
   });
 
-  it('none for a region flagged with an error (the row says "No exchange rate" instead)', () => {
+  it("names the store's conversion or the fallback rate used for a currency without a live rate (PRI-197)", () => {
+    const [xx, tr] = calculateBulkPrices(9.99, ['XX', 'TR'], 'direct', 'none', undefined, undefined, { XX: 'ZZZ', TR: 'TRY' }, { ...live, rates: {} }, 'USD', 'US', undefined, {
+      store: { store: 'google-play', regions: { XX: { currency: 'ZZZ', unitsPerUsd: 2 } } },
+    });
+    expect(priceWarnings(xx)).toEqual(["XX: no exchange rate for ZZZ in the live exchange rates; used Google Play's own price conversion (1 USD = 2 ZZZ)"]);
+    expect(priceWarnings(tr)).toEqual([expect.stringMatching(/^TR: no exchange rate for TRY in the live exchange rates; used PricingKit's built-in fallback rate \(2026-02-01\)/)]);
+  });
+
+  it('none for a region flagged with an error (the row says "Needs a manual price" instead)', () => {
     expect(priceWarnings({ error: 'MISSING_EXCHANGE_RATE', warnings: ['XX: no PPP figure in the built-in index'] })).toEqual([]);
   });
 });

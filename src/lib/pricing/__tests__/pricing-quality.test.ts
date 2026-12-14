@@ -116,7 +116,7 @@ describe('stale PPP factors', () => {
     const inflated = specTargets(ppp({ pppStaleness: { mode: 'inflate', cpi: { US: '1', TR: '30' } } }), state(appleSub), { now });
     expect(Number(inflated.targets.TR.amount) / Number(fresh.targets.TR.amount)).toBeCloseTo(30, 1);
     expect(inflated.warnings).toEqual(expect.arrayContaining([
-      { territory: 'TR', message: expect.stringMatching(/^TR: PPP figure \d+\.\d\dx the US level is outside 0\.1 to 2\.0; .*The price was not adjusted\.$/) },
+      { territory: 'TR', message: expect.stringMatching(/^PPP figure \d+\.\d\dx the US level is outside 0\.1 to 2\.0; .*The price was not adjusted\.$/) },
     ]));
   });
 });

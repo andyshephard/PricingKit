@@ -375,3 +375,28 @@ describe('AppleAdapter with the executor', () => {
     expect(appleApiRequest.mock.calls.find((c) => c[2]?.method === 'POST')?.[2].body.data.relationships.territory.data.id).toBe('GBR');
   });
 });
+
+describe('AppleAdapter.fetchStoreExchangeRates (PRI-197)', () => {
+  it("reads the equalizations of the current US price point: each territory's proceeds over the US proceeds", async () => {
+    const adapter = new AppleAdapter(connection);
+    const state = await adapter.fetchState(product);
+    server.calls.length = 0;
+    const rates = await adapter.fetchStoreExchangeRates(state);
+    expect(server.calls.map((c) => `${c.method} ${c.endpoint}`)).toEqual([`GET /subscriptionPricePoints/${encodeURIComponent(server.point('US', '29.99'))}/equalizations`]);
+    expect(rates?.store).toBe('app-store');
+    expect(rates?.regions.US).toEqual({ currency: 'USD', unitsPerUsd: 1 });
+    // US 29.99 is tier 3 of the fake's ladders: GB 26.99, DE 29.99 (proceeds 70%)
+    expect(rates?.regions.GB.currency).toBe('GBP');
+    expect(rates?.regions.GB.unitsPerUsd).toBeCloseTo(18.89 / 20.99, 6);
+    expect(rates?.regions.DE).toEqual({ currency: 'EUR', unitsPerUsd: 1 });
+  });
+
+  it('none without a current price point to start from (nothing read)', async () => {
+    const adapter = new AppleAdapter(connection);
+    const state = await adapter.fetchState(product);
+    for (const t of Object.values(state.territories)) (t as { current?: unknown }).current = undefined;
+    server.calls.length = 0;
+    expect(await adapter.fetchStoreExchangeRates(state)).toBeUndefined();
+    expect(server.calls).toEqual([]);
+  });
+});

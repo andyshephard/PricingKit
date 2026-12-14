@@ -176,8 +176,12 @@ export function BulkPricingModal({
   // Google Play: each region's billing currency now (live, shared with the
   // product page). A region Play moved to a new currency (AR: ARS -> USD) is
   // flagged and priced in the new one, never the stored price's.
-  const liveCurrencies = useRegionCurrencies(platform === 'google').data?.currencies;
+  const regionCurrencies = useRegionCurrencies(platform === 'google').data;
+  const liveCurrencies = regionCurrencies?.currencies;
   const googleLive = platform === 'google' ? liveCurrencies : undefined;
+  // Play's own USD conversion: the rate for a currency the live exchange rates lack, before the fallback table (PRI-197)
+  const googleUsdRates = platform === 'google' ? regionCurrencies?.usdRates : undefined;
+  const rateOptions = useMemo(() => (googleUsdRates ? { store: { store: 'google-play' as const, regions: googleUsdRates } } : {}), [googleUsdRates]);
 
   // Currency derived from selected base region: Apple's territory table; on
   // Google Play the region's live billing currency, else the region table's.
@@ -404,7 +408,8 @@ export function BulkPricingModal({
       exchangeRates ?? undefined, // Dynamic exchange rates from API
       baseCurrency,
       baseRegion,
-      platform === 'apple' ? getPriceTiersForCurrency : undefined
+      platform === 'apple' ? getPriceTiersForCurrency : undefined,
+      rateOptions
     );
 
     // For Apple, match each calculated price to the closest available tier
@@ -426,7 +431,7 @@ export function BulkPricingModal({
     }) : calculatedPrices;
 
     return finalPrices;
-  }, [custom, basePriceNum, targetRegions, strategy, rounding, pppData, actualCurrencies, exchangeRates, platform, baseCurrency, baseRegion]);
+  }, [custom, basePriceNum, targetRegions, strategy, rounding, pppData, actualCurrencies, exchangeRates, platform, baseCurrency, baseRegion, rateOptions]);
 
   // Get current price for a region
   // Google Play: a price below the region's published minimum is raised to it (the review shows, and Apply sends, the raised price)
@@ -1258,11 +1263,11 @@ export function BulkPricingModal({
                                 <TooltipTrigger asChild>
                                   <span className="inline-flex items-center gap-1 text-xs text-destructive cursor-help">
                                     <AlertTriangle className="h-3 w-3" />
-                                    No exchange rate
+                                    Needs a manual price
                                   </span>
                                 </TooltipTrigger>
                                 <TooltipContent side="top">
-                                  <p className="text-xs">{calculated.errorMessage}. This region will not be updated.</p>
+                                  <p className="text-xs">{calculated.errorMessage}. Bulk pricing leaves this region unchanged.</p>
                                 </TooltipContent>
                               </Tooltip>
                             ) : (

@@ -82,6 +82,7 @@ import {
 } from '@/lib/pricing';
 import { useUpdateAppleSubscriptionPrices, useResolveAppleSubscriptionPricePoints } from '@/hooks/use-subscriptions';
 import { apiFetch } from '@/lib/web/client';
+import { useAppleStoreRates } from '@/hooks/use-apple-store-rates';
 
 // Format price with currency
 function formatPrice(price: string | number, currency: string): string {
@@ -372,6 +373,18 @@ export function AppleSubscriptionBulkPricingModal({
     return currencies;
   }, [allTerritories, subscription.prices]);
 
+  // A currency without a live exchange rate is priced at the App Store's own conversion (its price
+  // equalizations), else the built-in fallback rates, with a warning on the row (PRI-197). Read only when needed.
+  const needsStoreRates = useMemo(
+    () =>
+      open &&
+      exchangeRatesFetched &&
+      [...Object.values(actualCurrencies), baseCurrency].some((c) => c !== 'USD' && !(exchangeRates?.rates[c] && exchangeRates.rates[c] > 0)),
+    [open, exchangeRatesFetched, actualCurrencies, baseCurrency, exchangeRates]
+  );
+  const storeRates = useAppleStoreRates(subscription.id, needsStoreRates).data;
+  const rateOptions = useMemo(() => (storeRates ? { store: storeRates } : {}), [storeRates]);
+
   // Calculate preview prices with Apple tier matching
   const previewPrices = useMemo((): PreviewPrice[] => {
     if (basePriceNum <= 0) return [];
@@ -389,7 +402,8 @@ export function AppleSubscriptionBulkPricingModal({
       exchangeRates ?? undefined,
       baseCurrency,
       baseRegion,
-      getPriceTiersForCurrency // tier-aware rounding for Apple
+      getPriceTiersForCurrency, // tier-aware rounding for Apple
+      rateOptions
     );
 
     // Map to preview format with Apple tier matching
@@ -402,7 +416,7 @@ export function AppleSubscriptionBulkPricingModal({
       const currentPriceData = subscription.prices[calculated.regionCode];
       const currentPrice = currentPriceData ? parseFloat(currentPriceData.customerPrice) : null;
 
-      // No exchange rate: flag the region rather than mapping a 0 / parity price to a tier
+      // No live, store or fallback rate: left for a manual price, never a 0 / parity price mapped to a tier
       if (calculated.error) {
         return {
           territoryCode: calculated.regionCode,
@@ -418,7 +432,7 @@ export function AppleSubscriptionBulkPricingModal({
           noTierData: true,
           multiplier: calculated.multiplier,
           multiplierSource: calculated.multiplierSource,
-          error: calculated.errorMessage ?? 'No exchange rate available',
+          error: calculated.errorMessage ?? 'No exchange rate: set this price by hand',
         };
       }
 
@@ -452,7 +466,7 @@ export function AppleSubscriptionBulkPricingModal({
         warnings: calculated.warnings,
       };
     });
-  }, [custom, basePriceNum, targetRegions, strategy, rounding, pppData, actualCurrencies, exchangeRates, subscription.prices, baseRegion, baseCurrency]);
+  }, [custom, basePriceNum, targetRegions, strategy, rounding, pppData, actualCurrencies, exchangeRates, subscription.prices, baseRegion, baseCurrency, rateOptions]);
 
   const sortedPreviewPrices = useMemo(() => {
     const items = [...previewPrices];
@@ -1263,11 +1277,11 @@ export function AppleSubscriptionBulkPricingModal({
                                     <TooltipTrigger asChild>
                                       <span className="inline-flex items-center gap-1 text-xs text-destructive cursor-help">
                                         <AlertTriangle className="h-3 w-3" />
-                                        No exchange rate
+                                        Needs a manual price
                                       </span>
                                     </TooltipTrigger>
                                     <TooltipContent side="top">
-                                      <p className="text-xs">{preview.error}. This region will not be updated.</p>
+                                      <p className="text-xs">{preview.error}. Bulk pricing leaves this region unchanged.</p>
                                     </TooltipContent>
                                   </Tooltip>
                                 ) : preview.noTierData ? (

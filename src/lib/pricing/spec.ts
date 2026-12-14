@@ -63,7 +63,8 @@ import { isCalendarDate, type AppRef, type ProductPriceState, type ProductRef } 
 import type { ResolveTarget } from './adapter';
 import { currencyScale } from './rounding';
 import type { SnapMode } from './snap';
-import { calculateRegionalPrice, type DynamicExchangeRates, type DynamicPPPData } from './strategies';
+import { calculateRegionalPrice, type DynamicExchangeRates, type DynamicPPPData, type ExchangeRateOptions, type StoreExchangeRates } from './strategies';
+import { FALLBACK_EXCHANGE_RATES } from './indexes/exchange-rates';
 import type { TargetMeasure } from './adapter';
 import { DEFAULT_PPP_MAX_AGE_YEARS, pppStalenessAdjustment, REFERENCE_DATA, REFERENCE_DATA_IDS, type ReferenceDataId } from './freshness';
 import { getPricingIndexEntry } from './indexes/ppp';
@@ -375,6 +376,12 @@ export interface SpecTargetResult {
   skipped: PlanSkip[];
   /** Strategy targets: the strategy's own notes per territory (e.g. a suspect index figure) */
   warnings?: Array<{ territory: string; message: string }>;
+  /**
+   * Strategy targets: territories with no exchange rate in the spec or the
+   * fallback table, priced only if the caller reads the store's own conversion
+   * (`options.storeRates`) and asks again. Set only when none were given.
+   */
+  needsStoreRates?: string[];
 }
 
 /**
@@ -384,7 +391,11 @@ export interface SpecTargetResult {
  * Play it is rounded to the currency's minor unit, since Play takes the
  * amount as given.
  */
-export function specTargets(entry: PricingSpecProduct, state: ProductPriceState, options: { now?: Date } = {}): SpecTargetResult {
+export function specTargets(
+  entry: PricingSpecProduct,
+  state: ProductPriceState,
+  options: { now?: Date; storeRates?: StoreExchangeRates } = {}
+): SpecTargetResult {
   const product = state.product;
   const targets: Record<string, ResolveTarget> = {};
   const skipped: PlanSkip[] = [];
@@ -411,7 +422,7 @@ export function specTargets(entry: PricingSpecProduct, state: ProductPriceState,
     return { targets, skipped };
   }
 
-  if (entry.targets.type === 'strategy') return strategyTargets(entry.targets, state, skip, targets, skipped, options.now ?? new Date());
+  if (entry.targets.type === 'strategy') return strategyTargets(entry.targets, state, skip, targets, skipped, options.now ?? new Date(), options.storeRates);
 
   const { percent } = entry.targets;
   const wanted =
@@ -454,7 +465,8 @@ function strategyTargets(
   skip: (territory: string, reason: PlanSkip['reason'], detail: string) => void,
   targets: Record<string, ResolveTarget>,
   skipped: PlanSkip[],
-  now: Date
+  now: Date,
+  storeRates: StoreExchangeRates | undefined
 ): SpecTargetResult {
   const platform = state.product.platform;
   const baseState = state.territories[t.base.territory];
@@ -477,9 +489,15 @@ function strategyTargets(
     return { targets, skipped };
   }
   const rounding = t.rounding ?? (platform === 'apple' ? 'none' : 'nearest-99');
-  const rates: DynamicExchangeRates | undefined = t.exchangeRates
+  // Offline first (board decision PRI-197: a currency without a rate is never skipped): the spec's
+  // exchangeRates, then the built-in fallback table, then the store's own conversion read at plan time
+  const rates: DynamicExchangeRates = t.exchangeRates
     ? { base: 'USD', fetchedAt: t.exchangeRatesAsOf ?? '', rates: Object.fromEntries(Object.entries(t.exchangeRates).map(([c, r]) => [c, decimalToNumber(r)])) }
-    : undefined;
+    : { base: 'USD', fetchedAt: REFERENCE_DATA.fallbackExchangeRates.asOf, rates: FALLBACK_EXCHANGE_RATES };
+  const rateOptions: ExchangeRateOptions = t.exchangeRates
+    ? { order: ['fallback', 'store'], primaryLabel: "the spec's exchangeRates", ...(storeRates ? { store: storeRates } : {}) }
+    : { order: ['store'], primaryLabel: `PricingKit's built-in fallback rates (${REFERENCE_DATA.fallbackExchangeRates.asOf})`, ...(storeRates ? { store: storeRates } : {}) };
+  const needsStoreRates: string[] = [];
   const baseAmount = decimalToNumber(t.base.amount);
   const warnings: Array<{ territory: string; message: string }> = [];
 
@@ -518,15 +536,17 @@ function strategyTargets(
         warnings.push({ territory, message: adjustment.note });
       }
     }
-    const price = calculateRegionalPrice(baseAmount, territory, t.strategy, rounding, customMultiplier, dynamicPPP, { [territory]: currency }, rates, baseCurrency, t.base.territory);
+    const price = calculateRegionalPrice(baseAmount, territory, t.strategy, rounding, customMultiplier, dynamicPPP, { [territory]: currency }, rates, baseCurrency, t.base.territory, undefined, rateOptions);
+    if (price.error === 'MISSING_EXCHANGE_RATE' && !storeRates) needsStoreRates.push(territory);
     if (price.error || !Number.isFinite(price.rawPrice) || price.rawPrice <= 0) {
       skip(territory, 'INVALID_TARGET', price.errorMessage ?? `the ${t.strategy} strategy gave no price`);
       continue;
     }
     targets[territory] = { currency, amount: normalizeDecimal(decimalFromNumber(price.rawPrice, currencyScale(currency))) };
-    for (const message of price.warnings ?? []) warnings.push({ territory, message });
+    // The plan names the territory itself: drop the strategy's own "XX: " prefix
+    for (const message of price.warnings ?? []) warnings.push({ territory, message: message.startsWith(`${territory}: `) ? message.slice(territory.length + 2) : message });
   }
-  return { targets, skipped, ...(warnings.length > 0 ? { warnings } : {}) };
+  return { targets, skipped, ...(warnings.length > 0 ? { warnings } : {}), ...(needsStoreRates.length > 0 ? { needsStoreRates } : {}) };
 }
 
 /** Per territory: may the static PPP data be used (and scaled by how much) under the spec's staleness policy? */

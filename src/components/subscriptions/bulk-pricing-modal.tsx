@@ -235,7 +235,11 @@ export function SubscriptionBulkPricingModal({
   // Google Play's billing currency per region now (live, shared with the base
   // plan page). A region Play moved to a new currency (AR: ARS -> USD) is
   // flagged and priced in the new one, never the stored price's.
-  const liveCurrencies = useRegionCurrencies().data?.currencies;
+  const regionCurrencies = useRegionCurrencies().data;
+  const liveCurrencies = regionCurrencies?.currencies;
+  // Play's own USD conversion: the rate for a currency the live exchange rates lack, before the fallback table (PRI-197)
+  const googleUsdRates = regionCurrencies?.usdRates;
+  const rateOptions = useMemo(() => (googleUsdRates ? { store: { store: 'google-play' as const, regions: googleUsdRates } } : {}), [googleUsdRates]);
   const currencyChanges = useMemo(() => storedCurrencyChanges(normalizedPrices, liveCurrencies), [normalizedPrices, liveCurrencies]);
   const changedTo = useMemo(() => new Map(currencyChanges.map((c) => [c.region, c.to])), [currencyChanges]);
 
@@ -271,9 +275,11 @@ export function SubscriptionBulkPricingModal({
       actualCurrencies, // Use actual currencies from Google Play
       exchangeRates ?? undefined, // Dynamic exchange rates from API
       baseCurrency,
-      baseRegion
+      baseRegion,
+      undefined,
+      rateOptions
     );
-  }, [custom, basePriceNum, targetRegions, strategy, rounding, pppData, actualCurrencies, exchangeRates, baseCurrency, baseRegion]);
+  }, [custom, basePriceNum, targetRegions, strategy, rounding, pppData, actualCurrencies, exchangeRates, baseCurrency, baseRegion, rateOptions]);
 
   // Get current price for a region
   const getCurrentPrice = useCallback((regionCode: string): Money | null => {
@@ -970,11 +976,11 @@ export function SubscriptionBulkPricingModal({
                                   <TooltipTrigger asChild>
                                     <span className="inline-flex items-center gap-1 text-xs text-destructive cursor-help">
                                       <AlertTriangle className="h-3 w-3" />
-                                      No exchange rate
+                                      Needs a manual price
                                     </span>
                                   </TooltipTrigger>
                                   <TooltipContent side="top">
-                                    <p className="text-xs">{calculated.errorMessage}. This region will not be updated.</p>
+                                    <p className="text-xs">{calculated.errorMessage}. Bulk pricing leaves this region unchanged.</p>
                                   </TooltipContent>
                                 </Tooltip>
                               ) : (

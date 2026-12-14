@@ -78,6 +78,7 @@ import {
   updateWinBackOffer,
   type OfferPriceInput,
 } from '@/lib/apple-connect/offer-writes';
+import { ratesFromEqualizedProceeds, type StoreExchangeRates } from '@/lib/pricing/store-rates';
 import { AppleApiError } from '@/lib/apple-connect/client';
 import { SubscriptionOwnership } from '@/lib/apple-connect/ownership';
 import { getSubscriptionById } from '@/lib/apple-connect/subscriptions';
@@ -331,6 +332,26 @@ export class AppleAdapter implements PlatformAdapter {
       if (alpha2) out[alpha2] = point;
     }
     return out;
+  }
+
+  /**
+   * The App Store's own conversion out of US dollars, for a strategy currency
+   * without an exchange rate (read-only, one equalizations read): the
+   * equalizations of the product's current US price point (else another
+   * territory's), as each territory's proceeds over the US proceeds.
+   * Undefined when the product has no current price point to start from.
+   */
+  async fetchStoreExchangeRates(state: ProductPriceState): Promise<StoreExchangeRates | undefined> {
+    const territories = Object.keys(state.territories).sort();
+    const source = ['US', ...territories].find((t) => state.territories[t]?.current?.pricePointId);
+    const current = source ? state.territories[source].current : undefined;
+    if (!source || !current?.pricePointId) return undefined;
+    const equalized = await this.equalize(current.pricePointId);
+    const points = [
+      { territory: source, currency: current.currency, proceeds: current.proceeds },
+      ...Object.entries(equalized).map(([territory, point]) => ({ territory, currency: point.currency, proceeds: point.proceeds })),
+    ];
+    return { store: 'app-store', regions: ratesFromEqualizedProceeds(points) };
   }
 
   /** A scheduled-price replacement is two requests (create, then delete); everything else one. */

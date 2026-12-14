@@ -77,7 +77,13 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
   for (const entry of spec.products) {
     const state = await reader.fetchState(entry.product);
     states.push(state);
-    const { targets: raw, skipped, warnings } = specTargets(entry, state, { now });
+    let result = specTargets(entry, state, { now });
+    // A strategy currency with no rate in the spec or the fallback table: ask the store's own conversion (read-only) and price again
+    if (result.needsStoreRates && reader.fetchStoreExchangeRates) {
+      const storeRates = await reader.fetchStoreExchangeRates(state);
+      if (storeRates) result = specTargets(entry, state, { now, storeRates });
+    }
+    const { targets: raw, skipped, warnings } = result;
     unresolvedSkips.push(...skipped);
     for (const w of warnings ?? []) strategyWarnings.push({ product: entry.product, ...w });
 

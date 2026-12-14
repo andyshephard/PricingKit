@@ -8,6 +8,8 @@ import { getNetflixMultiplier } from './indexes/netflix';
 import { FALLBACK_EXCHANGE_RATES } from './indexes/exchange-rates';
 import { alpha3ToAlpha2 } from '../apple-connect/territories';
 import { applyRounding, type GetTiersForCurrency, type RoundingMode } from './rounding';
+import { REFERENCE_DATA } from './freshness';
+import { formatRate } from './convert-fixed';
 
 export {
   applyRounding,
@@ -70,6 +72,100 @@ function getExchangeRate(
   return isUsableRate(fallbackRate) ? fallbackRate : undefined;
 }
 
+/**
+ * The store's own conversion out of US dollars, per region, for currencies the
+ * exchange rates lack: Google Play's price conversion (convertRegionPrices of a
+ * USD price) or the App Store's equalizations of a USA price point. Regions are
+ * keyed as the caller keys them (alpha-2 for Play, alpha-3 for the App Store).
+ */
+export interface StoreExchangeRates {
+  store: 'google-play' | 'app-store';
+  /** The region's billing currency and units of it per US dollar, tax excluded */
+  regions: Record<string, { currency: string; unitsPerUsd: number }>;
+}
+
+/** Where a price's exchange rate came from: the rates passed in, the store's conversion, or the built-in fallback table */
+export type ExchangeRateSource = 'live' | 'store' | 'fallback';
+
+export interface ExchangeRateOptions {
+  store?: StoreExchangeRates;
+  /**
+   * Where a currency missing from `dynamicExchangeRates` is looked for, in
+   * order. Default: the store's conversion, then the fallback table (the web
+   * app). The CLI plans offline first: ['fallback', 'store'].
+   */
+  order?: readonly ('store' | 'fallback')[];
+  /** What `dynamicExchangeRates` is, in warnings ("the live exchange rates" by default) */
+  primaryLabel?: string;
+}
+
+const STORE_RATE_LABEL: Record<StoreExchangeRates['store'], string> = {
+  'google-play': "Google Play's own price conversion",
+  'app-store': "the App Store's price equalizations",
+};
+const FALLBACK_RATE_LABEL = "PricingKit's built-in fallback rates";
+
+interface ResolvedRate {
+  rate: number;
+  source: ExchangeRateSource;
+}
+
+/** A store rate for `currency`: the region's own, else another region's billed in the same currency (sorted, so it's stable) */
+function storeRate(store: StoreExchangeRates | undefined, currency: string, regionCode: string | undefined): number | undefined {
+  if (!store) return undefined;
+  const candidates = regionCode ? [regionCode, toAlpha2(regionCode)] : [];
+  for (const region of candidates) {
+    const entry = store.regions[region];
+    if (entry?.currency === currency && isUsableRate(entry.unitsPerUsd)) return entry.unitsPerUsd;
+  }
+  for (const region of Object.keys(store.regions).sort()) {
+    const entry = store.regions[region];
+    if (entry.currency === currency && isUsableRate(entry.unitsPerUsd)) return entry.unitsPerUsd;
+  }
+  return undefined;
+}
+
+/**
+ * Units of `currency` per US dollar: the rates passed in, else (in
+ * `options.order`) the store's conversion and the fallback table. Never 1.0
+ * for a currency nobody has a rate for: undefined.
+ */
+function resolveExchangeRate(
+  currencyCode: string,
+  regionCode: string | undefined,
+  dynamicRates: DynamicExchangeRates | undefined,
+  options: ExchangeRateOptions
+): ResolvedRate | undefined {
+  if (currencyCode === 'USD') return { rate: 1, source: 'live' };
+  const dynamicRate = dynamicRates?.rates[currencyCode];
+  if (isUsableRate(dynamicRate)) return { rate: dynamicRate, source: 'live' };
+  for (const source of options.order ?? ['store', 'fallback']) {
+    const rate = source === 'store' ? storeRate(options.store, currencyCode, regionCode) : FALLBACK_EXCHANGE_RATES[currencyCode];
+    if (isUsableRate(rate)) return { rate, source };
+  }
+  return undefined;
+}
+
+/** "DE: no exchange rate for EUR in the live exchange rates; used Google Play's own price conversion (1 USD = 0.92 EUR)" */
+function rateWarning(regionCode: string, currencyCode: string, resolved: ResolvedRate, options: ExchangeRateOptions): string | undefined {
+  if (resolved.source === 'live') return undefined;
+  const used =
+    resolved.source === 'store'
+      ? STORE_RATE_LABEL[options.store!.store]
+      : `PricingKit's built-in fallback rate (${REFERENCE_DATA.fallbackExchangeRates.asOf})`;
+  return `${regionCode}: no exchange rate for ${currencyCode} in ${options.primaryLabel ?? 'the live exchange rates'}; used ${used} (1 USD = ${formatRate(resolved.rate)} ${currencyCode})`;
+}
+
+/** "the live exchange rates, Google Play's own price conversion or PricingKit's built-in fallback rates" */
+function rateSourcesLabel(options: ExchangeRateOptions): string {
+  const labels = [options.primaryLabel ?? 'the live exchange rates'];
+  for (const source of options.order ?? ['store', 'fallback']) {
+    if (source === 'store' && options.store) labels.push(STORE_RATE_LABEL[options.store.store]);
+    if (source === 'fallback') labels.push(FALLBACK_RATE_LABEL);
+  }
+  return labels.length === 1 ? labels[0] : `${labels.slice(0, -1).join(', ')} or ${labels[labels.length - 1]}`;
+}
+
 function isUsableRate(rate: number | undefined): rate is number {
   return rate !== undefined && Number.isFinite(rate) && rate > 0;
 }
@@ -125,7 +221,9 @@ export interface CalculatedPrice {
   error?: CalculatedPriceError;
   /** Human-readable explanation of `error` */
   errorMessage?: string;
-  /** Non-fatal issues (e.g. a suspect index figure) */
+  /** Where `exchangeRate` came from (a store conversion or the fallback table also adds a warning saying so) */
+  exchangeRateSource?: ExchangeRateSource;
+  /** Non-fatal issues (e.g. a suspect index figure, an exchange rate not from the live rates) */
   warnings?: string[];
 }
 
@@ -170,7 +268,8 @@ export function calculateRegionalPrice(
   dynamicExchangeRates?: DynamicExchangeRates, // Exchange rates from API
   baseCurrency: string = 'USD', // The currency of the basePrice
   baseRegion: string = 'US', // The region the basePrice is defined for
-  getTiersForCurrency?: GetTiersForCurrency // Optional tier ladder per currency (Apple)
+  getTiersForCurrency?: GetTiersForCurrency, // Optional tier ladder per currency (Apple)
+  rateOptions: ExchangeRateOptions = {} // The store's conversion and the order rates are looked up in
 ): CalculatedPrice {
   // Convert to alpha-2 for lookups (handles both alpha-2 and alpha-3 inputs)
   const alpha2Code = toAlpha2(regionCode);
@@ -178,8 +277,10 @@ export function calculateRegionalPrice(
 
   // Use actual currency from API if available, otherwise fall back to static data
   const currencyCode = getCurrencyForRegion(regionCode, actualCurrencies);
-  const maybeExchangeRate = getExchangeRate(currencyCode, dynamicExchangeRates);
-  const baseExchangeRate = getExchangeRate(baseCurrency, dynamicExchangeRates);
+  const regionRate = resolveExchangeRate(currencyCode, regionCode, dynamicExchangeRates, rateOptions);
+  const baseRate = resolveExchangeRate(baseCurrency, baseRegion, dynamicExchangeRates, rateOptions);
+  const maybeExchangeRate = regionRate?.rate;
+  const baseExchangeRate = baseRate?.rate;
 
   // Free (0) base price: skip all calculations and return 0 for every region
   // (free is free in any currency, so a missing rate doesn't matter here)
@@ -196,10 +297,11 @@ export function calculateRegionalPrice(
     };
   }
 
-  // Without both rates the price would silently be USD parity - flag the region instead
+  // No rate anywhere (live, store, fallback): never USD parity or a zero price;
+  // the region is left for a price set by hand
   if (maybeExchangeRate === undefined || baseExchangeRate === undefined) {
     const missing = maybeExchangeRate === undefined ? currencyCode : baseCurrency;
-    console.warn(`[Currency] No exchange rate for ${missing}; ${regionCode} not priced`);
+    console.warn(`[Currency] No exchange rate for ${missing}; ${regionCode} needs a manual price`);
     return {
       regionCode,
       currencyCode,
@@ -210,7 +312,7 @@ export function calculateRegionalPrice(
       exchangeRate: 0,
       adjustedUsdPrice: 0,
       error: 'MISSING_EXCHANGE_RATE',
-      errorMessage: `No exchange rate available for ${missing}`,
+      errorMessage: `No exchange rate for ${missing} in ${rateSourcesLabel(rateOptions)}: set this price by hand`,
     };
   }
   const exchangeRate = maybeExchangeRate;
@@ -365,7 +467,12 @@ export function calculateRegionalPrice(
 
   // No index minimum (board decision on PRI-179): the price is the index figure, then
   // rounding and snapping; the stores' own minimums apply.
-  const warnings: string[] = [...figureWarnings];
+  const warnings: string[] = [];
+  const regionRateWarning = rateWarning(regionCode, currencyCode, regionRate!, rateOptions);
+  if (regionRateWarning) warnings.push(regionRateWarning);
+  const baseRateWarning = baseCurrency === currencyCode ? undefined : rateWarning(regionCode, baseCurrency, baseRate!, rateOptions);
+  if (baseRateWarning) warnings.push(baseRateWarning);
+  warnings.push(...figureWarnings);
   if (usRelativeFigure !== undefined && (strategy === 'ppp' || strategy === 'bigmac' || strategy === 'netflix')) {
     const suspect = suspectFigureWarning(regionCode, strategy, usRelativeFigure);
     if (suspect) warnings.push(suspect);
@@ -382,6 +489,7 @@ export function calculateRegionalPrice(
     multiplier: effectiveMultiplier,
     multiplierSource,
     exchangeRate,
+    exchangeRateSource: regionRate!.source,
     adjustedUsdPrice,
     ...(warnings.length > 0 ? { warnings } : {}),
   };
@@ -399,7 +507,8 @@ export function calculateBulkPrices(
   dynamicExchangeRates?: DynamicExchangeRates, // Exchange rates from API
   baseCurrency: string = 'USD', // The currency of the basePrice
   baseRegion: string = 'US', // The region the basePrice is defined for
-  getTiersForCurrency?: GetTiersForCurrency // Optional tier ladder per currency (Apple)
+  getTiersForCurrency?: GetTiersForCurrency, // Optional tier ladder per currency (Apple)
+  rateOptions: ExchangeRateOptions = {} // The store's conversion and the order rates are looked up in
 ): CalculatedPrice[] {
   return regionCodes.map((regionCode) => {
     const customMultiplier = customMultipliers?.[regionCode];
@@ -414,7 +523,8 @@ export function calculateBulkPrices(
       dynamicExchangeRates,
       baseCurrency,
       baseRegion,
-      getTiersForCurrency
+      getTiersForCurrency,
+      rateOptions
     );
   });
 }
