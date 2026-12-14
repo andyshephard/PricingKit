@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { requireAppleAuth } from '@/middleware/auth';
 import { listSubscriptionPricePointsByTerritory, type TerritoryPricePoint } from '@/lib/apple-connect/price-points';
 import { appleErrorResponse, getAppleErrorMessage } from '../../../../_lib/error-response';
-import { alpha2ToAlpha3 } from '@/lib/apple-connect/territories';
+import { alpha2ToAlpha3, getCurrencyForTerritory } from '@/lib/apple-connect/territories';
+import { listTerritoryCurrencies } from '@/lib/apple-connect/territory-currencies';
 import { assertSubscriptionInApp } from '@/lib/apple-connect/ownership';
 import { appleInternalIdSchema, regionCodeSchema } from '@/lib/validation';
 import { executeWithRateLimit, RateLimitError } from '@/lib/utils/rate-limit';
@@ -25,8 +26,12 @@ const batchSchema = z.object({
 // POST /api/apple/subscriptions/[id]/price-points/batch
 // Resolves the closest Apple price point for each territory server-side, in
 // the currency the review priced it in: a territory Apple now bills in another
-// currency (or whose currency Apple didn't report) is skipped, never snapped
-// across currencies. The client compares each `tierPrice` with its review.
+// currency is skipped, never snapped across currencies. When the price points
+// come back without their territory's currency, it is taken from Apple's
+// territory list (GET /v1/territories, read at most once per request with the
+// run's budget), else PricingKit's territory table, else the review's own
+// currency, and the territory carries a warning naming the source
+// (`warnings` / `warningCodes`). The client compares each `tierPrice` with its review.
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -80,8 +85,54 @@ export async function POST(
         const skipped: string[] = [];
         // Why each skipped territory couldn't be resolved
         const skippedReasons: Record<string, string> = {};
-        // Machine-readable reason, where there is one (CURRENCY_MISMATCH, CURRENCY_UNKNOWN)
+        // Machine-readable reason, where there is one (CURRENCY_MISMATCH)
         const skippedCodes: Record<string, string> = {};
+        // Territories resolved with a caveat: whose currency came from elsewhere
+        const warnings: Record<string, string> = {};
+        // CURRENCY_FROM_APPLE_TERRITORY | CURRENCY_FROM_TERRITORY_TABLE | CURRENCY_FROM_REVIEW
+        const warningCodes: Record<string, string> = {};
+
+        // Apple's territory list, read once and only if a ladder lacks its currency.
+        // Auth failures abort the run; anything else (a spent budget included)
+        // falls back to the table.
+        let territoryCurrencies: Promise<Map<string, string> | null> | undefined;
+        const appleTerritoryCurrencies = () =>
+          (territoryCurrencies ??= listTerritoryCurrencies(connection, ctx).catch((error) => {
+            const status = getErrorStatus(error);
+            if (status === 401 || status === 403) throw error;
+            console.error('Error reading Apple territory currencies:', getAppleErrorMessage(error, 'failed'));
+            return null;
+          }));
+
+        const fillInCurrency = async (territoryCode: string, reviewCurrency: string) => {
+          const alpha3 = alpha2ToAlpha3(territoryCode) || territoryCode;
+          const unreported = `Apple didn't report ${territoryCode}'s currency with its price points`;
+          const fromApple = await appleTerritoryCurrencies();
+          const appleCurrency = fromApple?.get(alpha3);
+          if (appleCurrency) {
+            return {
+              currency: appleCurrency,
+              code: 'CURRENCY_FROM_APPLE_TERRITORY',
+              message: `${unreported}; priced in ${appleCurrency}, the currency Apple's territory list gives for ${territoryCode}`,
+            };
+          }
+          const tableCurrency = getCurrencyForTerritory(alpha3);
+          const appleSilence = fromApple
+            ? `Apple's territory list doesn't name ${territoryCode}`
+            : `its territory list couldn't be read`;
+          if (tableCurrency) {
+            return {
+              currency: tableCurrency,
+              code: 'CURRENCY_FROM_TERRITORY_TABLE',
+              message: `${unreported} and ${appleSilence}; priced in ${tableCurrency}, the currency PricingKit's territory table gives for ${territoryCode}`,
+            };
+          }
+          return {
+            currency: reviewCurrency,
+            code: 'CURRENCY_FROM_REVIEW',
+            message: `${unreported}, and neither Apple's territory list nor PricingKit's territory table names one; priced in ${reviewCurrency}, the review's currency`,
+          };
+        };
 
         const skip = (territoryCode: string, reason: string, code?: string) => {
           skipped.push(territoryCode);
@@ -136,10 +187,15 @@ export async function POST(
             skip(territoryCode, `No Apple price points available for ${territoryCode} (${currency})`);
             continue;
           }
-          const liveCurrency = pricePoints[0].currency;
+          let liveCurrency = pricePoints[0].currency;
+          let candidates = pricePoints;
+          let warning: { code: string; message: string } | undefined;
           if (!liveCurrency || pricePoints.some((pp) => pp.currency !== liveCurrency)) {
-            skip(territoryCode, `Apple didn't report the currency of ${territoryCode}'s price points`, 'CURRENCY_UNKNOWN');
-            continue;
+            const filled = await fillInCurrency(territoryCode, currency);
+            liveCurrency = filled.currency;
+            warning = filled;
+            // Never snap to a point Apple did label with another currency
+            candidates = pricePoints.filter((pp) => !pp.currency || pp.currency === liveCurrency);
           }
           if (liveCurrency !== currency) {
             skip(
@@ -150,7 +206,16 @@ export async function POST(
             continue;
           }
 
-          const closest = pricePoints.reduce((best, pp) => {
+          if (candidates.length === 0) {
+            skip(territoryCode, `No Apple price points available for ${territoryCode} (${currency})`);
+            continue;
+          }
+          if (warning) {
+            warnings[territoryCode] = warning.message;
+            warningCodes[territoryCode] = warning.code;
+          }
+
+          const closest = candidates.reduce((best, pp) => {
             const ppPrice = parseFloat(pp.customerPrice);
             const bestPrice = parseFloat(best.customerPrice);
             return Math.abs(ppPrice - targetPrice) < Math.abs(bestPrice - targetPrice)
@@ -166,7 +231,7 @@ export async function POST(
           };
         }
 
-        writer.done({ resolved, skipped, skippedReasons, skippedCodes });
+        writer.done({ resolved, skipped, skippedReasons, skippedCodes, warnings, warningCodes });
       } catch (error) {
         console.error('Error resolving subscription price points:', error);
 

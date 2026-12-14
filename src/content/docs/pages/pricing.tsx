@@ -355,7 +355,9 @@ export const plans: DocPage = {
           <p>
             The App Store subscription bulk pricing dialog prices each territory in the currency its current price is in (the built-in table only
             for a territory with no price yet). On Apply, a territory Apple now bills in another currency than the review is skipped with{' '}
-            <code>CURRENCY_MISMATCH</code>, and if any territory&apos;s live price point isn&apos;t exactly the price the review showed (another
+            <code>CURRENCY_MISMATCH</code>. If Apple&apos;s price points come back without their territory&apos;s currency, the territory isn&apos;t
+            skipped: PricingKit takes the currency from Apple&apos;s territory list, else its built-in territory table, else the review&apos;s
+            currency, and the Apply message warns naming the source. If any territory&apos;s live price point isn&apos;t exactly the price the review showed (another
             amount or currency), nothing is sent: deselect those territories and apply again. Reviewing again doesn&apos;t help, since the review
             takes its prices from the built-in price table, not Apple&apos;s live price points.
           </p>

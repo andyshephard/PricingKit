@@ -705,7 +705,7 @@ export function AppleSubscriptionBulkPricingModal({
       // Phase 1: Resolve price points server-side in a single request
       const territories: Record<string, TierTarget> = { ...snapshot.prices };
 
-      const { resolved, skipped, skippedReasons } = await resolveMutation.mutateAsync({
+      const { resolved, skipped, skippedReasons, warnings } = await resolveMutation.mutateAsync({
         subscriptionId: subscription.id,
         territories,
       });
@@ -751,9 +751,19 @@ export function AppleSubscriptionBulkPricingModal({
       });
 
       const successCount = Object.keys(resolved).length;
+      // Territories priced with a caveat (e.g. a currency Apple's price points didn't report)
+      const warned = Object.entries(warnings ?? {}).filter(([code]) => code in resolved);
+      const warningDetails = warned
+        .slice(0, 3)
+        .map(([code, message]) => `${code}: ${message}`)
+        .join('; ') + (warned.length > 3 ? ` and ${warned.length - 3} more` : '');
       if (skipCount > 0) {
         toast.warning(`Updated ${successCount} regions, ${skipCount} skipped`, {
-          description: skipDetails,
+          description: warned.length > 0 ? `${skipDetails}. Warnings: ${warningDetails}` : skipDetails,
+        });
+      } else if (warned.length > 0) {
+        toast.warning(`Updated ${successCount} regions, ${warned.length} with a warning`, {
+          description: warningDetails,
         });
       } else {
         toast.success(`Updated prices for ${successCount} regions`);
