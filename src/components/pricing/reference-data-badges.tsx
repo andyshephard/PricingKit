@@ -21,9 +21,9 @@ const SHORT: Record<ReferenceDataId, string> = {
   playPriceRanges: 'Play price ranges',
 };
 
-/** The data sets a strategy uses (exchange rates always; Apple tiers in Apple previews) */
-export function referenceDataFor(strategy: string, options: { appleTiers?: boolean } = {}): ReferenceDataId[] {
-  const index: ReferenceDataId[] = strategy === 'ppp' ? ['pppImf', 'ppp'] : strategy === 'bigmac' ? ['bigmac'] : strategy === 'netflix' ? ['netflix'] : [];
+/** The data sets a strategy uses (exchange rates always; Apple tiers in Apple previews; PPP when a custom table is filled from it) */
+export function referenceDataFor(strategy: string, options: { appleTiers?: boolean; pppFills?: boolean } = {}): ReferenceDataId[] {
+  const index: ReferenceDataId[] = strategy === 'ppp' || (strategy === 'custom' && options.pppFills) ? ['pppImf', 'ppp'] : strategy === 'bigmac' ? ['bigmac'] : strategy === 'netflix' ? ['netflix'] : [];
   return [...index, 'exchangeRates', 'fallbackExchangeRates', ...(options.appleTiers ? (['appleTiers'] as const) : [])];
 }
 

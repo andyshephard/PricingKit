@@ -50,6 +50,8 @@
 //   refuses a plan in which any territory would need subscribers' consent.
 // - "pppStaleness" (ppp strategy): cap (default; skip PPP data older than
 //   maxAgeYears) or inflate (carry it forward with the "cpi" ratios given).
+//   Also allowed on custom, for the territories it fills from PPP: inflate
+//   works the same; data cap would refuse is used anyway, with a warning.
 // - "freshness": maximum ages of the reference data (freshness.ts); stale
 //   data is a warning, or refuses the plan with "refuseStale".
 //
@@ -114,7 +116,7 @@ export interface StrategyTargets {
   exchangeRatesAsOf?: string;
   /** custom strategy: multiplier per territory, relative to the base territory (whose own defaults to 1) */
   multipliers?: Record<string, Decimal>;
-  /** ppp strategy: what to do with PPP data older than maxAgeYears */
+  /** ppp strategy (and custom's PPP fills): what to do with PPP data older than maxAgeYears */
   pppStaleness?: {
     mode?: 'cap' | 'inflate';
     maxAgeYears?: number;
@@ -225,7 +227,7 @@ const targetsSchema = z.discriminatedUnion('type', [
       } else if (t.multipliers) {
         ctx.addIssue({ code: 'custom', message: 'multipliers go with the custom strategy only', path: ['multipliers'] });
       }
-      if (t.pppStaleness && t.strategy !== 'ppp') ctx.addIssue({ code: 'custom', message: 'pppStaleness goes with the ppp strategy only', path: ['pppStaleness'] });
+      if (t.pppStaleness && t.strategy !== 'ppp' && t.strategy !== 'custom') ctx.addIssue({ code: 'custom', message: 'pppStaleness goes with the ppp strategy, or custom (for the territories it fills from PPP)', path: ['pppStaleness'] });
       if (t.exchangeRatesAsOf && !t.exchangeRates) ctx.addIssue({ code: 'custom', message: 'exchangeRatesAsOf goes with exchangeRates', path: ['exchangeRatesAsOf'] });
     }),
   z.object({ type: z.literal('fixed'), prices: z.record(territorySchema, specPriceSchema) }).strict(),
@@ -375,7 +377,7 @@ export interface SpecTargetResult {
   skipped: PlanSkip[];
   /** Strategy targets: the strategy's own notes per territory (e.g. a suspect index figure) */
   warnings?: Array<{ territory: string; message: string }>;
-  /** custom strategy: territories the table left out, filled with their PPP multiplier (static index, table units) */
+  /** custom strategy: territories the table left out and priced with their PPP multiplier (static index), shown in table units */
   filled?: Record<string, Decimal>;
 }
 
@@ -488,8 +490,23 @@ function strategyTargets(
   // PPP data older than the policy allows: skip (cap) or inflate by relative CPI
   const ppp = t.strategy === 'ppp' ? pppAdjustments(t, now) : undefined;
   const baseMultiplier = custom ? decimalToNumber(custom[t.base.territory] ?? '1') : 1;
-  // Territories the custom table leaves out are priced from their PPP multiplier (static index), never skipped
-  const filled = custom ? fillMissingMultipliers(custom, t.base.territory, wanted, (territory) => pppFillMultiplier(territory, t.base.territory)) : {};
+  // Territories the custom table leaves out are priced from their PPP multiplier (static index), never skipped.
+  // The spec's PPP staleness policy applies to them as to the ppp strategy: inflate by relative CPI, and data
+  // the cap policy would refuse is still used (no skips), with a warning saying so.
+  const fillStaleness = custom ? pppAdjustments(t, now) : undefined;
+  const fillNotes: Record<string, string> = {};
+  const filled = custom
+    ? fillMissingMultipliers(custom, t.base.territory, wanted, (territory) => {
+        const relative = pppFillMultiplier(territory, t.base.territory);
+        const adjustment = fillStaleness!(territory);
+        if (!adjustment.ok) {
+          fillNotes[territory] = `${adjustment.reason}; the PPP fill uses it anyway (no skips)`;
+          return relative;
+        }
+        if (adjustment.stale) fillNotes[territory] = `PPP fill: ${adjustment.note}`;
+        return relative * adjustment.factorRatio;
+      })
+    : {};
 
   for (const territory of [...new Set(wanted)].sort()) {
     const current = state.territories[territory];
@@ -500,8 +517,10 @@ function strategyTargets(
     }
     let customMultiplier: number | undefined;
     if (custom) {
-      const m = custom[territory] ?? filled[territory] ?? '1'; // only the base territory falls to 1
-      customMultiplier = decimalToNumber(m) / baseMultiplier;
+      // A filled territory is priced with its unclamped PPP ratio; only the base territory falls to 1
+      const fill = filled[territory];
+      customMultiplier = fill ? fill.relative : decimalToNumber(custom[territory] ?? '1') / baseMultiplier;
+      if (fill && fillNotes[territory]) warnings.push({ territory, message: fillNotes[territory] });
     }
     let dynamicPPP: DynamicPPPData | undefined;
     if (ppp) {
@@ -526,7 +545,7 @@ function strategyTargets(
     targets[territory] = { currency, amount: normalizeDecimal(decimalFromNumber(price.rawPrice, currencyScale(currency))) };
     for (const message of price.warnings ?? []) warnings.push({ territory, message });
   }
-  const usedFills = Object.fromEntries(Object.entries(filled).filter(([territory]) => territory in targets));
+  const usedFills = Object.fromEntries(Object.entries(filled).filter(([territory]) => territory in targets).map(([territory, fill]) => [territory, fill.table]));
   return { targets, skipped, ...(warnings.length > 0 ? { warnings } : {}), ...(Object.keys(usedFills).length > 0 ? { filled: usedFills } : {}) };
 }
 

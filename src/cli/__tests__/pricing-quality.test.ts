@@ -333,6 +333,23 @@ describe('reference data freshness', () => {
     expect(text.stdout).toMatch(/Reference data:\n\s+STALE PPP index \(World Bank PA\.NUS\.PPP, static\): as of 2024-12-31/);
   });
 
+  it("a custom table's PPP fills record the PPP index's age (a full table doesn't), and refuseStale applies to them", async () => {
+    const custom = (multipliers: object) => [{ product, targets: { type: 'strategy', strategy: 'custom', base: { territory: 'US', amount: '24.99' }, territories: ['DE', 'GB'], multipliers } }];
+    writeSpec(custom({ DE: '1.5' }));
+    const filled = parseChangeSet((await plan(appleEnv, ['--json'])).stdout);
+    expect(filled.skipped ?? []).toEqual([]);
+    expect(filled.dataFreshness?.map((f) => `${f.id}:${f.stale}`)).toContain('ppp:true');
+    expect(filled.warnings?.map((w) => w.message)).toEqual(
+      expect.arrayContaining([expect.stringMatching(/^Reference data: PPP index/), expect.stringMatching(/^GB: PPP data from \d{4} is \d+ years old .*the PPP fill uses it anyway/)])
+    );
+    writeSpec(custom({ DE: '1.5', GB: '1' }));
+    const full = parseChangeSet((await plan(appleEnv, ['--json'])).stdout);
+    expect(full.dataFreshness?.map((f) => f.id)).not.toContain('ppp');
+    writeSpec(custom({ DE: '1.5' }), { freshness: { refuseStale: true } });
+    const refused = await plan(appleEnv, ['--json']);
+    expect(JSON.parse(refused.stdout).error.code).toBe('STALE_REFERENCE_DATA');
+  });
+
   it('refuseStale stops the plan; larger limits and spec rates with a date pass', async () => {
     writeSpec(ppp(), { freshness: { refuseStale: true } });
     const refused = await plan(appleEnv, ['--json']);

@@ -115,30 +115,40 @@ export function relativeMultipliers(table: Record<string, Decimal>, baseTerritor
   return out;
 }
 
+/** A territory the custom table leaves out, filled from PPP */
+export interface FilledMultiplier {
+  /** The PPP multiplier relative to the base territory, unclamped: what the territory is priced with */
+  relative: number;
+  /** The same in the table's own units (x the table's base multiplier, 1 if absent), to 4 decimals: for display */
+  table: Decimal;
+  /** Whether `table` is a valid table entry (within [0.01, 10]), so it can be copied into the table */
+  copyable: boolean;
+}
+
 /**
- * Multipliers for the territories a custom table leaves out (the board's "no
- * skips" rule: a selected territory is never left unpriced, and never priced
- * at a silent 1.0). Each gets its PPP multiplier relative to the base
- * territory (`pppRelative`, e.g. pppFillMultiplier), expressed in the table's
- * own units (times the table's base multiplier, 1 if absent), to 4 decimals
- * and within [0.01, 10]. The base territory and territories in the table are
- * never filled. Keys are alpha-2, sorted.
+ * The territories a custom table leaves out (the board's "no skips" rule: a
+ * selected territory is never left unpriced, and never priced at a silent
+ * 1.0). Each gets its PPP multiplier relative to the base territory
+ * (`pppRelative`, e.g. pppFillMultiplier), used as it is (index figures are
+ * never clamped); the table-unit value is for display and copying only. The
+ * base territory and territories in the table are never filled. Keys are
+ * alpha-2, sorted.
  */
 export function fillMissingMultipliers(
   table: Record<string, Decimal>,
   baseTerritory: string,
   territories: string[],
   pppRelative: (territory: string) => number
-): Record<string, Decimal> {
+): Record<string, FilledMultiplier> {
   const baseMultiplier = Number(table[baseTerritory] ?? '1');
-  const min = Number(MIN_CUSTOM_MULTIPLIER);
-  const max = Number(MAX_CUSTOM_MULTIPLIER);
-  const filled: Record<string, Decimal> = {};
+  const filled: Record<string, FilledMultiplier> = {};
   for (const territory of [...new Set(territories)].sort()) {
     if (territory === baseTerritory || territory in table) continue;
-    const m = pppRelative(territory) * baseMultiplier;
-    if (!Number.isFinite(m) || m <= 0) continue;
-    filled[territory] = normalizeDecimal(decimalFromNumber(Math.min(max, Math.max(min, m)), 4));
+    const relative = pppRelative(territory);
+    if (!Number.isFinite(relative) || relative <= 0) continue;
+    const tableValue = decimalFromNumber(relative * baseMultiplier, 4);
+    const copyable = compareDecimal(tableValue, MIN_CUSTOM_MULTIPLIER) >= 0 && compareDecimal(tableValue, MAX_CUSTOM_MULTIPLIER) <= 0;
+    filled[territory] = { relative, table: tableValue, copyable };
   }
   return filled;
 }

@@ -15,8 +15,10 @@ export interface CustomPricing {
   regions: string[];
   /** Multiplier per region code (alpha-2 and alpha-3), relative to the base region; for calculateBulkPrices */
   relative: Record<string, number>;
-  /** Regions the table left out, filled from PPP: alpha-2 -> multiplier in table units */
+  /** Regions the table left out, filled from PPP: alpha-2 -> multiplier in table units (display) */
   filled: Record<string, string>;
+  /** The fills that are valid table entries (within [0.01, 10] in table units), for "Copy into the table" */
+  copyable: Record<string, string>;
   /** The note shown on a filled region (preview tooltip, review), undefined for the others */
   fillNote: (code: string) => string | undefined;
 }
@@ -32,21 +34,32 @@ export function customPricing(
   regions: string[],
   pppRelative: (code: string) => number
 ): CustomPricing {
-  if (!table) return { regions: [], relative: {}, filled: {}, fillNote: () => undefined };
+  if (!table) return { regions: [], relative: {}, filled: {}, copyable: {}, fillNote: () => undefined };
   const base = toAlpha2(baseRegion);
   const codeFor = new Map(regions.map((code) => [toAlpha2(code), code]));
-  const filled = fillMissingMultipliers(table, base, [...codeFor.keys()], (alpha2) => pppRelative(codeFor.get(alpha2) ?? alpha2));
+  const fills = fillMissingMultipliers(table, base, [...codeFor.keys()], (alpha2) => pppRelative(codeFor.get(alpha2) ?? alpha2));
   const relative: Record<string, number> = {};
-  for (const [alpha2, m] of Object.entries(relativeMultipliers({ ...filled, ...table }, base))) {
+  const set = (alpha2: string, m: number) => {
     relative[alpha2] = m;
     const alpha3 = alpha2ToAlpha3(alpha2);
     if (alpha3) relative[alpha3] = m;
+  };
+  for (const [alpha2, m] of Object.entries(relativeMultipliers(table, base))) set(alpha2, m);
+  // Filled regions are priced with the unclamped PPP ratio; the table-unit value is for display and copying
+  const filled: Record<string, string> = {};
+  const copyable: Record<string, string> = {};
+  for (const [alpha2, fill] of Object.entries(fills)) {
+    set(alpha2, fill.relative);
+    filled[alpha2] = fill.table;
+    if (fill.copyable) copyable[alpha2] = fill.table;
   }
   const fillNote = (code: string) => {
-    const m = filled[toAlpha2(code)];
-    return m === undefined ? undefined : `Not in your table: priced with its PPP multiplier (${m})`;
+    const alpha2 = toAlpha2(code);
+    const m = filled[alpha2];
+    if (m === undefined) return undefined;
+    return `Not in your table: priced with its PPP multiplier (${m})${alpha2 in copyable ? '' : '; outside the table range 0.01 to 10, so it can\'t be copied into the table'}`;
   };
-  return { regions, relative, filled, fillNote };
+  return { regions, relative, filled, copyable, fillNote };
 }
 
 /** The table text with the filled regions appended (as "XX=0.1234" lines, or CSV rows), so they can be edited */

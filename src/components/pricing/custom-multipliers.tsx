@@ -95,8 +95,11 @@ export function CustomMultipliersInput({ custom, baseRegion, pricing }: { custom
           <span>
             {filled.length} {filled.length === 1 ? 'territory is' : 'territories are'} not in your table and {filled.length === 1 ? 'is' : 'are'} priced with
             {filled.length === 1 ? ' its' : ' their'} PPP multiplier relative to {toAlpha2(baseRegion)} (marked &quot;PPP fill&quot;).
+            {filled.length > Object.keys(pricing!.copyable).length &&
+              ` ${filled.length - Object.keys(pricing!.copyable).length} fall outside the table range 0.01 to 10 in your table's units and are priced from PPP without being copied.`}
           </span>
-          <Button type="button" variant="outline" size="sm" onClick={() => custom.setText(appendFilledToTable(custom.text, pricing!.filled))}>
+          <Button type="button" variant="outline" size="sm" disabled={Object.keys(pricing!.copyable).length === 0}
+            onClick={() => custom.setText(appendFilledToTable(custom.text, pricing!.copyable))}>
             Copy into the table to edit
           </Button>
         </div>

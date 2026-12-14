@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { appendFilledToTable, customPricing } from '../custom-fill';
+import { referenceDataFor } from '../reference-data-badges';
 import { calculateBulkPrices, parseMultiplierText, pppFillMultiplier } from '@/lib/pricing';
 
 describe('custom strategy in the bulk modals: territories the table leaves out', () => {
@@ -38,6 +39,18 @@ describe('custom strategy in the bulk modals: territories the table leaves out',
     expect(pricing.filled).toEqual({ IN: '0.5' });
     expect(pricing.relative.IN).toBe(0.25);
     expect(pricing.relative.GB).toBe(0.9);
+  });
+
+  it('prices with the PPP ratio whatever the base multiplier; out-of-range table values are not copyable (review PRI-202)', () => {
+    const pricing = customPricing({ US: '0.05' }, 'US', ['US', 'IN', 'BR'], (code) => ({ IN: 0.15, BR: 0.5 })[code]!);
+    expect(pricing.relative.IN).toBe(0.15);
+    expect(pricing.relative.IND).toBe(0.15);
+    expect(pricing.filled).toEqual({ BR: '0.025', IN: '0.0075' });
+    expect(pricing.copyable).toEqual({ BR: '0.025' });
+    expect(pricing.fillNote('IN')).toMatch(/\(0\.0075\); outside the table range 0\.01 to 10, so it can't be copied/);
+    expect(pricing.fillNote('BR')).not.toMatch(/outside/);
+    expect(referenceDataFor('custom')).not.toContain('ppp');
+    expect(referenceDataFor('custom', { pppFills: true })).toEqual(expect.arrayContaining(['pppImf', 'ppp']));
   });
 
   it('prices nothing until a table has been read', () => {

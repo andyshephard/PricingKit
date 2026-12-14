@@ -1042,7 +1042,7 @@ export function AppleSubscriptionBulkPricingModal({
                 </div>
               </TooltipProvider>
               {strategy === 'custom' && <CustomMultipliersInput custom={custom} baseRegion={baseRegion} pricing={customPrices} />}
-            <ReferenceDataBadges entries={pppMetadata?.freshness} only={referenceDataFor(strategy, { appleTiers: true })} />
+            <ReferenceDataBadges entries={pppMetadata?.freshness} only={referenceDataFor(strategy, { pppFills: Object.keys(customPrices?.filled ?? {}).length > 0, appleTiers: true })} />
             </div>
 
             {/* Rounding mode */}
