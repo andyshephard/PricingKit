@@ -296,13 +296,23 @@ export class AppleAdapter implements PlatformAdapter {
       const candidates = byProceeds
         ? ladder.filter((p) => isDecimalString(p.proceeds)).map((p) => ({ ...p, customerPrice: normalizeDecimal(p.proceeds), price: normalizeDecimal(p.customerPrice) }))
         : ladder.map((p) => ({ ...p, customerPrice: normalizeDecimal(p.customerPrice), price: normalizeDecimal(p.customerPrice) }));
-      const snapped = snapToPricePoints(normalizeDecimal(target.amount), candidates, options.mode ?? 'nearest');
+      const mode = options.mode ?? 'nearest';
+      const amount = normalizeDecimal(target.amount);
+      // No point on the mode's side of the target (floor below the lowest point, ceil above the
+      // highest): use the nearest point the store has and say so, never skip the territory.
+      let snapped = snapToPricePoints(amount, candidates, mode);
+      const usedNearest = !snapped;
+      if (!snapped) snapped = snapToPricePoints(amount, candidates, 'nearest');
       if (!snapped) {
         result.unresolved[territory] = byProceeds
-          ? `No ${options.mode ?? 'nearest'} price point with proceeds of ${target.amount} ${target.currency}`
-          : `No ${options.mode ?? 'nearest'} price point for ${target.amount} ${target.currency}`;
+          ? `No Apple price points with readable proceeds for ${territory}`
+          : `No Apple price points for ${territory}`;
         continue;
       }
+      const side = mode === 'floor' ? 'at or below' : 'at or above';
+      const warning = usedNearest
+        ? `No price point ${byProceeds ? 'with proceeds ' : ''}${side} the target ${amount} ${target.currency}; used the nearest one, ${snapped.point.price}${byProceeds ? ` (proceeds ${snapped.point.customerPrice}, ` : ' ('}${snapped.deviation} from the target, ratio ${snapped.deviationRatio})`
+        : undefined;
       result.resolved[territory] = {
         currency: target.currency,
         amount: snapped.point.price,
@@ -312,6 +322,7 @@ export class AppleAdapter implements PlatformAdapter {
         target: normalizeDecimal(target.amount),
         deviation: snapped.deviation,
         deviationRatio: snapped.deviationRatio,
+        ...(warning ? { warning } : {}),
       };
     }
     return result;

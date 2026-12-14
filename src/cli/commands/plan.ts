@@ -102,6 +102,7 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
     if (entry.product.platform === 'google' && Object.keys(resolved.resolved).length > 0) checkedPlayRanges = true;
     for (const [territory, snapped] of Object.entries(resolved.resolved)) {
       let price = snapped;
+      if (price.warning) strategyWarnings.push({ product: entry.product, territory, message: price.warning });
       // Google Play's published range: below the minimum, the price is raised to it; above the maximum it stays. Both warn.
       if (entry.product.platform === 'google') {
         const range = checkPlayPriceRange(territory, price.currency, price.amount);
