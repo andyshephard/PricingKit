@@ -16,7 +16,20 @@ import { toApiError } from '@/lib/utils/api-error';
 import { GOOGLE_REFUSED_TOKEN_MESSAGE, googleRefusedTokenResponse, isGoogleRefusedToken } from '@/app/api/_lib/google-error';
 import { RequestBudget } from '@/lib/utils/request-budget';
 import { rejectCrossSite, readJsonBody, LARGE_BODY_LIMIT } from '@/lib/request-guard';
-import { amountInCurrency, fitPlayPriceRange, type PlayPriceRangeWarning } from '@/lib/pricing';
+import {
+  amountInCurrency,
+  convertAmount,
+  currencyScale,
+  decimalToMoney,
+  describeConversion,
+  fitPlayPriceRange,
+  moneyToDecimal,
+  roundDecimal,
+  type ConversionRates,
+  type Decimal,
+  type PlayPriceRangeWarning,
+} from '@/lib/pricing';
+import { conversionRates } from '@/lib/exchange-rates/conversion';
 import { currencyCodeSchema, googlePlayBasePlanIdSchema, googlePlaySkuSchema, regionCodeSchema } from '@/lib/validation';
 
 // POST /api/bulk: one operation (percentage, fixed price, round) on the
@@ -33,7 +46,8 @@ import { currencyCodeSchema, googlePlayBasePlanIdSchema, googlePlaySkuSchema, re
 //    is left alone and reported (PRICE_CHANGED / NOT_PREVIEWED).
 //
 // "fixed" sets one amount in one currency (`currency`); regions billed in
-// another currency are left alone, never converted.
+// another currency are left alone (OTHER_CURRENCY), except a region Play
+// moved to a new billing currency (below).
 //
 // The previewed prices are checked twice: against this request's read, and
 // again by the write helper against its own fresh read just before the PATCH
@@ -45,10 +59,18 @@ import { currencyCodeSchema, googlePlayBasePlanIdSchema, googlePlaySkuSchema, re
 // Play's live billing currency per region is read once per request (one
 // read-only price conversion). A region whose stored price is in a currency
 // Play no longer bills it in (AR: ARS -> USD) is flagged in the preview
-// (`currencyChanges`): a percentage or rounding of the old price would stay in
-// the old currency, so only a fixed price in the new currency prices it. An
-// item that keeps such a region in the old currency is refused up front
-// (REGION_CURRENCY_CHANGED), since Play refuses every write that sends it back.
+// (`currencyChanges`) and, when targeted, converted instead of skipped (board
+// decision 2026-12-14: never skip a region): the stored old-currency price
+// (or a fixed price given in the old currency) is converted into the new
+// currency at the day's rate (lib/exchange-rates/conversion.ts: the daily
+// snapshot or the operator key's cached rates, else the built-in fallback
+// rates), then the percentage or rounding is applied, and the region carries a
+// CURRENCY_CONVERTED warning naming both currencies, the rate and its source.
+// Rates are read only when a target region needs it, once per request. Only a
+// region with no rate for its currencies is left out (CURRENCY_CHANGED). An
+// item that keeps such a region in the old currency (not targeted, or no rate)
+// is refused up front (REGION_CURRENCY_CHANGED), since Play refuses every
+// write that sends it back.
 //
 // Each new price is checked against Google Play's published price range for
 // its region (lib/pricing/play-price-ranges.ts): below the minimum it is
@@ -71,8 +93,12 @@ type SkippedRegion = {
   code?: 'NO_PRICE' | 'OTHER_CURRENCY' | 'PRICE_CHANGED' | 'NOT_PREVIEWED' | 'CURRENCY_CHANGED';
 };
 
-/** A region that is written, with something to know about its new price */
-type RegionWarning = PlayPriceRangeWarning;
+/**
+ * A region that is written, with something to know about its new price: its
+ * range (PRI-184), or CURRENCY_CONVERTED (Play moved it to a new billing
+ * currency; the price was converted at the rate the message names)
+ */
+type RegionWarning = PlayPriceRangeWarning | { regionCode: string; code: 'CURRENCY_CONVERTED'; message: string };
 
 /** A region Play now bills in another currency than its stored price's */
 type CurrencyChange = {
@@ -172,12 +198,31 @@ function changedCurrency(regionCode: string, current: Money | undefined, live: L
 const billingNowIn = (regionCode: string, billedIn: string, current: Money) =>
   `${regionCode}: billing now in ${billedIn} (was ${formatMoney(current)})`;
 
+/** Money for an exact Decimal amount (at most 9 fraction digits) */
+function moneyOf(currencyCode: string, amount: Decimal): Money {
+  const { units, nanos } = decimalToMoney(roundDecimal(amount, 9, 'half-up'));
+  return { currencyCode, units, ...(nanos ? { nanos } : {}) };
+}
+
+/** A "fixed" operation's amount as an exact Decimal (validated by the schema) */
+function fixedAmount(operation: BulkOperation): Decimal | undefined {
+  if (operation.value === undefined || !operation.currency) return undefined;
+  const fixed = amountInCurrency(operation.value, operation.currency);
+  return 'error' in fixed ? undefined : fixed.amount;
+}
+
+/** Whether any target region's stored price is in a currency Play no longer bills it in */
+function needsConversion(prices: Record<string, Money | undefined>, targetRegions: string[], live: LiveRegions | undefined): boolean {
+  return targetRegions.some((regionCode) => changedCurrency(regionCode, prices[regionCode], live) !== undefined);
+}
+
 /** What the operation does to each target region of one product or base plan */
 function planRegions(
   prices: Record<string, Money | undefined>,
   targetRegions: string[],
   operation: BulkOperation,
-  live: LiveRegions | undefined
+  live: LiveRegions | undefined,
+  rates: ConversionRates[]
 ): RegionPlan {
   const plan: RegionPlan = { changes: [], skippedRegions: [], warnings: [] };
   /** Plans the new price, raised to Google's published minimum for the region when below it */
@@ -197,15 +242,39 @@ function planRegions(
       if (operation.type === 'fixed' && operation.currency === billedIn) {
         // A fixed price in the currency Play bills the region in now replaces the old currency's price
         change(regionCode, current, calculateNewPrice({ ...current, currencyCode: billedIn }, operation));
-      } else {
+        continue;
+      }
+      if (operation.type === 'fixed' && operation.currency !== current.currencyCode) {
+        // A fixed price in a third currency prices no region billed otherwise (as below)
+        plan.skippedRegions.push({ regionCode, reason: `${billingNowIn(regionCode, billedIn, current)}: a fixed price in ${operation.currency} doesn't price it. Set its price in ${billedIn}.`, code: 'OTHER_CURRENCY' });
+        continue;
+      }
+      // Convert into the new currency (the stored price, or a fixed price given in the old currency), then apply the operation
+      const fixed = operation.type === 'fixed';
+      const from = current.currencyCode;
+      const amount = fixed ? fixedAmount(operation) : moneyToDecimal(current.units, current.nanos);
+      const conversion = amount === undefined ? undefined : convertAmount(amount, from, billedIn, rates);
+      if (!conversion) {
         plan.skippedRegions.push({
           regionCode,
-          reason: `${billingNowIn(regionCode, billedIn, current)}: ${
-            operation.type === 'fixed' ? `a fixed price in ${operation.currency} can't price it` : `a ${operation.type === 'round' ? 'rounding' : 'percentage'} of the old price would stay in ${current.currencyCode}`
+          reason: `${billingNowIn(regionCode, billedIn, current)}: no exchange rate from ${from} to ${billedIn} was found to convert ${
+            fixed ? 'the fixed price' : 'the old price'
           }. Set its price in ${billedIn}.`,
           code: 'CURRENCY_CHANGED',
         });
+        continue;
       }
+      const computed = fixed
+        ? moneyOf(billedIn, roundDecimal(conversion.converted, currencyScale(billedIn), 'half-up'))
+        : calculateNewPrice(moneyOf(billedIn, conversion.converted), operation);
+      plan.warnings.push({
+        regionCode,
+        code: 'CURRENCY_CONVERTED',
+        message: `${billingNowIn(regionCode, billedIn, current)}; ${describeConversion(conversion)}${
+          fixed ? ', rounded to the currency' : `, then applied the ${operation.type === 'round' ? 'rounding' : 'percentage'}`
+        }`,
+      });
+      change(regionCode, current, computed);
       continue;
     }
     if (operation.type === 'fixed' && current.currencyCode !== operation.currency) {
@@ -345,6 +414,7 @@ export async function POST(request: NextRequest) {
     const seen = new Set<string>();
     const firstTime = (key: string) => (seen.has(key) ? false : (seen.add(key), true));
     const duplicates: DroppedDuplicate[] = [];
+    let ratesRead: Promise<ConversionRates[]> | undefined;
 
     /** Plans one product or base plan, writes it unless this is a dry run, and records the result */
     const run = async (
@@ -353,7 +423,9 @@ export async function POST(request: NextRequest) {
       prices: Record<string, Money | undefined>,
       write: (plan: RegionPlan) => Promise<unknown>
     ) => {
-      const planned = planRegions(prices, targetRegions, operation, live);
+      // Exchange rates are read only when a target region needs converting, at most once per request
+      const rates = needsConversion(prices, targetRegions, live) ? await (ratesRead ??= conversionRates()) : [];
+      const planned = planRegions(prices, targetRegions, operation, live, rates);
       const plan = dryRun ? planned : confirmedAgainst(planned, expectedPrices?.[key]);
       const changes = plan.changes.map(({ regionCode, oldPrice, newPrice }) => ({ regionCode, oldPrice, newPrice }));
       const skipped = {

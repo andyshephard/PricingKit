@@ -230,12 +230,23 @@ describe('plan', () => {
       expect(diff.stdout).toMatch(/AR: billing now in USD \(was ARS 9999\)/);
     });
 
+    it('converts a bare AR amount from ARS into USD, with a warning on the op naming both currencies and the rate', async () => {
+      const spec = writeSpec({ kind: PRICING_SPEC_KIND, schemaVersion: 1, app: { packageName: PKG }, products: [{ product: pro, targets: { type: 'fixed', prices: { GB: '27.99', AR: '14561.1' }, exchangeRates: { ARS: '1456.11' } } }] });
+      const r = await run(['plan', '--spec', spec, '--json'], { env: googleEnv, cwd: tmp.dir });
+      const plan = parseChangeSet(r.stdout);
+      expect(basePriceOps(plan).map((o) => o.target.territory)).toEqual(['AR', 'GB']);
+      const ar = basePriceOps(plan).find((o) => o.target.territory === 'AR')!;
+      expect(ar).toMatchObject({ before: { currency: 'ARS', amount: '9999' }, after: { currency: 'USD' } });
+      expect(plan.skipped ?? []).not.toContainEqual(expect.objectContaining({ territory: 'AR' }));
+      expect(plan.warnings).toContainEqual({ opId: ar.id, message: expect.stringMatching(/AR: billing now in USD \(was ARS 9999\); the fixed price 14561\.1 was read as ARS and converted ARS 14561\.1 to USD 10(\.00)? at 1 USD = 1456\.11 ARS \(the spec's exchangeRates\)/) });
+      expect(plan.dataFreshness).toContainEqual(expect.objectContaining({ id: 'exchangeRates' }));
+    });
+
     it('warns, naming AR, when a plan leaves it in the old currency', async () => {
-      const spec = writeSpec({ kind: PRICING_SPEC_KIND, schemaVersion: 1, app: { packageName: PKG }, products: [{ product: pro, targets: { type: 'fixed', prices: { GB: '27.99', AR: '4.99' } } }] });
+      const spec = writeSpec({ kind: PRICING_SPEC_KIND, schemaVersion: 1, app: { packageName: PKG }, products: [{ product: pro, targets: { type: 'fixed', prices: { GB: '27.99' } } }] });
       const r = await run(['plan', '--spec', spec, '--json'], { env: googleEnv, cwd: tmp.dir });
       const plan = parseChangeSet(r.stdout);
       expect(basePriceOps(plan).map((o) => o.target.territory)).toEqual(['GB']);
-      expect(plan.skipped).toContainEqual(expect.objectContaining({ territory: 'AR', reason: 'CURRENCY_MISMATCH' }));
       expect(plan.warnings).toContainEqual({ opId: '-', message: expect.stringMatching(/AR: billing now in USD \(was ARS 9999\)\. No price in USD is planned for it/) });
     });
   });

@@ -22,6 +22,7 @@
 // Framework-free: no network. Pure functions over dates passed in.
 
 import { PRICE_TIER_DATA_GENERATED_AT } from '../apple-connect/price-tier-meta';
+import { FALLBACK_EXCHANGE_RATES_AS_OF } from './indexes/exchange-rates';
 import { PRICE_INCREASE_RULES_RETRIEVED } from './price-increase';
 import { PLAY_PRICE_RANGES_PUBLISHED, PLAY_PRICE_RANGES_SOURCE_URL, PLAY_PRICE_RANGES_TRANSCRIBED } from './play-price-ranges';
 
@@ -108,8 +109,8 @@ export const REFERENCE_DATA: Record<Exclude<ReferenceDataId, 'exchangeRates' | '
   fallbackExchangeRates: {
     id: 'fallbackExchangeRates',
     label: 'Fallback exchange rates (static)',
-    source: 'src/lib/pricing/indexes/exchange-rates.ts (Open Exchange Rates, 2026-02-01)',
-    asOf: '2026-02-01',
+    source: `src/lib/pricing/indexes/exchange-rates.ts (Open Exchange Rates, ${FALLBACK_EXCHANGE_RATES_AS_OF})`,
+    asOf: FALLBACK_EXCHANGE_RATES_AS_OF,
   },
   appleTiers: {
     id: 'appleTiers',

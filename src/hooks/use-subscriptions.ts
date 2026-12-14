@@ -308,8 +308,12 @@ export interface BatchResolvedPricePoints {
   skipped: string[];
   /** Why each skipped territory couldn't be resolved */
   skippedReasons?: Record<string, string>;
-  /** CURRENCY_MISMATCH (Apple bills it in another currency than the review), CURRENCY_UNKNOWN */
+  /** CURRENCY_MISMATCH (Apple bills it in another currency and no exchange rate converts it), CURRENCY_UNKNOWN */
   skippedCodes?: Record<string, string>;
+  /** Resolved territories with something to know, e.g. the review's price converted into Apple's live currency */
+  warnings?: Record<string, string>;
+  /** CURRENCY_CONVERTED per territory in `warnings` */
+  warningCodes?: Record<string, string>;
 }
 
 export function useResolveAppleSubscriptionPricePoints() {

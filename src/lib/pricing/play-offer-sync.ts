@@ -33,6 +33,7 @@ import {
   type ManualActionCode,
   type PlanSkip,
 } from './changeset';
+import type { ConversionRates } from './currency-change';
 import type { Decimal } from './decimal';
 import { productKey, type AppRef, type ProductPriceState, type ProductRef } from './model';
 import { isOfferOp } from './offer-ops';
@@ -118,7 +119,7 @@ export type PlayRuleTarget = { rule: OfferRule; base: ProductPriceState; targets
  * or today's). Rules that can't price their offer, and rules without syncWithBase, are
  * left out (the planner reports them).
  */
-export function playRuleTargets(rules: OfferRule[], products: PlayRuleProduct[], bases?: Map<string, ProductPriceState>): PlayRuleTarget[] {
+export function playRuleTargets(rules: OfferRule[], products: PlayRuleProduct[], bases?: Map<string, ProductPriceState>, conversionRates?: ConversionRates[]): PlayRuleTarget[] {
   const out: PlayRuleTarget[] = [];
   for (const rule of rules) {
     if (rule.kind !== 'play.offer' || rule.pricing.type !== 'percentOfCurrent') continue;
@@ -131,7 +132,7 @@ export function playRuleTargets(rules: OfferRule[], products: PlayRuleProduct[],
     const phase = playRulePhase(rule, offer);
     if ('error' in phase) continue;
     const base = bases?.get(productKey(rule.product)) ?? data.base;
-    const targets = playPercentTargets({ pricing: pricingOf(rule), phase: offer.phases[phase.index], billingPeriod: data.billingPeriod, base, territories: ruleScope(rule, offer) });
+    const targets = playPercentTargets({ pricing: pricingOf(rule), phase: offer.phases[phase.index], billingPeriod: data.billingPeriod, base, territories: ruleScope(rule, offer), ...(conversionRates ? { conversionRates } : {}) });
     if (Object.keys(targets).length > 0) out.push({ rule, base, targets });
   }
   return out;
@@ -150,6 +151,8 @@ export interface PlanPlayOfferSyncInput {
   regionsVersion?: string;
   /** A base-price plan to ship with: offers are re-derived against its target prices and its ops go first */
   base?: ChangeSet;
+  /** Rates for regions Play moved to a new billing currency (default: the built-in fallback rates); pass the same to playRuleTargets */
+  conversionRates?: ConversionRates[];
   id?: string;
   createdAt?: string;
   description?: string;
@@ -251,6 +254,8 @@ export function planPlayOfferSync(input: PlanPlayOfferSyncInput): OfferSyncPlan 
       territories: scope,
       ...(input.snaps?.[playRuleKey(rule)] ? { snapped: input.snaps[playRuleKey(rule)] } : {}),
       ...(rule.deviationThreshold ? { deviationThreshold: rule.deviationThreshold } : {}),
+      // A region Play moved to a new currency is re-derived from the base price converted into it (CURRENCY_CONVERTED warning)
+      ...(input.conversionRates ? { conversionRates: input.conversionRates } : {}),
     });
     const derived: Record<string, PlayPhaseRegionPrice> = {};
     const tooLarge: string[] = [];
@@ -310,7 +315,7 @@ export function planPlayOfferSync(input: PlanPlayOfferSyncInput): OfferSyncPlan 
       const regions = [...new Set(stale.map((m) => m.region))];
       manual(
         'REGION_CURRENCY_CHANGED',
-        `Google Play bills ${listOf(regions)} in a new currency now, and the Play offer "${rule.key}" still prices ${regions.length > 1 ? 'them' : 'it'} in the old one: ${describePlayOfferCurrencyMismatches(stale)}. Play refuses any change to the offer until it has a price in the new currency there, so this plan doesn't change it. Re-price the base plan there in the new currency (pricingkit plan --spec with --rules, so the offer is derived from it), or give the offer a price in it with an offer plan spec.`,
+        `Google Play bills ${listOf(regions)} in a new currency now, and the Play offer "${rule.key}" still prices ${regions.length > 1 ? 'them' : 'it'} in the old one: ${describePlayOfferCurrencyMismatches(stale)}. Play refuses any change to the offer until it has a price in the new currency there, so this plan doesn't change it. Include ${regions.length > 1 ? 'them' : 'it'} in the rule's territories (sync then converts the base price into the new currency), re-price the base plan there in the new currency (pricingkit plan --spec with --rules, so the offer is derived from it), or give the offer a price in it with an offer plan spec.`,
         regions
       );
       continue;

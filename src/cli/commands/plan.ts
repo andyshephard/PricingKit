@@ -73,12 +73,15 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
   const noteInputs: PriceNoteProductInput[] = [];
   const now = new Date(createdAt);
   let checkedPlayRanges = false;
+  // Rates fixed / percentOfCurrent targets converted a moved territory's price with
+  const conversionData = new Set<'exchangeRates' | 'fallbackExchangeRates'>();
 
   for (const entry of spec.products) {
     const state = await reader.fetchState(entry.product);
     states.push(state);
-    const { targets: raw, skipped, warnings } = specTargets(entry, state, { now });
+    const { targets: raw, skipped, warnings, referenceData } = specTargets(entry, state, { now });
     unresolvedSkips.push(...skipped);
+    for (const id of referenceData ?? []) conversionData.add(id);
     for (const w of warnings ?? []) strategyWarnings.push({ product: entry.product, ...w });
 
     const measure = entry.measure ?? 'customerPrice';
@@ -180,7 +183,8 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
     }
   }
   const { notes: priceChanges, referenceData: noteData } = priceChangeNotesWithData(basePriceOps(changeSet), noteInputs, createdAt);
-  const dataFreshness = specFreshness(spec, states, now, checkedPlayRanges ? [...noteData, 'playPriceRanges'] : noteData);
+  const usedData = [...noteData, ...(checkedPlayRanges ? (['playPriceRanges'] as const) : []), ...(conversionData.has('fallbackExchangeRates') ? (['fallbackExchangeRates'] as const) : [])];
+  const dataFreshness = specFreshness(spec, states, now, usedData, conversionData.has('exchangeRates'));
   for (const f of dataFreshness) if (f.stale) warnings.push({ opId: '-', message: `Reference data: ${f.message}` });
   return {
     changeSet: {
@@ -200,14 +204,25 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
  * table, fallback rates for Play's migration check), plus Google Play's price
  * ranges when Play prices were checked against them, with their ages
  */
-export function specFreshness(spec: PricingSpec, states: ProductPriceState[], now: Date, noteData: Array<PriceChangeReferenceData | 'playPriceRanges'> = []): FreshnessEntry[] {
+export function specFreshness(
+  spec: PricingSpec,
+  states: ProductPriceState[],
+  now: Date,
+  noteData: Array<PriceChangeReferenceData | 'playPriceRanges'> = [],
+  /** A fixed / percentOfCurrent target converted a moved territory with the spec's own exchangeRates */
+  convertedWithSpecRates = false
+): FreshnessEntry[] {
   const maxAge = spec.freshness?.maxAgeDays ?? {};
   const entries = new Map<string, FreshnessEntry>();
   const add = (info: Parameters<typeof checkFreshness>[0]) => {
     if (!entries.has(info.id)) entries.set(info.id, checkFreshness(info, now, maxAge[info.id] ?? DEFAULT_MAX_AGE_DAYS[info.id]));
   };
   spec.products.forEach((entry, i) => {
-    if (entry.targets.type !== 'strategy') return;
+    if (entry.targets.type !== 'strategy') {
+      const t = entry.targets;
+      if (convertedWithSpecRates && t.exchangeRates) add({ id: 'exchangeRates', label: 'Exchange rates (spec)', ...(t.exchangeRatesAsOf ? { asOf: t.exchangeRatesAsOf } : {}) });
+      return;
+    }
     const t = entry.targets;
     for (const id of strategyReferenceData(t.strategy)) add(REFERENCE_DATA[id]);
     if (t.exchangeRates) add({ id: 'exchangeRates', label: 'Exchange rates (spec)', ...(t.exchangeRatesAsOf ? { asOf: t.exchangeRatesAsOf } : {}) });

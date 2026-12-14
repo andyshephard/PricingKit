@@ -2,6 +2,9 @@
 // Used only when dynamic rates from Open Exchange Rates API are unavailable
 // Last updated: 2026-02-01 from Open Exchange Rates API
 
+/** The date of FALLBACK_EXCHANGE_RATES (keep in step with REFERENCE_DATA.fallbackExchangeRates in freshness.ts) */
+export const FALLBACK_EXCHANGE_RATES_AS_OF = '2026-02-01';
+
 export const FALLBACK_EXCHANGE_RATES: Record<string, number> = {
   AED: 3.6725,
   AFN: 65,

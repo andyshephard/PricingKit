@@ -311,8 +311,12 @@ export const plans: DocPage = {
             </li>
             <li>
               <code>pricingkit plan</code> prices it in the new currency from a strategy, or from a fixed price that names the currency (
-              <code>{'{ "amount": "4.99", "currency": "USD" }'}</code>; a bare amount or <code>percentOfCurrent</code> is skipped with{' '}
-              <code>CURRENCY_MISMATCH</code>, since either would mean the old currency). The op goes from <code>9999 ARS</code> to{' '}
+              <code>{'{ "amount": "4.99", "currency": "USD" }'}</code>). A bare amount (or one in the old currency) is read as the old currency
+              and converted, and <code>percentOfCurrent</code> converts the old currency&apos;s price and then takes the percentage: both use the
+              target&apos;s own <code>exchangeRates</code> (units per US dollar, optional <code>exchangeRatesAsOf</code>) or else the built-in
+              fallback rates, and the op carries a warning naming both currencies and the rate, for example{' '}
+              <code>AR: billing now in USD (was ARS 9999); converted ARS 9999 to USD 6.8669 at 1 USD = 1456.11 ARS (built-in fallback rates of 2026-02-01), then took 110% of it</code>
+              . Only a region no rate table covers is still skipped (<code>CURRENCY_MISMATCH</code>). The op goes from <code>9999 ARS</code> to{' '}
               <code>4.99 USD</code>, <code>diff</code> shows <code>currency ARS -&gt; USD</code> and a warning naming the region, and{' '}
               <code>apply</code> writes it only with the plan&apos;s hash. A plan that leaves the region out warns that it still needs a price.
               Undo can&apos;t restore the old currency&apos;s price: the undo plan lists it as not reversible.
@@ -321,9 +325,13 @@ export const plans: DocPage = {
               The bulk pricing dialog on a product or base plan prices the region in the new currency from the base price and flags its row (
               <code>ARS → USD</code> in the change column); it won&apos;t open the review while the region is deselected. Chosen as the base
               region, it takes a base price in the new currency, and the dialog never prefills it with the old currency&apos;s price. The bulk update of
-              several products or subscriptions previews each such region (<code>AR: billing now in USD (was ARS 9999)</code>): a percentage or
-              rounding skips it (<code>CURRENCY_CHANGED</code>, either would stay in the old currency), a fixed price prices it only when given in the
-              new currency, and an item that would keep it in the old currency is left alone.
+              several products or subscriptions converts each such region: for a percentage or rounding, the stored old-currency price goes into the
+              new currency at the day&apos;s exchange rate (the daily snapshot or the operator&apos;s cached rates, else the built-in fallback rates)
+              and the change applies to that; a fixed price in the old currency is converted the same way. The preview and the results name both
+              currencies, the rate and its source (<code>CURRENCY_CONVERTED</code>), e.g.{' '}
+              <code>AR: billing now in USD (was ARS 9999); converted ARS 9999 to USD 6.8669 at 1 USD = 1456.11 ARS (built-in fallback rates of 2026-02-01)</code>
+              . Only a region no rate covers is skipped (<code>CURRENCY_CHANGED</code>), and an item that would keep a region in the old currency is
+              refused (<code>REGION_CURRENCY_CHANGED</code>), nothing written.
             </li>
             <li>
               Any other edit of that product or base plan (editor, bulk update, plan) is refused, by PricingKit or by Google Play, with{' '}
@@ -336,13 +344,15 @@ export const plans: DocPage = {
               moved on since planning.
             </li>
             <li>
-              Google Play offers follow the base plan. While the base plan still has the old currency&apos;s price, an offer plan can&apos;t price the
-              region with <code>fixed</code>, <code>play.absoluteDiscount</code> or <code>percentOfCurrent</code>: a new offer leaves it out (skipped
-              with <code>CURRENCY_MISMATCH</code>, naming the region), and a relative discount or free trial gets a warning. An existing offer that
-              still prices the region in the old currency can&apos;t be changed at all, because a change sends every region: the plan refuses it (
-              <code>REGION_CURRENCY_CHANGED</code>), and sync lists it as a <code>REGION_CURRENCY_CHANGED</code> manual action instead of an op.
-              Re-price the base plan in the new currency first (or in the same <code>plan --spec --rules</code> run, so the offer is derived from
-              it), then include the region in the offer. <code>apply</code> checks again before sending. Undo of an offer change that moved a region
+              Google Play offers follow the base plan. While the base plan still has the old currency&apos;s price, an offer plan or sync priced
+              with <code>fixed</code>, <code>play.absoluteDiscount</code> or <code>percentOfCurrent</code> converts it: the base plan&apos;s
+              old-currency price, and a <code>fixed</code> or <code>absoluteDiscount</code> amount given for the region (read as the old currency),
+              go into the new currency at the built-in fallback rates, and the region gets a <code>CURRENCY_CONVERTED</code> warning naming both
+              currencies and the rate. Only a region no rate covers is left out (<code>CURRENCY_MISMATCH</code>). A relative discount or free
+              trial gets a warning. An existing offer that still prices a region the plan or rule doesn&apos;t cover in the old currency can&apos;t
+              be changed, because a change sends every region: the plan refuses it (<code>REGION_CURRENCY_CHANGED</code>), and sync lists it as a{' '}
+              <code>REGION_CURRENCY_CHANGED</code> manual action instead of an op. Include the region in the offer&apos;s territories, or re-price
+              the base plan in the new currency first (or in the same <code>plan --spec --rules</code> run, so the offer is derived from it). <code>apply</code> checks again before sending. Undo of an offer change that moved a region
               to the new currency, or that replaced its old-currency price with a relative discount (which <code>apply</code> records in the run
               log), restores the other regions and keeps that region at its new price (listed in the undo plan), since Play refuses the old
               currency.
@@ -350,9 +360,11 @@ export const plans: DocPage = {
           </ul>
           <p>
             The App Store subscription bulk pricing dialog prices each territory in the currency its current price is in (the built-in table only
-            for a territory with no price yet). On Apply, a territory Apple now bills in another currency than the review is skipped with{' '}
-            <code>CURRENCY_MISMATCH</code>, and if any territory&apos;s live price point isn&apos;t exactly the price the review showed (another
-            amount or currency), nothing is sent: deselect those territories and apply again. Reviewing again doesn&apos;t help, since the review
+            for a territory with no price yet). On Apply, a territory Apple now bills in another currency than the review is converted: the
+            reviewed price goes into Apple&apos;s currency at the day&apos;s exchange rate (the built-in rates when live rates can&apos;t be read)
+            and snaps to Apple&apos;s nearest price point in it, and a warning after the update names both currencies and the rate. Only a
+            territory no rate covers is skipped (<code>CURRENCY_MISMATCH</code>). If any other territory&apos;s live price point isn&apos;t
+            exactly the price the review showed, nothing is sent: deselect those territories and apply again. Reviewing again doesn&apos;t help, since the review
             takes its prices from the built-in price table, not Apple&apos;s live price points.
           </p>
         </>

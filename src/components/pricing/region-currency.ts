@@ -63,16 +63,24 @@ interface BulkCurrencyChanges {
   id: string;
   basePlanId?: string;
   currencyChanges?: Array<{ regionCode: string; billedIn: string; storedPrice: string; priced: boolean }>;
+  /** The route's notes per region; CURRENCY_CONVERTED says how a region's price was converted (both currencies, rate, source) */
+  warnings?: ReadonlyArray<{ regionCode: string; code: string; message: string }>;
 }
 
-/** One line per item and currency-changed region of a /api/bulk preview: "premium / monthly · AR: billing now in USD (was ARS 9999), ..." */
+/**
+ * One line per item and currency-changed region of a /api/bulk preview:
+ * "premium / monthly · AR: billing now in USD (was ARS 9999); converted ARS
+ * 9999 to USD 6.87 at 1 USD = 1456.11 ARS (...), then applied the percentage"
+ */
 export function currencyChangeLines(preview: BulkCurrencyChanges[]): string[] {
   return preview.flatMap((r) =>
-    (r.currencyChanges ?? []).map(
-      (c) =>
-        `${r.basePlanId ? `${r.id} / ${r.basePlanId}` : r.id} · ${c.regionCode}: billing now in ${c.billedIn} (was ${c.storedPrice})${
-          c.priced ? `, priced in ${c.billedIn} by this update` : ', not priced in the new currency: item left alone'
-        }`
-    )
+    (r.currencyChanges ?? []).map((c) => {
+      const label = r.basePlanId ? `${r.id} / ${r.basePlanId}` : r.id;
+      const converted = c.priced ? r.warnings?.find((w) => w.regionCode === c.regionCode && w.code === 'CURRENCY_CONVERTED') : undefined;
+      if (converted) return `${label} · ${converted.message}`;
+      return `${label} · ${c.regionCode}: billing now in ${c.billedIn} (was ${c.storedPrice})${
+        c.priced ? `, priced in ${c.billedIn} by this update` : ', not priced in the new currency: item left alone'
+      }`;
+    })
   );
 }

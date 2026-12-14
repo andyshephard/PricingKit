@@ -30,7 +30,16 @@ describe('Google Play price ranges in the web bulk flows', () => {
   it('/api/bulk preview lines: the warnings of items that will be written', () => {
     expect(
       bulkPriceRangeLines([
-        { id: 'premium', basePlanId: 'monthly', success: true, warnings: [{ regionCode: 'US', code: 'RAISED_TO_STORE_MINIMUM', message: 'US: raised' }] },
+        {
+          id: 'premium',
+          basePlanId: 'monthly',
+          success: true,
+          warnings: [
+            { regionCode: 'US', code: 'RAISED_TO_STORE_MINIMUM', message: 'US: raised' },
+            // listed with the currency changes instead
+            { regionCode: 'AR', code: 'CURRENCY_CONVERTED', message: 'AR: converted' },
+          ],
+        },
         { id: 'coins', success: false, warnings: [{ regionCode: 'GB', code: 'ABOVE_STORE_MAXIMUM', message: 'GB: too high' }] },
       ])
     ).toEqual(['premium · monthly · US: raised']);

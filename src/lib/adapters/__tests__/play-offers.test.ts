@@ -519,18 +519,26 @@ describe('a region Play moved to a new billing currency (AR ARS -> USD)', () => 
     ['fixed', { type: 'fixed', prices: { US: '29.99', AR: '24999' } }],
     ['play.absoluteDiscount', { type: 'play.absoluteDiscount', amounts: { US: '10', AR: '10000' } }],
     ['percentOfCurrent', { type: 'percentOfCurrent', percent: '50', snap: 'nearest' }],
-  ] as const)('%s: a create leaves AR out, names it, and Play accepts the rest', async (_name, pricing) => {
+  ] as const)('%s: a create prices AR in USD from the base price converted at the built-in rate, with a warning, and Play accepts it', async (_name, pricing) => {
     const spec: OfferSpec = { ...fixedSpec({}), pricing: pricing as OfferSpec['pricing'] };
     const plan = await adapter().planOffers({ app, offers: [spec], createdAt: NOW });
     const op = plan.changeSet.ops[0] as PlayOfferOp;
     expect(op.kind).toBe('createOffer');
-    expect(Object.keys(op.after!.regions)).not.toContain('AR');
-    expect(plan.changeSet.skipped).toEqual(
-      expect.arrayContaining([expect.objectContaining({ territory: 'AR', reason: 'CURRENCY_MISMATCH', detail: expect.stringMatching(/AR: billing now in USD \(was ARS 49999\).*re-price the base plan in USD first/) })])
-    );
+    const ar = op.after!.phases[0].regions.AR;
+    expect(ar).toMatchObject({ currency: 'USD' });
+    expect((plan.changeSet.skipped ?? []).filter((s) => s.territory === 'AR')).toEqual([]);
+    expect(plan.entries[0].warnings.join('\n')).toMatch(/AR: AR: billing now in USD \(was ARS 49999\): converted ARS 49999 to USD 34\.\d+ at 1 USD = 1456\.1\d* ARS \(built-in fallback rates of \d{4}-\d{2}-\d{2}\)/);
     const run = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash });
     expect(run.status).toBe('completed');
   });
+
+  it('a rule amount for a moved region is read in the old currency and converted (fixed: ARS 24999 -> USD 17.17)', async () => {
+    const plan = await adapter().planOffers({ app, offers: [fixedSpec({ US: '29.99', AR: '24999' })], createdAt: NOW });
+    const op = plan.changeSet.ops[0] as PlayOfferOp;
+    expect(op.after!.phases[0].regions.AR).toEqual({ type: 'price', currency: 'USD', amount: '17.17' });
+    expect(plan.entries[0].warnings.join('\n')).toMatch(/the rule's price converted ARS 24999 to USD 17\.168\d* at 1 USD = 1456\.1\d* ARS .*rounded to USD 17\.17/);
+  });
+
 
   it('relative discounts carry no currency: AR stays in the create, with a warning naming it', async () => {
     const plan = await adapter().planOffers({ app, offers: [retentionSpec], createdAt: NOW });
@@ -543,7 +551,7 @@ describe('a region Play moved to a new billing currency (AR ARS -> USD)', () => 
     const plan = await adapter().planOffers({ app, offers: [fixedSpec({ US: '29.99' })], createdAt: NOW });
     expect(plan.changeSet.ops).toEqual([]);
     expect(plan.entries[0].refusals).toMatchObject([
-      { code: 'REGION_CURRENCY_CHANGED', message: expect.stringMatching(/AR: billing now in USD \(the offer has ARS 24999 in phase 1\).*Re-price the base plan/) },
+      { code: 'REGION_CURRENCY_CHANGED', message: expect.stringMatching(/AR: billing now in USD \(the offer has ARS 24999 in phase 1\).*Include AR in this spec's territories/) },
     ]);
   });
 
@@ -652,9 +660,20 @@ describe('a region Play moved to a new billing currency (AR ARS -> USD)', () => 
     expect(buildUndoChangeSet(plan.changeSet, run).ops).toHaveLength(1);
   });
 
-  it('sync: an offer still priced in ARS for AR becomes a manual action, not a doomed patch', async () => {
+  it('sync: an offer still priced in ARS for AR is re-priced in USD, converted at the built-in rate, with a warning', async () => {
     store.seed('annual', pricedOffer('annual-fixed', { US: ['USD', '39.99'], AR: ['ARS', '24999'] }));
     const r = rules([{ product: annual, kind: 'play.offer', key: 'annual-fixed', pricing: { type: 'fixed', prices: { US: '29.99', AR: '24999' } }, syncWithBase: true }]);
+    const sync = await adapter().planOfferSync({ rules: r, createdAt: NOW });
+    expect(sync.manualActions).toEqual([]);
+    expect((sync.changeSet.ops[0] as PlayOfferOp).after!.phases[0].regions.AR).toEqual({ type: 'price', currency: 'USD', amount: '17.17' });
+    expect(sync.entries[0].warnings.join('\n')).toMatch(/AR: billing now in USD \(was ARS 49999\).*1 USD = 1456\.1\d* ARS/);
+    const run = await applyChangeSet(sync.changeSet, { adapter: adapter(), confirm: changeSetHash(sync.changeSet) });
+    expect(run.status).toBe('completed');
+  });
+
+  it('sync: AR outside the rule\'s territories still priced in ARS becomes a manual action, not a doomed patch', async () => {
+    store.seed('annual', pricedOffer('annual-fixed', { US: ['USD', '39.99'], AR: ['ARS', '24999'] }));
+    const r = rules([{ product: annual, kind: 'play.offer', key: 'annual-fixed', pricing: { type: 'fixed', prices: { US: '29.99', AR: '24999' } }, territories: ['US'], syncWithBase: true }]);
     const sync = await adapter().planOfferSync({ rules: r, createdAt: NOW });
     expect(sync.changeSet.ops).toEqual([]);
     expect(sync.manualActions).toMatchObject([{ code: 'REGION_CURRENCY_CHANGED', territories: ['AR'], message: expect.stringMatching(/AR: billing now in USD \(the offer has ARS 24999 in phase 1\)/) }]);

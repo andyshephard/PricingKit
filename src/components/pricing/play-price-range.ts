@@ -38,7 +38,8 @@ export function bulkPriceRangeLines(
 ): string[] {
   return results.flatMap((r) => {
     const label = `${r.id}${r.basePlanId ? ` · ${r.basePlanId}` : ''}`;
-    return (r.success ? (r.warnings ?? []) : []).map((w) => `${label} · ${w.message}`);
+    // Only the range notes: currency conversions (CURRENCY_CONVERTED) are listed with the currency changes
+    return (r.success ? (r.warnings ?? []) : []).filter((w) => w.code === 'RAISED_TO_STORE_MINIMUM' || w.code === 'ABOVE_STORE_MAXIMUM').map((w) => `${label} · ${w.message}`);
   });
 }
 

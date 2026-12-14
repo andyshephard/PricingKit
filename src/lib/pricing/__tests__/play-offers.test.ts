@@ -12,6 +12,7 @@ import {
   parseChangeSet,
   parseRun,
   planPlayOfferChanges,
+  playPercentTargets,
   samePlayDuration,
   serializeRun,
   type ChangeSet,
@@ -203,6 +204,44 @@ describe('Play phase prices per region', () => {
     expect(weeks[0].ok).toBe(false);
     expect(samePlayDuration('P1W', 'P7D')).toBe(true);
     expect(samePlayDuration('P1Y', 'P12M')).toBe(true);
+  });
+
+  describe('a region Play moved to a new billing currency (AR ARS -> USD)', () => {
+    const moved: ProductPriceState = { ...base, territories: { AR: { territory: 'AR', currency: 'USD', current: { currency: 'ARS', amount: '50000' } } } };
+    const rates = [{ rates: { ARS: '1000' }, source: 'test rates' }];
+
+    it('prices percentOfCurrent from the base price converted at the given rate, and warns with both currencies and the rate', () => {
+      const pricing = { type: 'percentOfCurrent', percent: '50', snap: 'nearest' } as const;
+      expect(playPercentTargets({ pricing, phase, billingPeriod: 'P1Y', base: moved, territories: 'all', conversionRates: rates })).toEqual({ AR: { currency: 'USD', amount: '25' } });
+      const [row] = derivePlayPhasePrices({ pricing, phase, billingPeriod: 'P1Y', base: moved, territories: 'all', conversionRates: rates, snapped: { resolved: { AR: { currency: 'USD', amount: '24.99' } }, unresolved: {} } });
+      expect(row).toMatchObject({ ok: true, currency: 'USD', basePrice: '50', config: { type: 'price', currency: 'USD', amount: '24.99' } });
+      expect(row.flags).toEqual([
+        expect.objectContaining({ code: 'CURRENCY_CONVERTED', severity: 'warning', message: expect.stringMatching(/AR: billing now in USD \(was ARS 50000\): converted ARS 50000 to USD 50 at 1 USD = 1000 ARS \(test rates\)/) }),
+      ]);
+    });
+
+    it('reads a fixed price or amount off as written in the old currency and converts it', () => {
+      const [fixed] = derivePlayPhasePrices({ pricing: { type: 'fixed', prices: { AR: '24999' } }, phase, billingPeriod: 'P1Y', base: moved, territories: 'all', conversionRates: rates });
+      expect(fixed).toMatchObject({ ok: true, config: { type: 'price', currency: 'USD', amount: '25' } });
+      expect(fixed.flags.map((f) => f.message).join('\n')).toMatch(/the rule's price converted ARS 24999 to USD 24\.999 at 1 USD = 1000 ARS \(test rates\), rounded to USD 25/);
+      const [absolute] = derivePlayPhasePrices({ pricing: { type: 'play.absoluteDiscount', amounts: { AR: '10000' } }, phase, billingPeriod: 'P1Y', base: moved, territories: 'all', conversionRates: rates });
+      expect(absolute).toMatchObject({ ok: true, offerPrice: '40', config: { type: 'absoluteDiscount', currency: 'USD', amount: '10' } });
+    });
+
+    it('keeps the CURRENCY_MISMATCH error when no rate table has both currencies (never a rate of 1)', () => {
+      const pricing = { type: 'percentOfCurrent', percent: '50', snap: 'nearest' } as const;
+      const none = [{ rates: { EUR: '0.9' }, source: 'no ARS' }];
+      expect(playPercentTargets({ pricing, phase, billingPeriod: 'P1Y', base: moved, territories: 'all', conversionRates: none })).toEqual({});
+      const [row] = derivePlayPhasePrices({ pricing, phase, billingPeriod: 'P1Y', base: moved, territories: 'all', conversionRates: none });
+      expect(row.ok).toBe(false);
+      expect(row.flags[0]).toMatchObject({ code: 'CURRENCY_MISMATCH', severity: 'error', message: expect.stringMatching(/No exchange rate from ARS to USD/) });
+    });
+
+    it('relative discounts carry no amount: not converted, only the warning', () => {
+      const [row] = derivePlayPhasePrices({ pricing: { type: 'play.relativeDiscount', fraction: '0.5' }, phase, billingPeriod: 'P1Y', base: moved, territories: 'all', conversionRates: rates });
+      expect(row).toMatchObject({ ok: true, config: { type: 'relativeDiscount', fraction: '0.5' } });
+      expect(row.flags.map((f) => [f.code, f.severity])).toEqual([['CURRENCY_MISMATCH', 'warning']]);
+    });
   });
 });
 

@@ -705,14 +705,23 @@ export function AppleSubscriptionBulkPricingModal({
       // Phase 1: Resolve price points server-side in a single request
       const territories: Record<string, TierTarget> = { ...snapshot.prices };
 
-      const { resolved, skipped, skippedReasons } = await resolveMutation.mutateAsync({
+      const { resolved, skipped, skippedReasons, warnings, warningCodes } = await resolveMutation.mutateAsync({
         subscriptionId: subscription.id,
         territories,
       });
 
+      // Territories Apple now bills in another currency than reviewed: the
+      // server converted the reviewed price at the day's rate and snapped it;
+      // they are written with that warning, never left out
+      const converted = new Set(
+        Object.entries(warningCodes ?? {})
+          .filter(([territory, code]) => code === 'CURRENCY_CONVERTED' && territory in snapshot.prices)
+          .map(([territory]) => territory)
+      );
+
       // Write only the reviewed prices: if Apple's live ladder resolved any
-      // territory to another price or currency, send nothing at all
-      const mismatches = resolvedMismatches(snapshot.prices, resolved);
+      // other territory to another price or currency, send nothing at all
+      const mismatches = resolvedMismatches(snapshot.prices, resolved).filter((m) => !converted.has(m.territory));
       if (mismatches.length > 0) {
         toast.error(RESOLVED_MISMATCH_MESSAGE, {
           description:
@@ -751,6 +760,12 @@ export function AppleSubscriptionBulkPricingModal({
       });
 
       const successCount = Object.keys(resolved).length;
+      if (converted.size > 0) {
+        const notes = [...converted].map((territory) => warnings?.[territory] ?? territory);
+        toast.warning(`${converted.size} ${converted.size === 1 ? 'region was' : 'regions were'} converted into the currency Apple bills now`, {
+          description: notes.slice(0, 3).join('; ') + (notes.length > 3 ? ` and ${notes.length - 3} more` : ''),
+        });
+      }
       if (skipCount > 0) {
         toast.warning(`Updated ${successCount} regions, ${skipCount} skipped`, {
           description: skipDetails,

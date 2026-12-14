@@ -58,7 +58,7 @@
 
 import { z } from 'zod';
 import { appRefSchema, productRefSchema, type PlanSkip } from './changeset';
-import { compareDecimal, decimalFromNumber, decimalToNumber, divideDecimal, isDecimalString, multiplyDecimal, normalizeDecimal, type Decimal } from './decimal';
+import { compareDecimal, decimalFromNumber, decimalToNumber, divideDecimal, isDecimalString, multiplyDecimal, normalizeDecimal, roundDecimal, type Decimal } from './decimal';
 import { isCalendarDate, type AppRef, type ProductPriceState, type ProductRef } from './model';
 import type { ResolveTarget } from './adapter';
 import { currencyScale } from './rounding';
@@ -68,7 +68,16 @@ import type { TargetMeasure } from './adapter';
 import { DEFAULT_PPP_MAX_AGE_YEARS, pppStalenessAdjustment, REFERENCE_DATA, REFERENCE_DATA_IDS, type ReferenceDataId } from './freshness';
 import { getPricingIndexEntry } from './indexes/ppp';
 import { isLongerThanAYear } from './price-increase';
-import { describeCurrencyChange, territoryCurrencyChange } from './currency-change';
+import {
+  BUILT_IN_CONVERSION_RATES,
+  convertAmount,
+  describeConversion,
+  describeCurrencyChange,
+  territoryCurrencyChange,
+  type ConversionRates,
+  type CurrencyChange,
+  type CurrencyConversion,
+} from './currency-change';
 
 export const PRICING_SPEC_KIND = 'pricingkit.spec' as const;
 export const PRICING_SPEC_SCHEMA_VERSION = 1 as const;
@@ -76,11 +85,22 @@ export const PRICING_SPEC_SCHEMA_VERSION = 1 as const;
 /** A price in the territory's own currency. A bare amount takes the currency the territory is priced in now. */
 export type SpecPrice = Decimal | { amount: Decimal; currency: string };
 
+/**
+ * Rates for a territory the store moved to a new billing currency (fixed and
+ * percentOfCurrent targets): units of each currency per US dollar, over the
+ * built-in fallback rates for the currencies given.
+ */
+export interface SpecConversionRates {
+  exchangeRates?: Record<string, Decimal>;
+  /** The date of `exchangeRates` (YYYY-MM-DD) */
+  exchangeRatesAsOf?: string;
+}
+
 export type SpecTargets =
   /** These territories get exactly these prices (before snapping) */
-  | { type: 'fixed'; prices: Record<string, SpecPrice> }
+  | ({ type: 'fixed'; prices: Record<string, SpecPrice> } & SpecConversionRates)
   /** Each territory's current price times percent/100 ("110" = a 10% rise) */
-  | { type: 'percentOfCurrent'; percent: Decimal; territories?: 'all' | string[] }
+  | ({ type: 'percentOfCurrent'; percent: Decimal; territories?: 'all' | string[] } & SpecConversionRates)
   /** One base price spread to each territory by a pricing strategy (strategies.ts) */
   | StrategyTargets;
 
@@ -224,14 +244,25 @@ const targetsSchema = z.discriminatedUnion('type', [
       if (t.pppStaleness && t.strategy !== 'ppp') ctx.addIssue({ code: 'custom', message: 'pppStaleness goes with the ppp strategy only', path: ['pppStaleness'] });
       if (t.exchangeRatesAsOf && !t.exchangeRates) ctx.addIssue({ code: 'custom', message: 'exchangeRatesAsOf goes with exchangeRates', path: ['exchangeRatesAsOf'] });
     }),
-  z.object({ type: z.literal('fixed'), prices: z.record(territorySchema, specPriceSchema) }).strict(),
+  z
+    .object({
+      type: z.literal('fixed'),
+      prices: z.record(territorySchema, specPriceSchema),
+      exchangeRates: z.record(currencySchema, positiveDecimal).optional(),
+      exchangeRatesAsOf: dateSchema.optional(),
+    })
+    .strict()
+    .refine((t) => !t.exchangeRatesAsOf || t.exchangeRates, { message: 'exchangeRatesAsOf goes with exchangeRates', path: ['exchangeRatesAsOf'] }),
   z
     .object({
       type: z.literal('percentOfCurrent'),
       percent: decimalSchema,
       territories: z.union([z.literal('all'), z.array(territorySchema).min(1)]).optional(),
+      exchangeRates: z.record(currencySchema, positiveDecimal).optional(),
+      exchangeRatesAsOf: dateSchema.optional(),
     })
     .strict()
+    .refine((t) => !t.exchangeRatesAsOf || t.exchangeRates, { message: 'exchangeRatesAsOf goes with exchangeRates', path: ['exchangeRatesAsOf'] })
     // A malformed percent is already reported by decimalSchema; only range-check a real decimal
     .refine((t) => !isDecimalString(t.percent) || (compareDecimal(t.percent, '0') > 0 && compareDecimal(t.percent, '1000') <= 0), {
       message: 'percent must be above 0 and at most 1000',
@@ -373,8 +404,10 @@ export interface SpecTargetResult {
   targets: Record<string, ResolveTarget>;
   /** Territories the spec names that get no target, and why */
   skipped: PlanSkip[];
-  /** Strategy targets: the strategy's own notes per territory (e.g. a suspect index figure) */
+  /** Notes per territory: a strategy's own (e.g. a suspect index figure), or a currency conversion */
   warnings?: Array<{ territory: string; message: string }>;
+  /** Rates a fixed or percentOfCurrent target converted a moved territory's price with (for dataFreshness) */
+  referenceData?: Array<'exchangeRates' | 'fallbackExchangeRates'>;
 }
 
 /**
@@ -390,6 +423,30 @@ export function specTargets(entry: PricingSpecProduct, state: ProductPriceState,
   const skipped: PlanSkip[] = [];
   const skip = (territory: string, reason: PlanSkip['reason'], detail: string) => skipped.push({ product, territory, reason, detail });
 
+  if (entry.targets.type === 'strategy') return strategyTargets(entry.targets, state, skip, targets, skipped, options.now ?? new Date());
+
+  // A territory the store moved to a new billing currency is converted with the spec's rates, else the built-in ones
+  const specRates = entry.targets.exchangeRates;
+  const rateTables: ConversionRates[] = [
+    ...(specRates ? [{ rates: specRates, source: `the spec's exchangeRates${entry.targets.exchangeRatesAsOf ? ` of ${entry.targets.exchangeRatesAsOf}` : ''}` }] : []),
+    BUILT_IN_CONVERSION_RATES,
+  ];
+  const warnings: Array<{ territory: string; message: string }> = [];
+  const referenceData = new Set<'exchangeRates' | 'fallbackExchangeRates'>();
+  const converted = (conversion: CurrencyConversion) =>
+    referenceData.add(conversion.source === BUILT_IN_CONVERSION_RATES.source ? 'fallbackExchangeRates' : 'exchangeRates');
+  // Apple snaps to its ladder from the exact amount; Play takes the amount as given
+  const roundForTarget = (amount: Decimal, currency: string) =>
+    normalizeDecimal(product.platform === 'apple' ? amount : roundDecimal(amount, currencyScale(currency)));
+  // Warnings are keyed by territory (the plan prefixes it): "billing now in USD (was ARS 9999)"
+  const movedTo = (change: CurrencyChange) => describeCurrencyChange(change).slice(`${change.territory}: `.length);
+  const result = (): SpecTargetResult => ({
+    targets,
+    skipped,
+    ...(warnings.length > 0 ? { warnings } : {}),
+    ...(referenceData.size > 0 ? { referenceData: [...referenceData].sort() } : {}),
+  });
+
   if (entry.targets.type === 'fixed') {
     for (const territory of Object.keys(entry.targets.prices).sort()) {
       const price = entry.targets.prices[territory];
@@ -400,18 +457,23 @@ export function specTargets(entry: PricingSpecProduct, state: ProductPriceState,
         skip(territory, 'INVALID_TARGET', 'territory has no price yet, so its currency is unknown; give { "amount", "currency" }');
         continue;
       }
-      const change = typeof price === 'string' ? territoryCurrencyChange(state.territories[territory]) : undefined;
-      if (change) {
-        // A bare amount was probably written for the old currency: make the new one explicit
-        skip(territory, 'CURRENCY_MISMATCH', `${describeCurrencyChange(change)}; give { "amount", "currency": "${change.to}" } to price it in the new currency`);
+      const change = territoryCurrencyChange(state.territories[territory]);
+      // A bare amount (or one in the old currency) was written for the old currency: convert it into the new one
+      if (change && (typeof price === 'string' || price.currency === change.from)) {
+        const conversion = convertAmount(amount, change.from, change.to, rateTables);
+        if (!conversion) {
+          skip(territory, 'CURRENCY_MISMATCH', `${describeCurrencyChange(change)}; no exchange rate from ${change.from} to ${change.to}: give { "amount", "currency": "${change.to}" } or "exchangeRates"`);
+          continue;
+        }
+        converted(conversion);
+        targets[territory] = { currency: change.to, amount: roundForTarget(conversion.converted, change.to) };
+        warnings.push({ territory, message: `${movedTo(change)}; the fixed price ${amount} was read as ${change.from} and ${describeConversion(conversion)}` });
         continue;
       }
       targets[territory] = { currency, amount };
     }
-    return { targets, skipped };
+    return result();
   }
-
-  if (entry.targets.type === 'strategy') return strategyTargets(entry.targets, state, skip, targets, skipped, options.now ?? new Date());
 
   const { percent } = entry.targets;
   const wanted =
@@ -429,16 +491,23 @@ export function specTargets(entry: PricingSpecProduct, state: ProductPriceState,
       continue;
     }
     const change = territoryCurrencyChange(current);
+    let base = { currency: current.current.currency, amount: current.current.amount };
     if (change) {
-      // A percentage of a price in the old currency is no price in the new one
-      skip(territory, 'CURRENCY_MISMATCH', `${describeCurrencyChange(change)}; percentOfCurrent can't scale it: give a fixed price in ${change.to} or use a strategy`);
-      continue;
+      // A percentage of the old-currency price: convert that price into the new currency first
+      const conversion = convertAmount(change.current.amount, change.from, change.to, rateTables);
+      if (!conversion) {
+        skip(territory, 'CURRENCY_MISMATCH', `${describeCurrencyChange(change)}; no exchange rate from ${change.from} to ${change.to}: give "exchangeRates" or a fixed price in ${change.to}`);
+        continue;
+      }
+      converted(conversion);
+      base = { currency: change.to, amount: conversion.converted };
+      warnings.push({ territory, message: `${movedTo(change)}; ${describeConversion(conversion)}, then took ${normalizeDecimal(percent)}% of it` });
     }
-    const scaled = multiplyDecimal(current.current.amount, percent);
-    const scale = product.platform === 'apple' ? 8 : currencyScale(current.current.currency);
-    targets[territory] = { currency: current.current.currency, amount: normalizeDecimal(divideDecimal(scaled, '100', scale)) };
+    const scaled = multiplyDecimal(base.amount, percent);
+    const scale = product.platform === 'apple' ? 8 : currencyScale(base.currency);
+    targets[territory] = { currency: base.currency, amount: normalizeDecimal(divideDecimal(scaled, '100', scale)) };
   }
-  return { targets, skipped };
+  return result();
 }
 
 /**

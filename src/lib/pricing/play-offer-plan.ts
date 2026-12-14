@@ -33,7 +33,7 @@ import {
   subtractDecimal,
   type Decimal,
 } from './decimal';
-import { productKey, type AppRef, type ProductPriceState, type ProductRef } from './model';
+import { productKey, type AppRef, type ProductPriceState, type ProductRef, type TerritoryPriceState } from './model';
 import { DEFAULT_OFFER_DEVIATION_THRESHOLD, MAX_PERCENT_SCALE } from './offer-derivation';
 import type { OfferPlan, OfferPlanEntry, OfferRefusalCode } from './offer-plan';
 import type { OfferPricingRule, OfferSpec, PercentOfCurrentRule, StoreOffer } from './offers';
@@ -54,7 +54,16 @@ import {
   type PlayPhaseRegionPrice,
   type PlayTargeting,
 } from './play-offers';
-import { describeCurrencyChange, territoryCurrencyChange } from './currency-change';
+import {
+  BUILT_IN_CONVERSION_RATES,
+  convertAmount,
+  describeConversion,
+  describeCurrencyChange,
+  territoryCurrencyChange,
+  type ConversionRates,
+  type CurrencyChange,
+  type CurrencyConversion,
+} from './currency-change';
 import { currencyScale } from './rounding';
 import { deviationRatio } from './snap';
 
@@ -64,6 +73,7 @@ import { deviationRatio } from './snap';
 export type PlayFlagCode =
   | 'NO_CURRENT_PRICE'
   | 'CURRENCY_MISMATCH'
+  | 'CURRENCY_CONVERTED'
   | 'NO_PLAY_PRICE'
   | 'NOT_BELOW_CURRENT'
   | 'DISCOUNT_TOO_LARGE'
@@ -121,9 +131,28 @@ export interface PlayDerivationInput {
   /** percentOfCurrent: Play's price for each region's exact target (convertRegionPrices), and regions it couldn't price */
   snapped?: { resolved: Record<string, { currency: string; amount: Decimal }>; unresolved: Record<string, string> };
   deviationThreshold?: Decimal;
+  /**
+   * Rates for a region Play moved to a new billing currency (best first).
+   * Default: the built-in fallback rates (offer plans are made offline).
+   */
+  conversionRates?: ConversionRates[];
 }
 
 const TARGET_SCALE = 6;
+
+/**
+ * A region Play moved to a new billing currency whose base plan still has its
+ * old-currency price, with that price converted into the new currency so an
+ * offer can be priced there. Undefined when the region didn't move;
+ * `conversion` is absent when no rate table has both currencies (never a
+ * rate of 1).
+ */
+function movedBase(state: TerritoryPriceState | undefined, rates: ConversionRates[] | undefined): { moved: CurrencyChange; conversion?: CurrencyConversion } | undefined {
+  const moved = territoryCurrencyChange(state);
+  if (!moved) return undefined;
+  const conversion = convertAmount(moved.current.amount, moved.from, moved.to, rates ?? [BUILT_IN_CONVERSION_RATES]);
+  return { moved, ...(conversion ? { conversion } : {}) };
+}
 
 /** At most the currency's fraction digits (2, or 0 for JPY, KRW, ...) */
 function fitsCurrency(amount: Decimal, scale: number): boolean {
@@ -153,7 +182,7 @@ export function playRuleBasis(pricing: PlayPhasePricing): PercentOfCurrentRule['
  * the adapter to turn into a Play price. Regions without a base price are
  * left out (the derivation flags them).
  */
-export function playPercentTargets(input: Pick<PlayDerivationInput, 'pricing' | 'phase' | 'billingPeriod' | 'base' | 'territories'>): Record<string, { currency: string; amount: Decimal }> {
+export function playPercentTargets(input: Pick<PlayDerivationInput, 'pricing' | 'phase' | 'billingPeriod' | 'base' | 'territories' | 'conversionRates'>): Record<string, { currency: string; amount: Decimal }> {
   const pricing = input.pricing;
   if (pricing.type !== 'percentOfCurrent') return {};
   const factor = percentFactor(pricing, input.phase.duration, input.billingPeriod);
@@ -162,9 +191,11 @@ export function playPercentTargets(input: Pick<PlayDerivationInput, 'pricing' | 
   for (const region of playDerivationRegions(input)) {
     const current = input.base.territories[region]?.current;
     if (!current || input.base.territories[region]?.problems?.current) continue;
-    // Billed in a new currency now: no target in the old one (the derivation says why)
-    if (territoryCurrencyChange(input.base.territories[region])) continue;
-    out[region] = { currency: current.currency, amount: roundDecimal(exactTarget(current.amount, factor), currencyScale(current.currency) + 2) };
+    // Billed in a new currency now: the target comes from the base price converted into it (no rate: none; the derivation says why)
+    const moved = movedBase(input.base.territories[region], input.conversionRates);
+    if (moved && !moved.conversion) continue;
+    const base = moved?.conversion ? { currency: moved.moved.to, amount: moved.conversion.converted } : current;
+    out[region] = { currency: base.currency, amount: roundDecimal(exactTarget(base.amount, factor), currencyScale(base.currency) + 2) };
   }
   return out;
 }
@@ -206,8 +237,9 @@ export function playPricingProblem(pricing: PlayPhasePricing, phase: { duration:
 
 /**
  * Each region's price for one phase under `pricing`. Rows that can't be
- * priced carry error flags and no config; nothing is converted between
- * currencies.
+ * priced carry error flags and no config. The only conversion between
+ * currencies is for a region Play moved to a new billing currency (below,
+ * CURRENCY_CONVERTED warnings naming both currencies and the rate).
  */
 export function derivePlayPhasePrices(input: PlayDerivationInput): PlayPreviewRow[] {
   const { pricing, base } = input;
@@ -235,29 +267,69 @@ export function derivePlayPhasePrices(input: PlayDerivationInput): PlayPreviewRo
       row.flags.push(flag('NO_CURRENT_PRICE', 'error', state?.problems?.current ? `${region} base price can't be read: ${state.problems.current}` : `${region} has no base price, so the base plan isn't sold there`));
       return row;
     }
-    const current = normalizeDecimal(state.current.amount);
-    const currency = state.current.currency;
-    const scale = currencyScale(currency);
-    row.currency = currency;
-    row.basePrice = current;
+    let current = normalizeDecimal(state.current.amount);
+    let currency = state.current.currency;
     // The store moved the region to a new billing currency and the base plan
-    // still has its old-currency price: an amount in either currency would be
-    // a guess, and Play refuses the old one at the current regions version.
-    const moved = territoryCurrencyChange(state);
-    if (moved && pricing.type !== 'free' && pricing.type !== 'play.relativeDiscount') {
-      row.currency = moved.to;
+    // still has its old-currency price (Play refuses that currency at the
+    // current regions version). An offer with an amount (percentOfCurrent,
+    // fixed, amount off) is priced in the new currency from the base price
+    // converted at the rates given (default: the built-in fallback rates).
+    // A rule's fixed price or amount off for such a region was written
+    // against the old base price, so it is read in the old currency and
+    // converted with the same rates, rounded to the new currency's minor
+    // unit. Relative discounts and free trials carry no amount: they follow
+    // the base plan by themselves and only get a warning.
+    const moved = movedBase(state, input.conversionRates);
+    const hasAmount = pricing.type !== 'free' && pricing.type !== 'play.relativeDiscount';
+    if (moved && hasAmount && !moved.conversion) {
+      row.currency = moved.moved.to;
+      row.basePrice = current;
       row.flags.push(
         flag(
           'CURRENCY_MISMATCH',
           'error',
-          `${describeCurrencyChange(moved)}. The base plan has no ${moved.to} price yet, so the offer can't be priced here: re-price the base plan in ${moved.to} first (pricingkit plan with a ${moved.to} target for ${region}), then plan the offer again`
+          `${describeCurrencyChange(moved.moved)}. No exchange rate from ${moved.moved.from} to ${moved.moved.to}, so the offer can't be priced here: re-price the base plan in ${moved.moved.to} first (pricingkit plan with a ${moved.moved.to} target for ${region}), then plan the offer again`
         )
       );
       return row;
     }
-    if (moved) {
-      row.flags.push(flag('CURRENCY_MISMATCH', 'warning', `${describeCurrencyChange(moved)}. The base plan still has its ${moved.from} price; Play refuses other edits to the base plan until it has a ${moved.to} one (pricingkit plan)`));
+    const conversion = hasAmount ? moved?.conversion : undefined;
+    if (moved && conversion) {
+      current = conversion.converted;
+      currency = moved.moved.to;
+      row.flags.push(
+        flag(
+          'CURRENCY_CONVERTED',
+          'warning',
+          `${describeCurrencyChange(moved.moved)}: ${describeConversion(conversion)} to price the offer in ${currency}. The base plan keeps its ${moved.moved.from} price; Play refuses other edits to the base plan until it has a ${currency} one (pricingkit plan)`
+        )
+      );
+    } else if (moved) {
+      row.flags.push(flag('CURRENCY_MISMATCH', 'warning', `${describeCurrencyChange(moved.moved)}. The base plan still has its ${moved.moved.from} price; Play refuses other edits to the base plan until it has a ${moved.moved.to} one (pricingkit plan)`));
     }
+    const scale = currencyScale(currency);
+    row.currency = currency;
+    row.basePrice = conversion ? roundDecimal(current, scale + 2) : current;
+    /**
+     * A rule's fixed price or amount off for this region, in the offer's
+     * currency: when the region moved, read in the old currency (checked
+     * against its minor unit) and converted, rounded to the new one's.
+     * Undefined (with an error flag) when it has too many decimals.
+     */
+    const ruleAmount = (amount: Decimal, what: string): Decimal | undefined => {
+      const writtenIn = conversion && moved ? moved.moved.from : currency;
+      const writtenScale = currencyScale(writtenIn);
+      if (!fitsCurrency(amount, writtenScale)) {
+        row.flags.push(flag('INVALID_AMOUNT', 'error', `${amount} ${writtenIn} has more decimals than ${writtenIn} allows (${writtenScale})`));
+        return undefined;
+      }
+      if (!conversion || !moved) return normalizeDecimal(amount);
+      const converted = convertAmount(amount, moved.moved.from, moved.moved.to, input.conversionRates ?? [BUILT_IN_CONVERSION_RATES]);
+      if (!converted) return undefined; // unreachable: the same rates converted the base price
+      const rounded = roundDecimal(converted.converted, scale);
+      row.flags.push(flag('CURRENCY_CONVERTED', 'warning', `${region}: the rule's ${what} ${describeConversion(converted)}, rounded to ${currency} ${rounded}`));
+      return rounded;
+    };
     if (ratio) row.proratedBase = divideDecimal(multiplyDecimal(current, String(ratio.numerator)), String(ratio.denominator), TARGET_SCALE);
     else row.flags.push(flag('SPAN_NOT_COMPARABLE', 'warning', `A ${input.phase.duration} phase can't be compared with the ${input.billingPeriod} base price over the same time; the estimate is left out`));
 
@@ -277,16 +349,14 @@ export function derivePlayPhasePrices(input: PlayDerivationInput): PlayPreviewRo
         break;
       }
       case 'play.absoluteDiscount': {
-        const amount = pricing.amounts[region];
-        if (amount === undefined) {
+        const written = pricing.amounts[region];
+        if (written === undefined) {
           row.flags.push(flag('NO_AMOUNT', 'error', `The rule gives no amount off for ${region}`));
           return row;
         }
-        if (!fitsCurrency(amount, scale)) {
-          row.flags.push(flag('INVALID_AMOUNT', 'error', `${amount} ${currency} has more decimals than ${currency} allows (${scale})`));
-          return row;
-        }
-        row.config = { type: 'absoluteDiscount', currency, amount: normalizeDecimal(amount) };
+        const amount = ruleAmount(written, 'amount off');
+        if (amount === undefined) return row;
+        row.config = { type: 'absoluteDiscount', currency, amount };
         if (row.proratedBase !== null) {
           row.offerPrice = roundDecimal(subtractDecimal(row.proratedBase, amount), scale);
           row.estimated = true;
@@ -297,17 +367,15 @@ export function derivePlayPhasePrices(input: PlayDerivationInput): PlayPreviewRo
         break;
       }
       case 'fixed': {
-        const amount = pricing.prices[region];
-        if (amount === undefined) {
+        const written = pricing.prices[region];
+        if (written === undefined) {
           row.flags.push(flag('NO_AMOUNT', 'error', `The rule gives no price for ${region}`));
           return row;
         }
-        if (!fitsCurrency(amount, scale)) {
-          row.flags.push(flag('INVALID_AMOUNT', 'error', `${amount} ${currency} has more decimals than ${currency} allows (${scale})`));
-          return row;
-        }
-        row.config = { type: 'price', currency, amount: normalizeDecimal(amount) };
-        row.offerPrice = normalizeDecimal(amount);
+        const amount = ruleAmount(written, 'price');
+        if (amount === undefined) return row;
+        row.config = { type: 'price', currency, amount };
+        row.offerPrice = amount;
         break;
       }
       case 'percentOfCurrent': {
@@ -436,6 +504,8 @@ export interface PlayOfferPlanInput {
    */
   currentRegionsVersion?: string;
   deviationThreshold?: Decimal;
+  /** Rates for regions Play moved to a new billing currency (default: the built-in fallback rates); see derivePlayPhasePrices */
+  conversionRates?: ConversionRates[];
 }
 
 export interface PlanPlayOffersInput {
@@ -558,6 +628,7 @@ function planPlayOne(input: PlayOfferPlanInput): { entry: OfferPlanEntry; op?: O
     territories: spec.territories,
     ...(input.snapped ? { snapped: input.snapped } : {}),
     ...(spec.play?.deviationThreshold ?? input.deviationThreshold ? { deviationThreshold: spec.play?.deviationThreshold ?? input.deviationThreshold } : {}),
+    ...(input.conversionRates ? { conversionRates: input.conversionRates } : {}),
   });
   for (const row of rows) {
     for (const f of row.flags) if (f.severity === 'warning') entry.warnings.push(`${row.region}: ${f.message}`);
@@ -658,7 +729,7 @@ function planPlayOne(input: PlayOfferPlanInput): { entry: OfferPlanEntry; op?: O
     const regions = [...new Set(stale.map((m) => m.region))];
     return refuse(
       'REGION_CURRENCY_CHANGED',
-      `Google Play bills ${regions.join(', ')} in a new currency now, and the Play offer "${spec.id}" still prices ${regions.length > 1 ? 'them' : 'it'} in the old one: ${describePlayOfferCurrencyMismatches(stale)}. A change sends the whole offer, so Play would refuse it. Re-price the base plan in the new currency first (pricingkit plan), then include ${regions.join(', ')} in this spec's territories so the offer gets a price in it.`
+      `Google Play bills ${regions.join(', ')} in a new currency now, and the Play offer "${spec.id}" still prices ${regions.length > 1 ? 'them' : 'it'} in the old one: ${describePlayOfferCurrencyMismatches(stale)}. A change sends the whole offer, so Play would refuse it. Include ${regions.join(', ')} in this spec's territories so the offer gets a price in the new currency (converted from the base price), or re-price the base plan in it first (pricingkit plan).`
     );
   }
   const pricesOnly = sameTargeting(current.targeting, targeting) && added.length === 0 && removed.length === 0;
