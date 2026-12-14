@@ -434,7 +434,9 @@ export const plans: DocPage = {
             <code>percentOfCurrent</code> result below the country&apos;s minimum becomes the minimum, and for <code>play.absoluteDiscount</code>,
             where Google Play works the price out itself, the amount off is lowered so the estimated offer price is the minimum. The plan shows the
             raised price (or smaller amount off) with a <code>RAISED_TO_STORE_MINIMUM</code> warning, and that is what <code>pricingkit apply</code>{' '}
-            sends. If the minimum isn&apos;t below the base price over the phase, the country is skipped as not below the base price. Above the
+            sends. A <code>fixed</code> or <code>percentOfCurrent</code> price that isn&apos;t below the base price over the phase takes the highest
+            Play price below it, at least the minimum, with a warning; if the minimum itself isn&apos;t below the base price, the minimum is written
+            with a warning (Play may refuse it). An amount off that would leave less than the minimum is skipped as not below the base price. Above the
             maximum the price stays, with <code>ABOVE_STORE_MAXIMUM</code>. Relative discounts and free phases aren&apos;t checked. Apply never
             changes a planned price: a plan made before this check, or edited by hand, is sent as it is and the run notes each price outside the
             range (a <code>WARNING</code> on the op).

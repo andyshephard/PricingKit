@@ -12,8 +12,8 @@
 //                           differ from the rule, and flags regions where the
 //                           amount is no longer below the base price.
 //   fixed                 - fixed offer prices: sync re-writes them if they
-//                           differ and flags regions where the price is no
-//                           longer below the base.
+//                           differ; a price no longer below the base takes
+//                           the highest Play price below it, with a warning.
 //   percentOfCurrent      - absolute prices derived from the base price, so
 //                           they go out of step when it changes: sync
 //                           re-derives them against the new base (Play's own

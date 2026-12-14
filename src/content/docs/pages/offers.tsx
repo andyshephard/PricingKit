@@ -240,7 +240,10 @@ pricingkit apply play-plan.json --confirm <hash>`}
             base plan in months, or the reverse, needs <code>perPeriod</code>. <code>snap</code> has no effect on Play (it has no price ladder).
             Fixed prices, <code>percentOfCurrent</code> results and the price an absolute discount leaves are checked against{' '}
             <DocLink to="plans#google-play-price-ranges">Google Play&apos;s price ranges</DocLink>: below a country&apos;s minimum they are raised to
-            it (an absolute discount takes less off), with a warning.
+            it (an absolute discount takes less off), with a warning. A fixed price or <code>percentOfCurrent</code> result that isn&apos;t below the
+            base price over the phase takes the highest Play price below it instead (one cent, or the currency&apos;s smallest unit, under it, and at
+            least the country&apos;s minimum), with a warning naming the price asked for and the price used. If no such price exists, the price is
+            written as it is, with a warning that Play may refuse it. The region isn&apos;t skipped.
           </li>
           <li>
             <strong>Eligibility:</strong> <code>{'{ "type": "developerDetermined" }'}</code>,{' '}
@@ -390,8 +393,8 @@ pricingkit plan --spec pricing.json --rules offer-rules.json --out plan.json # b
               An offer that needs new prices but can&apos;t be re-priced (an offer code, a win-back or introductory offer, or one held for a scheduled
               base price) is a manual action, not an op: the plan can have no ops and <code>pricingkit plan</code> exits 2 (see{' '}
               <DocLink to="offers-in-step#manual-actions">Needs manual action</DocLink>). So is an App Store territory or Google Play region the rule
-              can&apos;t price (no readable base price, no price point or Play price for the target, price points in another currency, no price
-              point below the base): it keeps its offer price, is listed as skipped with the reason, and as a <code>RULE_NOT_APPLICABLE</code> manual
+              can&apos;t price (no readable base price, no price point or Play price for the target, price points in another currency, a Play
+              amount off the base no longer covers): it keeps its offer price, is listed as skipped with the reason, and as a <code>RULE_NOT_APPLICABLE</code> manual
               action naming it.
             </li>
             <li>
@@ -466,7 +469,7 @@ pricingkit plan --spec pricing.json --rules offer-rules.json --out plan.json # b
                 <>
                   <code>fixed</code>, <code>play.absoluteDiscount</code>
                 </>,
-                'Patched back to the rule; a region where they are no longer below the base price is left and listed. An absolute discount keeps the same amount off a new base price.',
+                'Patched back to the rule. A fixed price no longer below the base price takes the highest Play price below it, with a warning; an amount off the base no longer covers is left and listed. An absolute discount keeps the same amount off a new base price.',
               ],
             ]}
           />

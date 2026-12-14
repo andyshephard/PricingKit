@@ -456,18 +456,19 @@ describe('sync for each Play pricing type', () => {
     expect(store.writes()).toEqual([`PATCH ${PRODUCT}`, `PATCH ${PRODUCT}/basePlans/annual/offers/annual-half-price`]);
   });
 
-  it('fixed prices: re-written by sync when they differ from the rule, and flagged when no longer below the base', async () => {
+  it('fixed prices: re-written by sync when they differ from the rule, and priced below the base when no longer below it', async () => {
     store.seed('annual', pricedOffer('annual-fixed', { US: ['USD', '39.99'], GB: ['GBP', '29.99'] }));
     const fixed = (gb: string) =>
       rules([{ product: annual, kind: 'play.offer', key: 'annual-fixed', pricing: { type: 'fixed', prices: { US: '39.99', GB: gb } }, syncWithBase: true }]);
     expect((await adapter().planOfferSync({ rules: fixed('29.99'), createdAt: NOW })).entries[0].action).toBe('none');
     const sync = await adapter().planOfferSync({ rules: fixed('27.99'), createdAt: NOW });
     expect((sync.changeSet.ops[0] as PlayOfferOp).after!.phases[0].regions.GB).toEqual({ type: 'price', currency: 'GBP', amount: '27.99' });
-    // The base drops below the fixed price: that region keeps its price and is listed, not written
+    // The base drops below the fixed price: that region takes the highest Play price below the base, with a warning (PRI-227)
     store.setBasePrice('annual', 'US', '35.99');
     const lowered = await adapter().planOfferSync({ rules: fixed('29.99'), createdAt: NOW });
-    expect(lowered.changeSet.ops).toEqual([]);
-    expect(lowered.changeSet.skipped).toEqual(expect.arrayContaining([expect.objectContaining({ territory: 'US', reason: 'INVALID_TARGET', detail: expect.stringMatching(/not below the base price/) })]));
+    expect(lowered.changeSet.skipped ?? []).toEqual([]);
+    expect((lowered.changeSet.ops[0] as PlayOfferOp).after!.phases[0].regions.US).toEqual({ type: 'price', currency: 'USD', amount: '35.98' });
+    expect(lowered.entries[0].warnings).toEqual(expect.arrayContaining([expect.stringMatching(/^US: 39\.99 USD is not below the base price over the phase \(35\.99 USD\); used 35\.98 USD/)]));
   });
 
   it('absolute discount: keeps the amount off across base changes, re-written when the amount differs', async () => {
