@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  blockingMismatches,
   describeResolvedMismatch,
   isReviewStale,
   RESOLVED_MISMATCH_MESSAGE,
@@ -129,13 +130,38 @@ describe('resolvedMismatches: Apply writes only the reviewed App Store prices', 
   });
 });
 
+describe('blockingMismatches: only territories the server converted are written at another price than reviewed', () => {
+  const reviewed = { US: { targetPrice: 9.99, currency: 'USD' }, BG: { targetPrice: 9.99, currency: 'BGN' } };
+  // BG converted BGN -> EUR on the server and snapped to EUR 4.99
+  const converted = { pricePointId: 'b', tierPrice: 4.99, customerPrice: '4.99', currency: 'EUR' };
+
+  it("lets a CURRENCY_CONVERTED territory through", () => {
+    expect(blockingMismatches(reviewed, { US: { pricePointId: 'a', tierPrice: 9.99, customerPrice: '9.99', currency: 'USD' }, BG: converted }, { BG: 'CURRENCY_CONVERTED' })).toEqual([]);
+  });
+
+  it('still blocks a mismatch in a territory without the code', () => {
+    const m = blockingMismatches(reviewed, { US: { pricePointId: 'a', tierPrice: 10.49, customerPrice: '10.49', currency: 'USD' }, BG: converted }, { BG: 'CURRENCY_CONVERTED' });
+    expect(m.map((x) => x.territory)).toEqual(['US']);
+  });
+
+  it('exempts nothing for a CURRENCY_CONVERTED code on a territory the review never priced', () => {
+    const m = blockingMismatches({ US: reviewed.US }, { GB: { pricePointId: 'g', tierPrice: 7.99, customerPrice: '7.99', currency: 'GBP' } }, { GB: 'CURRENCY_CONVERTED' });
+    expect(m.map((x) => x.territory)).toEqual(['GB']);
+  });
+
+  it('exempts nothing for another warning code', () => {
+    expect(blockingMismatches(reviewed, { BG: converted }, { BG: 'CURRENCY_FROM_REVIEW' }).map((x) => x.territory)).toEqual(['BG']);
+    expect(blockingMismatches(reviewed, { BG: converted }, undefined).map((x) => x.territory)).toEqual(['BG']);
+  });
+});
+
 describe('App Store subscription dialog', () => {
   const source = readFileSync(join(__dirname, '../..', 'subscriptions/apple-subscription-bulk-pricing-modal.tsx'), 'utf8');
 
   it('executeApply sends no PATCH when a resolved price point differs from the review', () => {
     const start = source.indexOf('const executeApply = async () => {');
     const body = source.slice(start, source.indexOf('\n  };\n', start));
-    const check = body.indexOf('resolvedMismatches(snapshot.prices, resolved)');
+    const check = body.indexOf('blockingMismatches(snapshot.prices, resolved, warningCodes)');
     expect(check).toBeGreaterThan(body.indexOf('resolveMutation.mutateAsync'));
     expect(check).toBeLessThan(body.indexOf('updateMutation.mutateAsync'));
     const guard = body.indexOf('if (mismatches.length > 0) {', check);

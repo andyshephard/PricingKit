@@ -37,7 +37,7 @@ import {
   describeResolvedMismatch,
   isReviewStale,
   RESOLVED_MISMATCH_MESSAGE,
-  resolvedMismatches,
+  blockingMismatches,
   selectedTierTargets,
   STALE_REVIEW_MESSAGE,
   takeReviewSnapshot,
@@ -736,18 +736,11 @@ export function AppleSubscriptionBulkPricingModal({
         territories,
       });
 
-      // Territories Apple now bills in another currency than reviewed: the
-      // server converted the reviewed price at the day's rate and snapped it;
-      // they are written with that warning, never left out
-      const converted = new Set(
-        Object.entries(warningCodes ?? {})
-          .filter(([territory, code]) => code === 'CURRENCY_CONVERTED' && territory in snapshot.prices)
-          .map(([territory]) => territory)
-      );
-
       // Write only the reviewed prices: if Apple's live ladder resolved any
-      // other territory to another price or currency, send nothing at all
-      const mismatches = resolvedMismatches(snapshot.prices, resolved).filter((m) => !converted.has(m.territory));
+      // other territory to another price or currency, send nothing at all.
+      // Territories the server converted into Apple's live currency
+      // (CURRENCY_CONVERTED) are written with that warning, never left out.
+      const mismatches = blockingMismatches(snapshot.prices, resolved, warningCodes);
       if (mismatches.length > 0) {
         toast.error(RESOLVED_MISMATCH_MESSAGE, {
           description:
