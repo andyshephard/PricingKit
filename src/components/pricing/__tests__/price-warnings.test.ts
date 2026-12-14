@@ -18,6 +18,18 @@ describe('priceWarnings', () => {
     expect(priceWarnings(tr)).toEqual(['TR: PPP data from 2019 is older than the staleness limit; the price may be off if prices or the currency moved since.']);
   });
 
+  it("bulk modals price a stale live PPP figure from /api/ppp's cap policy with it, plus a note (no skips, PRI-211)", () => {
+    // The entry /api/ppp returns under ?pppStale=cap for a 2019 figure: the figure itself, flagged
+    const fresh = { TR: { pppMultiplier: 0.26, source: 'world-bank' as const, pppYear: 2029 } };
+    const stale = { TR: { ...fresh.TR, pppYear: 2019, pppStale: true } };
+    const [freshTr] = calculateBulkPrices(9.99, ['TR'], 'ppp', 'none', undefined, fresh, { TR: 'TRY' }, live);
+    const [staleTr] = calculateBulkPrices(9.99, ['TR'], 'ppp', 'none', undefined, stale, { TR: 'TRY' }, live);
+    expect(staleTr.error).toBeUndefined();
+    expect(staleTr.rawPrice).toBe(freshTr.rawPrice);
+    expect(staleTr.rawPrice).toBeGreaterThan(0);
+    expect(priceWarnings(staleTr)).toEqual([expect.stringMatching(/^TR: PPP data from 2019 is older than the staleness limit/)]);
+  });
+
   it('a price below the old index minimum is not raised, so there is no note (PRI-179)', () => {
     // direct: 0.10 USD -> 4.34 TRY (the old table's minimum was 19 TRY)
     const [tr] = calculateBulkPrices(0.1, ['TR'], 'direct', 'none', undefined, undefined, { TR: 'TRY' }, live);

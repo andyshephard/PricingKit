@@ -26,6 +26,34 @@ describe('convertFixedAmount', () => {
     // USD is 1 by definition, even when a table leaves it out
     expect(convertFixedAmount('1', 'USD', 'EUR', { EUR: 0.9 }, 'none')).toMatchObject({ amount: '0.9' });
   });
+
+  // PRI-203 (board rule, 2026-12-14): a converted non-zero price never becomes 0,
+  // and never jumps to a price ending far above the exact conversion
+  it('never turns a non-zero amount into 0: at least the currency\'s smallest unit, flagged', () => {
+    const idr = { USD: 1, IDR: 16000, JPY: 150, XOF: 600 };
+    expect(convertFixedAmount('50', 'IDR', 'USD', idr, 'none')).toEqual({ amount: '0.01', currency: 'USD', rate: 1 / 16000, adjustment: 'SMALLEST_UNIT' });
+    expect(convertFixedAmount('1', 'USD', 'JPY', { USD: 1, JPY: 0.001 }, 'none')).toMatchObject({ amount: '1', adjustment: 'SMALLEST_UNIT' });
+    // rounding to the decimals that stays non-zero is not an adjustment
+    expect(convertFixedAmount('100', 'IDR', 'USD', idr, 'none')).toEqual({ amount: '0.01', currency: 'USD', rate: 1 / 16000 });
+  });
+
+  it('uses a price ending only when the exact amount reaches the smallest one, else rounds up to the decimals', () => {
+    // USD 0.10 -> EUR 0.09: not EUR 0.99
+    expect(convertFixedAmount('0.10', 'USD', 'EUR', rates, 'nearest-99')).toEqual({ amount: '0.09', currency: 'EUR', rate: 0.9, adjustment: 'BELOW_PRICE_ENDING' });
+    expect(convertFixedAmount('0.10', 'USD', 'EUR', rates, 'round-up')).toMatchObject({ amount: '0.09', adjustment: 'BELOW_PRICE_ENDING' });
+    // JPY 1 -> USD 0.00667: one cent, not USD 0.99
+    expect(convertFixedAmount('1', 'JPY', 'USD', rates, 'nearest-99')).toMatchObject({ amount: '0.01', adjustment: 'BELOW_PRICE_ENDING' });
+    // rounded up, never down: USD 0.5 -> EUR 0.45, USD 0.51 -> EUR 0.459 -> 0.46
+    expect(convertFixedAmount('0.51', 'USD', 'EUR', rates, 'nearest-99')).toMatchObject({ amount: '0.46' });
+    // CFA francs: endings are multiples of 100, so XOF 60 stays 60
+    expect(convertFixedAmount('0.10', 'USD', 'XOF', rates, 'nearest-99')).toMatchObject({ amount: '60', adjustment: 'BELOW_PRICE_ENDING' });
+    // JPY's smallest ending is 1: JPY 1.5 is rounded as usual
+    expect(convertFixedAmount('0.01', 'USD', 'JPY', rates, 'nearest-99')).toEqual({ amount: '2', currency: 'JPY', rate: 150 });
+    // at or above the smallest ending, the ending is used (and may be below the amount)
+    expect(convertFixedAmount('1.10', 'USD', 'EUR', rates, 'nearest-99')).toEqual({ amount: '0.99', currency: 'EUR', rate: 0.9 });
+    expect(convertFixedAmount('0.17', 'USD', 'XOF', rates, 'round-up')).toEqual({ amount: '200', currency: 'XOF', rate: 600 });
+    expect(convertFixedAmount('999.5', 'JPY', 'JPY', { JPY: 150 }, 'round-up')).toMatchObject({ amount: '1009' });
+  });
 });
 
 describe('formatRate', () => {
