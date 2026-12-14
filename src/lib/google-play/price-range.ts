@@ -25,8 +25,12 @@ export const PLAY_PRICE_RANGES_URL = 'https://support.google.com/googleplay/andr
 
 const MAX_QUOTED = 300;
 const PRICE = /\bprices?\b/i;
+// A range word is required: a comparison alone ("less than", "above",
+// "exceeds") is also how Google words other price rules, e.g. "Offer phase
+// price must be less than the base plan price.", which aren't about the
+// region's range.
 const RANGE =
-  /\b(?:minimum|maximum|min|max|out of (?:the )?(?:allowed |valid |supported )?range|outside (?:of )?(?:the )?(?:allowed |valid |supported )?range|price range|too (?:low|high|small|large)|exceeds?|below|above|less than|greater than|more than)\b/i;
+  /\b(?:minimum|maximum|min|max|out of (?:the )?(?:allowed |valid |supported )?range|outside (?:of )?(?:the )?(?:allowed |valid |supported )?range|price range|too (?:low|high|small|large))\b/i;
 const REGION = /\b[Rr]egion(?:[ _]?[Cc]ode)?\b\W{0,3}([A-Z]{2})\b/;
 
 function quote(message: string): string {

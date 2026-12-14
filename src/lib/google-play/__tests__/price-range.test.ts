@@ -78,6 +78,11 @@ describe('explainPriceOutOfRange', () => {
     ['not about a price range', refusal('Price for region XX is required.')],
     ['a price range wording on another status', refusal('Price for region ID is below the minimum allowed price.', 409)],
     ['a range wording that is not about a price', refusal('Request size exceeds the maximum.')],
+    // A comparison alone is not a range: these are about other prices or rules
+    ['a comparison with another price', refusal('Offer phase price must be less than the base plan price.')],
+    ['a comparison with zero', refusal('Price must be greater than zero.')],
+    ['a comparison with the base price', refusal('The price for region ID is above the base plan price.')],
+    ['an exceeds comparison', refusal('Offer price exceeds the prorated base plan price.')],
     ['a plain Error', new Error('Price for region ID is below the minimum allowed price.')],
     ['an Apple error', new ApiError('Price for region ID is below the minimum allowed price.', { status: 400, platform: 'apple' })],
   ])('leaves other errors alone: %s', (_label, error) => {
