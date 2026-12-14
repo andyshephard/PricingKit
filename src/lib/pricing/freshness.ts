@@ -3,7 +3,8 @@
 // Strategy prices rest on static tables (PPP, Big Mac, Netflix indexes, the
 // fallback exchange rates) and, in the web app, on the static Apple tier
 // ladder; existing-subscriber notes on the App Store price increase
-// threshold table (and, for Play, the fallback rates). Each records the date it describes here; plans and the UI compare
+// threshold table (and, for Play, the fallback rates); Play price writes on
+// Google's published price ranges. Each records the date it describes here; plans and the UI compare
 // it with a maximum age and warn (or, if asked, refuse) when it is older.
 //
 // A stale PPP factor is the worst case: PPP conversion factors are annual
@@ -22,8 +23,9 @@
 
 import { PRICE_TIER_DATA_GENERATED_AT } from '../apple-connect/price-tier-meta';
 import { PRICE_INCREASE_RULES_RETRIEVED } from './price-increase';
+import { PLAY_PRICE_RANGES_PUBLISHED, PLAY_PRICE_RANGES_SOURCE_URL, PLAY_PRICE_RANGES_TRANSCRIBED } from './play-price-ranges';
 
-export const REFERENCE_DATA_IDS = ['ppp', 'pppImf', 'bigmac', 'netflix', 'fallbackExchangeRates', 'exchangeRates', 'appleTiers', 'priceIncreaseThresholds'] as const;
+export const REFERENCE_DATA_IDS = ['ppp', 'pppImf', 'bigmac', 'netflix', 'fallbackExchangeRates', 'exchangeRates', 'appleTiers', 'priceIncreaseThresholds', 'playPriceRanges'] as const;
 export type ReferenceDataId = (typeof REFERENCE_DATA_IDS)[number];
 
 export interface ReferenceDataInfo {
@@ -55,6 +57,8 @@ export const DEFAULT_MAX_AGE_DAYS: Record<ReferenceDataId, number> = {
   appleTiers: 180,
   // Apple: the thresholds "are subject to change based on changes in tax or foreign exchange rates"
   priceIncreaseThresholds: 180,
+  // Google re-prices ranges with currency and tax changes; the page is versioned by publication date
+  playPriceRanges: 180,
 };
 
 /** The static tables built into PricingKit, and their dates */
@@ -119,6 +123,13 @@ export const REFERENCE_DATA: Record<Exclude<ReferenceDataId, 'exchangeRates' | '
     source: 'src/lib/pricing/price-increase.ts APPLE_PRICE_INCREASE_THRESHOLDS (transcribed from Apple\'s page)',
     asOf: PRICE_INCREASE_RULES_RETRIEVED,
   },
+  playPriceRanges: {
+    id: 'playPriceRanges',
+    label: 'Google Play price ranges (static)',
+    source: `src/lib/pricing/play-price-ranges.ts PLAY_PRICE_RANGE_ROWS (transcribed from ${PLAY_PRICE_RANGES_SOURCE_URL})`,
+    asOf: PLAY_PRICE_RANGES_TRANSCRIBED,
+    caveat: `transcribed by hand from the version Google dates ${PLAY_PRICE_RANGES_PUBLISHED}`,
+  },
 };
 
 export interface FreshnessEntry {
@@ -160,7 +171,7 @@ export function checkFreshness(
 }
 
 /** The reference data a strategy reads, besides exchange rates */
-export function strategyReferenceData(strategy: string): Array<Exclude<ReferenceDataId, 'exchangeRates' | 'pppImf' | 'fallbackExchangeRates' | 'appleTiers' | 'priceIncreaseThresholds'>> {
+export function strategyReferenceData(strategy: string): Array<Exclude<ReferenceDataId, 'exchangeRates' | 'pppImf' | 'fallbackExchangeRates' | 'appleTiers' | 'priceIncreaseThresholds' | 'playPriceRanges'>> {
   if (strategy === 'ppp') return ['ppp'];
   if (strategy === 'bigmac') return ['bigmac'];
   if (strategy === 'netflix') return ['netflix'];

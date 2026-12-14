@@ -2,7 +2,8 @@ import { googlePlayFetch } from './client';
 import { ApiError } from '../utils/api-error';
 import { assertExpectedPrices } from './expected-prices';
 import { assertRegionCurrencies, fetchLiveRegions, type LiveRegions } from './region-currencies';
-import { explainPlayPriceRefusal } from './price-range';
+import { explainPlayPriceRefusal, fitChangedPlayPrices } from './price-range';
+import type { PlayPriceRangeWarning } from '../pricing/play-price-ranges';
 import type { RequestContext } from '../utils/request-budget';
 import type { TokenSource } from '../token-source';
 import type {
@@ -36,6 +37,8 @@ export interface RegionsVersionOptions {
   expected?: Record<string, Money | null>;
   /** Play's current regions version and region currencies, if the caller already read them (else one price conversion) */
   liveRegions?: LiveRegions;
+  /** updateBasePlanPrices, given (edit routes): changed prices below Google's published minimum are raised to it, and the notes are pushed here */
+  priceRangeWarnings?: PlayPriceRangeWarning[];
 }
 
 /**
@@ -198,7 +201,7 @@ export async function updateBasePlanPrices(
   packageName: string,
   productId: string,
   basePlanId: string,
-  regionalConfigs: RegionalBasePlanConfig[],
+  requestedConfigs: RegionalBasePlanConfig[],
   ctx: RequestContext = {},
   options: RegionsVersionOptions = {}
 ): Promise<BasePlan> {
@@ -211,7 +214,13 @@ export async function updateBasePlanPrices(
   if (!basePlan) {
     throw notFound(`Base plan ${basePlanId} not found in subscription ${productId}`);
   }
-  assertExpectedPrices(Object.fromEntries((basePlan.regionalConfigs || []).map((c) => [c.regionCode, c.price])), options.expected);
+  const currentPrices = Object.fromEntries((basePlan.regionalConfigs || []).map((c) => [c.regionCode, c.price]));
+  assertExpectedPrices(currentPrices, options.expected);
+  let regionalConfigs = requestedConfigs;
+  if (options.priceRangeWarnings) {
+    const fitted = fitChangedPlayPrices(Object.fromEntries(requestedConfigs.map((c) => [c.regionCode, c.price])), currentPrices, options.priceRangeWarnings);
+    regionalConfigs = requestedConfigs.map((c) => ({ ...c, price: fitted[c.regionCode] }));
+  }
 
   // Change only the regions the caller passed in. Existing regions keep their
   // position, availability and any other fields; regions not in the request

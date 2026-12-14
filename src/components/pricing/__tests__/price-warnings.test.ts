@@ -56,7 +56,8 @@ describe('bulk pricing modals', () => {
 
   it.each(modals)('%s shows each preview row\'s price warnings', (file) => {
     const source = readFileSync(path.join(process.cwd(), file), 'utf8');
-    expect(source).toMatch(/<RegionPriceWarnings warnings=\{priceWarnings\((calculated|preview)\)\} \/>/);
+    // Google Play modals add the published price range notes (playPriceRangeWarnings)
+    expect(source).toMatch(/<RegionPriceWarnings warnings=\{(?:\[\.\.\.)?priceWarnings\((calculated|preview)\)(?:, \.\.\.(?:\(platform === 'google' \? )?playPriceRangeWarnings\(calculated\)(?: : \[\]\))?\])?\} \/>/);
   });
 
   it('the App Store subscription modal carries the warnings into its preview rows', () => {

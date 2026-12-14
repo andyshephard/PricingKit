@@ -9,6 +9,7 @@ import {
 } from '@/lib/google-play/subscriptions';
 import { GOOGLE_PRICING_WRITE_DENIED_ERROR } from '@/lib/google-play/errors';
 import { toApiError } from '@/lib/utils/api-error';
+import type { PlayPriceRangeWarning } from '@/lib/pricing/play-price-ranges';
 import {
   validateAndDecodeSku,
   ValidationError,
@@ -158,15 +159,19 @@ export async function PATCH(
       );
     }
 
+    // A changed price below Google Play's published minimum is raised to it; the notes go back as `warnings`
+    const warnings: PlayPriceRangeWarning[] = [];
     const updatedBasePlan = await updateBasePlanPrices(
       tokens,
       auth.packageName,
       productId,
       result.data.basePlanId,
-      result.data.regionalConfigs
+      result.data.regionalConfigs,
+      {},
+      { priceRangeWarnings: warnings }
     );
 
-    return NextResponse.json({ basePlan: updatedBasePlan });
+    return NextResponse.json({ basePlan: updatedBasePlan, ...(warnings.length > 0 ? { warnings } : {}) });
   } catch (error: unknown) {
     console.error('Subscription update error:', error);
     const refused = googleRefusedTokenResponse(error);

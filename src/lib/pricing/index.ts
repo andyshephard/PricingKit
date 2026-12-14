@@ -30,6 +30,7 @@ export * from './spec';
 export * from './freshness';
 export * from './ppp-sources';
 export * from './price-increase';
+export * from './play-price-ranges';
 export * from './price-notes';
 export * from './multipliers';
 export * from './prices-csv';

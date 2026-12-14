@@ -64,7 +64,7 @@ describe('explainPriceOutOfRange', () => {
     expect(text).toMatch(/^PRICE_OUT_OF_RANGE: Google Play refused the price for ID as outside the range it accepts there\./);
     expect(text).toContain(`Google said: "${message}"`);
     expect(text).toContain(PLAY_PRICE_RANGES_URL);
-    expect(text).toMatch(/PricingKit doesn't check Play's price ranges before sending/);
+    expect(text).toMatch(/PricingKit checks prices against Google's published ranges \(the version dated 2026-09-28; /);
   });
 
   it('still explains a refusal that names no region', () => {
@@ -111,18 +111,74 @@ describe('explainPlayPriceRefusal', () => {
 
 describe("Google's out-of-range refusal on a write", () => {
   it('base plan price edit: PRICE_OUT_OF_RANGE naming the region', async () => {
-    serve(subscription, refusal('Price for region ID is below the minimum allowed price.'));
-    const edit = updateBasePlanPrices(tokens, PKG, 'premium', 'monthly', [{ regionCode: 'ID', price: { currencyCode: 'IDR', units: '100' } }], {}, {
+    // Above Google's listed maximum (IDR 16230000) is sent (the account may have the raised limit), so Google's refusal is the backstop
+    serve(subscription, refusal('Price for region ID is above the maximum allowed price.'));
+    const edit = updateBasePlanPrices(tokens, PKG, 'premium', 'monthly', [{ regionCode: 'ID', price: { currencyCode: 'IDR', units: '20000000' } }], {}, {
       liveRegions: { version: LIVE.regionsVersion, currencies: LIVE.currencies },
     });
     await expect(edit).rejects.toMatchObject({ status: 422, code: PRICE_OUT_OF_RANGE, details: { regions: [{ region: 'ID' }] } });
   });
 
   it('one-time product price edit: PRICE_OUT_OF_RANGE naming the region', async () => {
-    serve(product, refusal('Price for region ID is below the minimum allowed price.'));
-    const edit = updateInAppProductPrices(tokens, PKG, 'coins', { ID: { currencyCode: 'IDR', units: '100' } }, undefined, {}, {
+    serve(product, refusal('Price for region ID is above the maximum allowed price.'));
+    const edit = updateInAppProductPrices(tokens, PKG, 'coins', { ID: { currencyCode: 'IDR', units: '20000000' } }, undefined, {}, {
       liveRegions: { version: LIVE.regionsVersion, currencies: LIVE.currencies },
     });
     await expect(edit).rejects.toMatchObject({ status: 422, code: PRICE_OUT_OF_RANGE });
+  });
+});
+
+describe("Google's published minimum, before sending (edit routes: priceRangeWarnings)", () => {
+  const live = { version: LIVE.regionsVersion, currencies: LIVE.currencies };
+  const patchBody = () => {
+    const call = fetchMock.mock.calls.find(([, , options]) => (options as Options | undefined)?.method === 'PATCH');
+    return (call?.[2] as Options | undefined)?.body as Record<string, unknown> | undefined;
+  };
+  const serveOk = (resource: unknown) => {
+    const snapshot = JSON.stringify(resource);
+    fetchMock.mockImplementation(async () => JSON.parse(snapshot));
+  };
+
+  it('base plan price edit below the minimum: sent at the minimum, with the warning', async () => {
+    serveOk(subscription);
+    const warnings: unknown[] = [];
+    await updateBasePlanPrices(tokens, PKG, 'premium', 'monthly', [{ regionCode: 'ID', price: { currencyCode: 'IDR', units: '999' } }], {}, {
+      liveRegions: live,
+      priceRangeWarnings: warnings as never,
+    });
+    expect(JSON.stringify(patchBody())).toContain('"regionCode":"ID","newSubscriberAvailability":true,"price":{"currencyCode":"IDR","units":"1000"}');
+    expect(warnings).toEqual([{ regionCode: 'ID', code: 'RAISED_TO_STORE_MINIMUM', message: "ID: IDR 999 is below Google Play's minimum of IDR 1000 there; raised to IDR 1000" }]);
+  });
+
+  it('one-time product price edit below the minimum: sent at the minimum; above the maximum: sent unchanged, both noted', async () => {
+    const twoRegions = {
+      ...product,
+      purchaseOptions: [{ ...product.purchaseOptions[0], regionalPricingAndAvailabilityConfigs: [...product.purchaseOptions[0].regionalPricingAndAvailabilityConfigs, { regionCode: 'US', availability: 'AVAILABLE', price: { currencyCode: 'USD', units: '1' } }] }],
+    };
+    serveOk(twoRegions);
+    const warnings: Array<{ regionCode: string; code: string }> = [];
+    await updateInAppProductPrices(tokens, PKG, 'coins', { US: { currencyCode: 'USD', units: '0', nanos: 40_000_000 }, ID: { currencyCode: 'IDR', units: '20000000' } }, undefined, {}, {
+      liveRegions: live,
+      priceRangeWarnings: warnings as never,
+    });
+    const body = JSON.stringify(patchBody());
+    expect(body).toContain('"regionCode":"US","availability":"AVAILABLE","price":{"currencyCode":"USD","units":"0","nanos":50000000}');
+    expect(body).toContain('"price":{"currencyCode":"IDR","units":"20000000"}');
+    expect(warnings.map((w) => [w.regionCode, w.code])).toEqual([['US', 'RAISED_TO_STORE_MINIMUM'], ['ID', 'ABOVE_STORE_MAXIMUM']]);
+  });
+
+  it('judges only changed regions: a price re-sent as fetched is never raised', async () => {
+    const legacy = { ...subscription, basePlans: [{ basePlanId: 'monthly', regionalConfigs: [{ regionCode: 'ID', newSubscriberAvailability: true, price: { currencyCode: 'IDR', units: '500' } }] }] };
+    serveOk(legacy);
+    const warnings: unknown[] = [];
+    await updateBasePlanPrices(tokens, PKG, 'premium', 'monthly', [{ regionCode: 'ID', price: { currencyCode: 'IDR', units: '500' } }], {}, { liveRegions: live, priceRangeWarnings: warnings as never });
+    expect(JSON.stringify(patchBody())).toContain('"units":"500"');
+    expect(warnings).toEqual([]);
+  });
+
+  it('without priceRangeWarnings (plans, bulk: already fitted) the price is sent exactly as given', async () => {
+    serveOk(subscription);
+    await updateBasePlanPrices(tokens, PKG, 'premium', 'monthly', [{ regionCode: 'ID', price: { currencyCode: 'IDR', units: '999' } }], {}, { liveRegions: live });
+    expect(JSON.stringify(patchBody())).toContain('"units":"999"');
   });
 });

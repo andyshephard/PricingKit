@@ -6,7 +6,8 @@ import { amountInCurrency, currencyScale, isZeroDecimalCurrency, roundDownToPric
 import { addDecimal, decimalFromNumber, decimalToMoney, divideDecimal, isNegativeDecimal, moneyToDecimal, multiplyDecimal } from '../pricing/decimal';
 import { assertExpectedPrices } from './expected-prices';
 import { assertRegionCurrencies, fetchLiveRegions, type LiveRegions } from './region-currencies';
-import { explainPlayPriceRefusal } from './price-range';
+import { explainPlayPriceRefusal, fitChangedPlayPrices } from './price-range';
+import type { PlayPriceRangeWarning } from '../pricing/play-price-ranges';
 import { ApiError } from '../utils/api-error';
 
 // Type for regional pricing config
@@ -234,10 +235,15 @@ export async function updateInAppProductPrices(
   tokens: TokenSource,
   packageName: string,
   productId: string,
-  prices: Record<string, Money>,
+  requestedPrices: Record<string, Money>,
   _defaultPrice?: Money,
   ctx: RequestContext = {},
-  options: { expected?: Record<string, Money | null>; liveRegions?: LiveRegions } = {}
+  options: {
+    expected?: Record<string, Money | null>;
+    liveRegions?: LiveRegions;
+    /** Given (edit routes): changed prices below Google's published minimum are raised to it, and the notes are pushed here */
+    priceRangeWarnings?: PlayPriceRangeWarning[];
+  } = {}
 ): Promise<InAppProduct> {
   // Fetch current product to preserve untouched fields and existing availability.
   const currentProduct = await getInAppProductRaw(tokens, packageName, productId, ctx);
@@ -248,8 +254,10 @@ export async function updateInAppProductPrices(
   }
 
   const existingConfigs = purchaseOptions[0].regionalPricingAndAvailabilityConfigs || [];
+  const currentPrices = Object.fromEntries(existingConfigs.filter((c) => c.regionCode).map((c) => [c.regionCode!, c.price as Money | undefined]));
   // With `expected`: nothing is written unless every one of those regions still has that price
-  assertExpectedPrices(Object.fromEntries(existingConfigs.filter((c) => c.regionCode).map((c) => [c.regionCode!, c.price as Money | undefined])), options.expected);
+  assertExpectedPrices(currentPrices, options.expected);
+  const prices = options.priceRangeWarnings ? fitChangedPlayPrices(requestedPrices, currentPrices, options.priceRangeWarnings) : requestedPrices;
 
   // Only regions present in `prices` change. Every other region is re-sent
   // exactly as fetched (same object, same order). In particular a region that

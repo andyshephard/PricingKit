@@ -8,6 +8,7 @@ import { useAuthStore } from '@/store/auth-store';
 import { normalizeAppleSubscriptionList } from '@/lib/base-territory';
 import { useStreamingMutation } from './use-streaming-mutation';
 import { apiFetch } from '@/lib/web/client';
+import { toastPlayPriceRangeWarnings } from '@/components/pricing/play-price-range';
 
 const EMPTY_BASES: Record<string, string> = {};
 
@@ -131,7 +132,8 @@ export function useUpdateBasePlanPrices(platformOverride?: 'google' | 'apple') {
 
       return response.json();
     },
-    onSuccess: (_, variables) => {
+    onSuccess: (data, variables) => {
+      if (platform === 'google') toastPlayPriceRangeWarnings(data);
       queryClient.invalidateQueries({ queryKey: ['subscriptions', platform] });
       queryClient.invalidateQueries({
         queryKey: ['subscriptions', platform, variables.productId],
