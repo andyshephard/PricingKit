@@ -232,7 +232,7 @@ describe('proceeds targets', () => {
 });
 
 describe("Google Play's published price ranges", () => {
-  it('skips a territory below the minimum and warns above the maximum', async () => {
+  it('raises a territory below the minimum to it (the op sends the minimum) and keeps one above the maximum, both as plan warnings', async () => {
     writeSpec(
       [{ product: { platform: 'google', type: 'subscription', productId: 'pro', basePlanId: 'annual' }, targets: { type: 'fixed', prices: { US: '0.04', GB: '900' } } }],
       {},
@@ -240,14 +240,16 @@ describe("Google Play's published price ranges", () => {
     );
     expect((await plan(googleEnv)).code).toBe(2);
     const changeSet = readPlan();
-    expect(changeSet.ops.map((op) => (op as BasePriceOp).target.territory)).toEqual(['GB']);
-    expect(changeSet.skipped).toContainEqual(
-      expect.objectContaining({ territory: 'US', reason: 'BELOW_STORE_MINIMUM', detail: "US: USD 0.04 is below Google Play's minimum of USD 0.05 there" })
-    );
-    expect(changeSet.warnings).toContainEqual({
-      opId: changeSet.ops[0].id,
-      message: expect.stringMatching(/^GB: GBP 900 is above Google Play's listed maximum of GBP 810; .*raised limit/),
-    });
+    const ops = changeSet.ops as BasePriceOp[];
+    expect(ops.map((op) => [op.target.territory, op.after])).toEqual([
+      ['GB', { currency: 'GBP', amount: '900' }],
+      ['US', { currency: 'USD', amount: '0.05' }],
+    ]);
+    expect(changeSet.skipped ?? []).toEqual([]);
+    const us = ops.find((op) => op.target.territory === 'US')!;
+    const gb = ops.find((op) => op.target.territory === 'GB')!;
+    expect(changeSet.warnings).toContainEqual({ opId: us.id, message: "US: USD 0.04 is below Google Play's minimum of USD 0.05 there; raised to USD 0.05" });
+    expect(changeSet.warnings).toContainEqual({ opId: gb.id, message: expect.stringMatching(/^GB: GBP 900 is above Google Play's listed maximum of GBP 810; .*raised limit/) });
     expect(changeSet.dataFreshness?.map((f) => f.id)).toEqual(['playPriceRanges']);
     expect(play.writes()).toEqual([]);
   });

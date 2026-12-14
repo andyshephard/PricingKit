@@ -370,23 +370,24 @@ export const plans: DocPage = {
             <a href="https://support.google.com/googleplay/android-developer/table/3541286">Play Console help</a>). PricingKit carries a copy of
             that table: the version Google dates 2026-09-28, transcribed on 2026-12-14 (see{' '}
             <DocLink to="reference-data#built-in-data">reference data</DocLink>). Each new Google Play base price is checked against it before
-            anything is sent:
+            anything is sent, and no country is ever skipped because of its range:
           </p>
           <ul>
             <li>
-              <strong>Below the minimum:</strong> the country is skipped (<code>BELOW_STORE_MINIMUM</code>, naming the minimum and its currency). The
-              bulk pricing dialogs leave it out of the review, the bulk update lists it as skipped, <code>pricingkit plan</code> lists it in{' '}
-              <code>skipped</code>, and the product and base plan editors refuse the save (422) without sending it. A price you don&apos;t change is
-              never judged.
+              <strong>Below the minimum:</strong> the price is raised to the country&apos;s minimum, like the App Store&apos;s lowest price point,
+              with a warning naming the country, the computed price and the minimum (<code>RAISED_TO_STORE_MINIMUM</code>). The bulk pricing
+              dialogs&apos; review and the bulk update&apos;s preview show the raised price, and that is what Apply sends; in{' '}
+              <code>pricingkit plan</code> the op&apos;s new price is the minimum and the warning is a plan warning; the product and base plan
+              editors send the minimum and show the warning after saving. A price you don&apos;t change is never judged.
             </li>
             <li>
-              <strong>Above the maximum:</strong> a warning, and the price is still sent. Eligible developers can ask Google for a higher maximum
-              (USD 10,000 or the local equivalent), which PricingKit can&apos;t see.
+              <strong>Above the maximum:</strong> the price is sent unchanged, with a warning (<code>ABOVE_STORE_MAXIMUM</code>). Eligible developers
+              can ask Google for a higher maximum (USD 10,000 or the local equivalent), which PricingKit can&apos;t see.
             </li>
             <li>
-              <strong>Another currency:</strong> if Google Play now bills a country in a different currency from the table, that country isn&apos;t
-              checked (nothing is converted), and the bulk flows and plans say so. Countries without a listed range (where purchases aren&apos;t
-              available, or the &quot;rest of the world&quot; countries that can&apos;t have their own price) aren&apos;t checked either.
+              <strong>Another currency, or no listed range:</strong> if Google Play now bills a country in a different currency from the table, or
+              the country has no listed range (purchases aren&apos;t available there, or it is one of the &quot;rest of the world&quot; countries
+              that can&apos;t have their own price), its price isn&apos;t checked or changed. Nothing is converted.
             </li>
           </ul>
           <p>

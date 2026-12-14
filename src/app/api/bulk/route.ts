@@ -16,7 +16,7 @@ import { toApiError } from '@/lib/utils/api-error';
 import { GOOGLE_REFUSED_TOKEN_MESSAGE, googleRefusedTokenResponse, isGoogleRefusedToken } from '@/app/api/_lib/google-error';
 import { RequestBudget } from '@/lib/utils/request-budget';
 import { rejectCrossSite, readJsonBody, LARGE_BODY_LIMIT } from '@/lib/request-guard';
-import { amountInCurrency, checkPlayPriceRange, moneyToDecimal, type ABOVE_STORE_MAXIMUM, type RANGE_NOT_CHECKED } from '@/lib/pricing';
+import { amountInCurrency, fitPlayPriceRange, type PlayPriceRangeWarning } from '@/lib/pricing';
 import { currencyCodeSchema, googlePlayBasePlanIdSchema, googlePlaySkuSchema, regionCodeSchema } from '@/lib/validation';
 
 // POST /api/bulk: one operation (percentage, fixed price, round) on the
@@ -51,11 +51,12 @@ import { currencyCodeSchema, googlePlayBasePlanIdSchema, googlePlaySkuSchema, re
 // (REGION_CURRENCY_CHANGED), since Play refuses every write that sends it back.
 //
 // Each new price is checked against Google Play's published price range for
-// its region (lib/pricing/play-price-ranges.ts): below the minimum, the region
-// is skipped (BELOW_STORE_MINIMUM); above the maximum it is kept with a
-// warning (ABOVE_STORE_MAXIMUM: the account may have Google's raised limit);
-// a price in another currency than the table lists isn't checked
-// (RANGE_NOT_CHECKED, a warning). Warnings are listed per item (`warnings`).
+// its region (lib/pricing/play-price-ranges.ts): below the minimum it is
+// raised to the minimum (RAISED_TO_STORE_MINIMUM), so the preview's
+// `newPrice` (and the write) carry the raised price; above the maximum it is
+// kept (ABOVE_STORE_MAXIMUM: the account may have Google's raised limit). A
+// region is never skipped for its range. Notes are listed per item
+// (`warnings`); a price in another currency than the table's isn't checked.
 //
 // Google refusing the access token (a store 401) stops the run at once, with
 // or without stopOnFailure: every later request would be refused too. The
@@ -67,15 +68,11 @@ import { currencyCodeSchema, googlePlayBasePlanIdSchema, googlePlaySkuSchema, re
 type SkippedRegion = {
   regionCode: string;
   reason: string;
-  code?: 'NO_PRICE' | 'OTHER_CURRENCY' | 'PRICE_CHANGED' | 'NOT_PREVIEWED' | 'CURRENCY_CHANGED' | 'BELOW_STORE_MINIMUM';
+  code?: 'NO_PRICE' | 'OTHER_CURRENCY' | 'PRICE_CHANGED' | 'NOT_PREVIEWED' | 'CURRENCY_CHANGED';
 };
 
 /** A region that is written, with something to know about its new price */
-type RegionWarning = {
-  regionCode: string;
-  code: typeof ABOVE_STORE_MAXIMUM | typeof RANGE_NOT_CHECKED;
-  message: string;
-};
+type RegionWarning = PlayPriceRangeWarning;
 
 /** A region Play now bills in another currency than its stored price's */
 type CurrencyChange = {
@@ -183,14 +180,10 @@ function planRegions(
   live: LiveRegions | undefined
 ): RegionPlan {
   const plan: RegionPlan = { changes: [], skippedRegions: [], warnings: [] };
-  /** Plans the new price, unless it is below Google's published minimum for the region */
-  const change = (regionCode: string, current: Money, price: Money) => {
-    const range = checkPlayPriceRange(regionCode, price.currencyCode, moneyToDecimal(price.units, price.nanos));
-    if (range.status === 'belowMinimum') {
-      plan.skippedRegions.push({ regionCode, reason: `${range.message}, so it isn't sent`, code: 'BELOW_STORE_MINIMUM' });
-      return;
-    }
-    if (range.status === 'aboveMaximum' || range.status === 'otherCurrency') plan.warnings.push({ regionCode, code: range.code, message: range.message });
+  /** Plans the new price, raised to Google's published minimum for the region when below it */
+  const change = (regionCode: string, current: Money, computed: Money) => {
+    const { price, warning } = fitPlayPriceRange(regionCode, computed);
+    if (warning) plan.warnings.push(warning);
     plan.changes.push({ regionCode, oldPrice: formatMoney(current), newPrice: formatMoney(price), price, current });
   };
   for (const regionCode of targetRegions) {

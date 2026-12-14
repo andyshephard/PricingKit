@@ -137,15 +137,21 @@ describe('PATCH /api/subscriptions/[id]', () => {
     expect(body.error).toContain('Google said: "Price for region US is below the minimum allowed price."');
   });
 
-  it("refuses a price below Google Play's published minimum with 422 BELOW_STORE_MINIMUM, sending nothing", async () => {
+  it("raises a price below Google Play's published minimum to it and says so in `warnings`", async () => {
     const tooLow = [{ regionCode: 'US', price: { currencyCode: 'USD', units: '0', nanos: 40_000_000 } }];
     const response = await PATCH(request('PATCH', { basePlanId: 'monthly', regionalConfigs: tooLow }), params);
-    expect(response.status).toBe(422);
+    expect(response.status).toBe(200);
     const body = await response.json();
-    expect(body.code).toBe('BELOW_STORE_MINIMUM');
-    expect(body.regions).toEqual([{ region: 'US', currency: 'USD', minimum: '0.05' }]);
-    expect(body.error).toMatch(/^BELOW_STORE_MINIMUM: US: USD 0\.04 is below Google Play's minimum of USD 0\.05 there\./);
-    expect(patches()).toHaveLength(0);
+    expect(body.warnings).toEqual([
+      { regionCode: 'US', code: 'RAISED_TO_STORE_MINIMUM', message: "US: USD 0.04 is below Google Play's minimum of USD 0.05 there; raised to USD 0.05" },
+    ]);
+    expect(JSON.stringify((patches()[0][2] as { body: unknown }).body)).toContain('"price":{"currencyCode":"USD","units":"0","nanos":50000000}');
+  });
+
+  it('answers without `warnings` when every price is within range', async () => {
+    const response = await PATCH(request('PATCH', { basePlanId: 'monthly', regionalConfigs: usPrice }), params);
+    expect(response.status).toBe(200);
+    expect((await response.json()).warnings).toBeUndefined();
   });
 
   it('keeps unexpected failures generic', async () => {

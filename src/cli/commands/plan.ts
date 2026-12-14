@@ -33,8 +33,9 @@ import {
   priceChangeNotesWithData,
   type PriceChangeReferenceData,
   REFERENCE_DATA,
-  BELOW_STORE_MINIMUM,
   checkPlayPriceRange,
+  deviationRatio,
+  subtractDecimal,
   strategyReferenceData,
   type FreshnessEntry,
   type PriceNoteProductInput,
@@ -92,16 +93,23 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
     }
     const targets: Record<string, TargetPrice> = {};
     if (entry.product.platform === 'google' && Object.keys(resolved.resolved).length > 0) checkedPlayRanges = true;
-    for (const [territory, price] of Object.entries(resolved.resolved)) {
-      // Google Play's published range: below the minimum is skipped, above the maximum (or not checkable) a warning
+    for (const [territory, snapped] of Object.entries(resolved.resolved)) {
+      let price = snapped;
+      // Google Play's published range: below the minimum, the price is raised to it; above the maximum it stays. Both warn.
       if (entry.product.platform === 'google') {
         const range = checkPlayPriceRange(territory, price.currency, price.amount);
-        if (range.status === 'belowMinimum') {
-          unresolvedSkips.push({ product: entry.product, territory, reason: BELOW_STORE_MINIMUM, detail: range.message });
-          continue;
+        if (range.status === 'raised') {
+          // Play's tax and the estimated proceeds were for the lower price: drop them rather than show wrong figures
+          const { tax: _tax, proceeds: _proceeds, ...rest } = price;
+          price = {
+            ...rest,
+            amount: range.amount,
+            ...(price.measure === 'proceeds' ? {} : { deviation: subtractDecimal(range.amount, price.target), deviationRatio: deviationRatio(price.target, range.amount) }),
+          };
+          resolved.resolved[territory] = price;
         }
-        if (range.status === 'aboveMaximum' || range.status === 'otherCurrency') {
-          strategyWarnings.push({ product: entry.product, territory, message: range.message.replace(`${territory}: `, '') });
+        if (range.status === 'raised' || range.status === 'aboveMaximum') {
+          strategyWarnings.push({ product: entry.product, territory, message: range.message.slice(`${territory}: `.length) });
         }
       }
       const note =

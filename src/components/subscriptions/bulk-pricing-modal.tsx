@@ -30,7 +30,7 @@ import {
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { ReviewDialog } from '@/components/pricing/review-dialog';
 import { priceWarnings } from '@/components/pricing/price-warnings';
-import { dropBelowPlayMinimum, playPriceRangeWarnings } from '@/components/pricing/play-price-range';
+import { playPriceRangeWarnings, raiseToPlayMinimum } from '@/components/pricing/play-price-range';
 import { RegionPriceWarnings } from '@/components/pricing/region-price-warnings';
 import { isReviewStale, selectedRegionPrices, STALE_REVIEW_MESSAGE, takeReviewSnapshot, type ReviewSnapshot } from '@/components/pricing/review-snapshot';
 import { Badge } from '@/components/ui/badge';
@@ -466,17 +466,17 @@ export function SubscriptionBulkPricingModal({
       );
     }
 
-    // A price below the region's published Google Play minimum is never sent
-    const { kept, skipped: belowMinimum } = dropBelowPlayMinimum(selectedRegionPrices(previewPrices, selectedRegions));
-    if (belowMinimum.length > 0) {
+    // A price below the region's published Google Play minimum is raised to it (the review shows, and Apply sends, the raised price)
+    const { prices: sendable, raised } = raiseToPlayMinimum(selectedRegionPrices(previewPrices, selectedRegions));
+    if (raised.length > 0) {
       toast.warning(
-        `${belowMinimum.length} region${belowMinimum.length !== 1 ? 's' : ''} will be skipped: below Google Play's minimum price`,
-        { description: belowMinimum.map((s) => s.message).join('; ') }
+        `${raised.length} region${raised.length !== 1 ? 's' : ''} raised to Google Play's minimum price`,
+        { description: raised.map((r) => r.message).join('; ') }
       );
     }
 
     // The review lists, and Apply sends, exactly this snapshot
-    const snapshot = takeReviewSnapshot(kept);
+    const snapshot = takeReviewSnapshot(sendable);
 
     // Google Play refuses the whole update while a region it moved to a new
     // currency keeps its old currency's price
@@ -518,7 +518,7 @@ export function SubscriptionBulkPricingModal({
 
   // A PPP or exchange-rate fetch can land while the review is open: if the
   // live preview no longer matches the snapshot, the review is stale
-  const reviewStale = showConfirmDialog && isReviewStale(updateSummary?.snapshot ?? null, dropBelowPlayMinimum(selectedRegionPrices(previewPrices, selectedRegions)).kept);
+  const reviewStale = showConfirmDialog && isReviewStale(updateSummary?.snapshot ?? null, raiseToPlayMinimum(selectedRegionPrices(previewPrices, selectedRegions)).prices);
 
   const executeApply = async () => {
     if (!updateSummary || reviewStale) {

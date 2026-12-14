@@ -3,6 +3,7 @@ import { useAuthStore } from '@/store/auth-store';
 import type { InAppProduct, Money } from '@/lib/google-play/types';
 import type { NormalizedAppleProduct } from '@/lib/apple-connect/types';
 import { apiFetch } from '@/lib/web/client';
+import { toastPlayPriceRangeWarnings } from '@/components/pricing/play-price-range';
 
 // Unified product type that works for both platforms
 export interface PlatformProduct {
@@ -158,7 +159,8 @@ export function useUpdatePlatformProductPrices() {
 
       return response.json();
     },
-    onSuccess: (_, variables) => {
+    onSuccess: (data, variables) => {
+      if (platform === 'google') toastPlayPriceRangeWarnings(data);
       queryClient.invalidateQueries({ queryKey: ['platform-products', platform] });
       queryClient.invalidateQueries({
         queryKey: ['platform-products', platform, variables.productId]

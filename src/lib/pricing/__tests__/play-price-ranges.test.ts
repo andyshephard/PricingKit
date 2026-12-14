@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   ABOVE_STORE_MAXIMUM,
-  BELOW_STORE_MINIMUM,
   checkPlayPriceRange,
+  fitPlayPriceRange,
   PLAY_NO_PURCHASE_REGIONS,
   PLAY_PRICE_RANGE_ROWS,
   PLAY_PRICE_RANGES,
@@ -10,7 +10,7 @@ import {
   PLAY_PRICE_RANGES_SOURCE_URL,
   PLAY_PRICE_RANGES_TRANSCRIBED,
   PLAY_REST_OF_WORLD_REGIONS,
-  RANGE_NOT_CHECKED,
+  RAISED_TO_STORE_MINIMUM,
 } from '../play-price-ranges';
 import { compareDecimal, isDecimalString, normalizeDecimal } from '../decimal';
 import { currencyScale } from '../rounding';
@@ -73,18 +73,20 @@ describe('checkPlayPriceRange', () => {
     expect(checkPlayPriceRange('JO', 'JOD', '710').status).toBe('ok');
   });
 
-  it('below the minimum: BELOW_STORE_MINIMUM naming the minimum and currency', () => {
+  it('below the minimum: raised to it (RAISED_TO_STORE_MINIMUM), naming the region, the price and the minimum', () => {
     expect(checkPlayPriceRange('US', 'USD', '0.04')).toMatchObject({
-      status: 'belowMinimum',
-      code: BELOW_STORE_MINIMUM,
-      message: "US: USD 0.04 is below Google Play's minimum of USD 0.05 there",
+      status: 'raised',
+      code: RAISED_TO_STORE_MINIMUM,
+      amount: '0.05',
+      message: "US: USD 0.04 is below Google Play's minimum of USD 0.05 there; raised to USD 0.05",
     });
-    expect(checkPlayPriceRange('JO', 'JOD', '0.049')).toMatchObject({ status: 'belowMinimum', message: "JO: JOD 0.049 is below Google Play's minimum of JOD 0.05 there" });
-    expect(checkPlayPriceRange('JP', 'JPY', '6').status).toBe('belowMinimum');
-    expect(checkPlayPriceRange('US', 'USD', '0').status).toBe('belowMinimum');
+    // JOD's minimum is published with 3 decimals (0.050): the amount sent is canonical
+    expect(checkPlayPriceRange('JO', 'JOD', '0.049')).toMatchObject({ status: 'raised', amount: '0.05', message: "JO: JOD 0.049 is below Google Play's minimum of JOD 0.05 there; raised to JOD 0.05" });
+    expect(checkPlayPriceRange('JP', 'JPY', '6')).toMatchObject({ status: 'raised', amount: '7' });
+    expect(checkPlayPriceRange('US', 'USD', '0')).toMatchObject({ status: 'raised', amount: '0.05' });
   });
 
-  it('above the maximum: ABOVE_STORE_MAXIMUM, mentioning the raised limit', () => {
+  it('above the maximum: unchanged, ABOVE_STORE_MAXIMUM mentioning the raised limit', () => {
     const above = checkPlayPriceRange('GB', 'GBP', '810.01');
     expect(above).toMatchObject({ status: 'aboveMaximum', code: ABOVE_STORE_MAXIMUM });
     expect((above as { message: string }).message).toBe(
@@ -92,15 +94,31 @@ describe('checkPlayPriceRange', () => {
     );
   });
 
-  it('another currency than the table lists: not checked, never converted', () => {
-    const other = checkPlayPriceRange('AR', 'USD', '0.01');
-    expect(other).toMatchObject({ status: 'otherCurrency', code: RANGE_NOT_CHECKED });
-    expect((other as { message: string }).message).toBe("AR: priced in USD, but Google Play's published range is in ARS; its range wasn't checked");
+  it('another currency than the table lists, a region without a range, or an unreadable amount: not checked', () => {
+    expect(checkPlayPriceRange('AR', 'USD', '0.01')).toEqual({ status: 'unchecked', region: 'AR' });
+    expect(checkPlayPriceRange('RU', 'RUB', '1')).toEqual({ status: 'unchecked', region: 'RU' });
+    expect(checkPlayPriceRange('AF', 'USD', '0.01')).toEqual({ status: 'unchecked', region: 'AF' });
+    expect(checkPlayPriceRange('US', 'USD', 'abc')).toEqual({ status: 'unchecked', region: 'US' });
+  });
+});
+
+describe('fitPlayPriceRange (Money)', () => {
+  it('raises Money below the minimum, keeping its other fields', () => {
+    expect(fitPlayPriceRange('US', { currencyCode: 'USD', units: '0', nanos: 10_000_000 })).toEqual({
+      price: { currencyCode: 'USD', units: '0', nanos: 50_000_000 },
+      warning: { regionCode: 'US', code: RAISED_TO_STORE_MINIMUM, message: "US: USD 0.01 is below Google Play's minimum of USD 0.05 there; raised to USD 0.05" },
+    });
+    expect(fitPlayPriceRange('ID', { currencyCode: 'IDR', units: '500' }).price).toEqual({ currencyCode: 'IDR', units: '1000', nanos: undefined });
   });
 
-  it('a region without a range, or an unreadable amount: not checked', () => {
-    expect(checkPlayPriceRange('RU', 'RUB', '1')).toEqual({ status: 'unknown', region: 'RU' });
-    expect(checkPlayPriceRange('AF', 'USD', '0.01')).toEqual({ status: 'unknown', region: 'AF' });
-    expect(checkPlayPriceRange('US', 'USD', 'abc')).toEqual({ status: 'unknown', region: 'US' });
+  it('keeps a price above the maximum, with the warning; leaves the rest alone', () => {
+    const high = { currencyCode: 'USD', units: '1000' };
+    expect(fitPlayPriceRange('US', high)).toEqual({ price: high, warning: expect.objectContaining({ code: ABOVE_STORE_MAXIMUM }) });
+    const fine = { currencyCode: 'USD', units: '4', nanos: 990_000_000 };
+    expect(fitPlayPriceRange('US', fine)).toEqual({ price: fine });
+    const other = { currencyCode: 'USD', units: '0', nanos: 10_000_000 };
+    expect(fitPlayPriceRange('AR', other)).toEqual({ price: other });
+    const unreadable = { currencyCode: 'USD', units: 'x' };
+    expect(fitPlayPriceRange('US', unreadable)).toEqual({ price: unreadable });
   });
 });

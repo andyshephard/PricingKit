@@ -3,10 +3,12 @@
 // Google publishes them only in Play Console help (the Android Publisher API
 // exposes no minimum or maximum anywhere); the table is transcribed into
 // lib/pricing/play-price-ranges.ts (dates there and in REFERENCE_DATA).
-// - Before sending: assertPlayPriceMinimums refuses a write that changes a
-//   region's price to below Google's published minimum (BELOW_STORE_MINIMUM,
-//   422, nothing sent). A price above the published maximum is sent: an
-//   account may have Google's raised limit, which PricingKit can't see.
+// - Before sending: the edit routes pass `priceRangeWarnings` to the write
+//   helpers, which raise a changed price below Google's published minimum to
+//   it (fitChangedPlayPrices, RAISED_TO_STORE_MINIMUM) and note one above the
+//   maximum (ABOVE_STORE_MAXIMUM, sent unchanged: an account may have
+//   Google's raised limit, which PricingKit can't see). Previews and plans
+//   raise the price themselves, so what they show is what is sent.
 // - After: Google's own refusal of a price outside a region's range is
 //   rewritten here into one message naming the region (PRICE_OUT_OF_RANGE).
 //   Google doesn't document that refusal's wording, so the match is
@@ -15,8 +17,7 @@
 
 import { ApiError } from '../utils/api-error';
 import { explainInvalidCurrency } from './region-currencies';
-import { moneyToDecimal } from '../pricing/decimal';
-import { BELOW_STORE_MINIMUM, checkPlayPriceRange, PLAY_PRICE_RANGES_PUBLISHED, PLAY_PRICE_RANGES_HELP_URL } from '../pricing/play-price-ranges';
+import { fitPlayPriceRange, PLAY_PRICE_RANGES_PUBLISHED, PLAY_PRICE_RANGES_HELP_URL, type PlayPriceRangeWarning } from '../pricing/play-price-ranges';
 import type { Money } from './types';
 
 export const PRICE_OUT_OF_RANGE = 'PRICE_OUT_OF_RANGE';
@@ -54,7 +55,7 @@ export function explainPriceOutOfRange(error: unknown): unknown {
     ? `Google Play refused the price for ${region} as outside the range it accepts there.`
     : 'Google Play refused a price as outside the range it accepts in one of the regions sent.';
   return new ApiError(
-    `${PRICE_OUT_OF_RANGE}: ${head} The request changed nothing. Google said: "${quote(message)}". PricingKit checks prices against Google's published ranges (the version dated ${PLAY_PRICE_RANGES_PUBLISHED}; ${PLAY_PRICE_RANGES_URL}), but sends prices above the listed maximum, and Google's current ranges may differ. Change ${region ? `${region}'s` : 'that region\'s'} price and retry.`,
+    `${PRICE_OUT_OF_RANGE}: ${head} The request changed nothing. Google said: "${quote(message)}". PricingKit checks prices against Google's published ranges (the version dated ${PLAY_PRICE_RANGES_PUBLISHED}; ${PLAY_PRICE_RANGES_URL}), and sends prices above the listed maximum unchanged; Google's current ranges may differ. Change ${region ? `${region}'s` : 'that region\'s'} price and retry.`,
     { status: 422, code: PRICE_OUT_OF_RANGE, platform: 'google', retryable: false, details: { regions: region ? [{ region }] : [] }, cause: error }
   );
 }
@@ -69,34 +70,21 @@ const sameMoney = (a: Money | undefined, b: Money) =>
   !!a && a.currencyCode === b.currencyCode && String(a.units ?? '0') === String(b.units ?? '0') && (a.nanos ?? 0) === (b.nanos ?? 0);
 
 /**
- * Refuses (BELOW_STORE_MINIMUM, 422, before anything is sent) a write that
- * changes any region's price to below Google Play's published minimum for it.
- * Only regions whose price this write changes are judged: a price re-sent as
- * fetched is Google's business. A price in another currency than the table
- * lists, or in a region without a listed range, isn't checked.
+ * The prices a write sends, fitted to Google Play's published ranges: each
+ * region whose price this write changes is raised to the region's minimum
+ * when below it, and a warning is pushed for it (and for one above the
+ * maximum, sent unchanged). A price re-sent as fetched is never judged.
  */
-export function assertPlayPriceMinimums(prices: Record<string, Money | undefined>, current: Record<string, Money | undefined>): void {
-  const below = Object.entries(prices).flatMap(([region, money]) => {
-    if (!money?.currencyCode || sameMoney(current[region], money)) return [];
-    let amount: string;
-    try {
-      amount = moneyToDecimal(money.units === undefined ? undefined : String(money.units), money.nanos);
-    } catch {
-      return [];
+export function fitChangedPlayPrices<M extends Money>(prices: Record<string, M>, current: Record<string, Money | undefined>, warnings: PlayPriceRangeWarning[]): Record<string, M> {
+  const out: Record<string, M> = {};
+  for (const [region, money] of Object.entries(prices)) {
+    if (!money?.currencyCode || sameMoney(current[region], money)) {
+      out[region] = money;
+      continue;
     }
-    const check = checkPlayPriceRange(region, money.currencyCode, amount);
-    return check.status === 'belowMinimum' ? [check] : [];
-  });
-  if (below.length === 0) return;
-  below.sort((a, b) => a.region.localeCompare(b.region));
-  throw new ApiError(
-    `${BELOW_STORE_MINIMUM}: ${below.map((c) => c.message).join('; ')}. Google Play's published ranges (dated ${PLAY_PRICE_RANGES_PUBLISHED}): ${PLAY_PRICE_RANGES_URL}. Nothing was sent.`,
-    {
-      status: 422,
-      code: BELOW_STORE_MINIMUM,
-      platform: 'google',
-      retryable: false,
-      details: { regions: below.map((c) => ({ region: c.region, currency: c.range.currency, minimum: c.range.min })) },
-    }
-  );
+    const fitted = fitPlayPriceRange(region, money);
+    out[region] = fitted.price;
+    if (fitted.warning) warnings.push(fitted.warning);
+  }
+  return out;
 }

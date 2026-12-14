@@ -712,7 +712,7 @@ describe("POST /api/bulk: Google Play's published price ranges", () => {
     ...product,
     prices: {
       US: { currencyCode: 'USD', units: '0', nanos: 100_000_000 },
-      GB: { currencyCode: 'GBP', units: '800' },
+      GB: { currencyCode: 'GBP', units: '2100' },
       AR: { currencyCode: 'USD', units: '2' },
       AF: { currencyCode: 'USD', units: '0', nanos: 10_000_000 },
     },
@@ -723,42 +723,40 @@ describe("POST /api/bulk: Google Play's published price ranges", () => {
     targetRegions: ['US', 'GB', 'AR', 'AF'],
   };
 
-  it('preview: skips a region below the minimum, warns above the maximum and for another currency', async () => {
-    getInAppProduct.mockResolvedValue({ ...ranged, prices: { ...ranged.prices, GB: { currencyCode: 'GBP', units: '2100' } } });
+  it('preview: raises a price below the minimum (newPrice carries it), keeps one above the maximum, both noted; nothing skipped', async () => {
+    getInAppProduct.mockResolvedValue(ranged);
     const body = await (await POST(bulkRequest({ ...request, dryRun: true }))).json();
     const [result] = body.results;
 
     expect(result.success).toBe(true);
-    // USD 0.10 -60% = USD 0.04, below USD 0.05
-    expect(result.skippedRegions).toEqual([
-      { regionCode: 'US', code: 'BELOW_STORE_MINIMUM', reason: "US: USD 0.04 is below Google Play's minimum of USD 0.05 there, so it isn't sent" },
+    expect(result.skippedRegions).toBeUndefined();
+    // USD 0.10 -60% = USD 0.04, raised to USD 0.05; GBP 2100 -60% = GBP 840, above GBP 810, kept;
+    // AR priced in USD (the table lists ARS) and AF (no range) aren't checked
+    expect(result.changes).toEqual([
+      { regionCode: 'US', oldPrice: 'USD 0.1', newPrice: 'USD 0.05' },
+      { regionCode: 'GB', oldPrice: 'GBP 2100', newPrice: 'GBP 840' },
+      { regionCode: 'AR', oldPrice: 'USD 2', newPrice: 'USD 0.8' },
+      { regionCode: 'AF', oldPrice: 'USD 0.01', newPrice: 'USD 0' },
     ]);
-    // GBP 2100 -60% = GBP 840, above GBP 810: kept, with a warning; AR priced in USD isn't checked; AF has no range
-    expect(result.changes.map((c: { regionCode: string }) => c.regionCode)).toEqual(['GB', 'AR', 'AF']);
     expect(result.warnings).toEqual([
+      { regionCode: 'US', code: 'RAISED_TO_STORE_MINIMUM', message: "US: USD 0.04 is below Google Play's minimum of USD 0.05 there; raised to USD 0.05" },
       { regionCode: 'GB', code: 'ABOVE_STORE_MAXIMUM', message: expect.stringMatching(/^GB: GBP 840 is above Google Play's listed maximum of GBP 810; .*raised limit/) },
-      { regionCode: 'AR', code: 'RANGE_NOT_CHECKED', message: "AR: priced in USD, but Google Play's published range is in ARS; its range wasn't checked" },
     ]);
     expect(updateInAppProductPrices).not.toHaveBeenCalled();
   });
 
-  it('write: never sends the region below the minimum', async () => {
+  it('write: sends the raised price', async () => {
     getInAppProduct.mockResolvedValue(ranged);
     updateInAppProductPrices.mockResolvedValue({});
     const body = await (
-      await POST(bulkRequest({ ...request, expectedPrices: { coins_100: { US: 'USD 0.1', GB: 'GBP 800', AR: 'USD 2', AF: 'USD 0.01' } } }))
+      await POST(bulkRequest({ ...request, targetRegions: ['US', 'GB'], expectedPrices: { coins_100: { US: 'USD 0.1', GB: 'GBP 2100' } } }))
     ).json();
 
     expect(body.results[0]).toMatchObject({ success: true, committed: true });
-    expect(Object.keys(updateInAppProductPrices.mock.calls[0][3])).toEqual(['GB', 'AR', 'AF']);
-    expect(body.skippedRegions).toBe(1);
-  });
-
-  it('an item whose only target is below the minimum writes nothing and fails', async () => {
-    getInAppProduct.mockResolvedValue(ranged);
-    const body = await (await POST(bulkRequest({ ...request, targetRegions: ['US'], dryRun: true }))).json();
-
-    expect(body.results[0]).toMatchObject({ success: false, error: 'None of the target regions can be changed' });
-    expect(body.results[0].skippedRegions[0].code).toBe('BELOW_STORE_MINIMUM');
+    expect(updateInAppProductPrices.mock.calls[0][3]).toEqual({
+      US: { currencyCode: 'USD', units: '0', nanos: 50_000_000 },
+      GB: { currencyCode: 'GBP', units: '840', nanos: undefined },
+    });
+    expect(body.skippedRegions).toBe(0);
   });
 });

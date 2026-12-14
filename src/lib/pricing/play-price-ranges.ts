@@ -15,26 +15,27 @@
 // - "Eligible developers can request an increased maximum price limit of USD
 //   10,000 (or the equivalent in local currency)" (PLAY_RAISED_MAXIMUM_URL).
 //   PricingKit can't see whether an account has it, so a price above the
-//   maximum is a warning, never a skip; Google's own refusal
+//   maximum is sent unchanged with a warning; Google's own refusal
 //   (PRICE_OUT_OF_RANGE, lib/google-play/price-range.ts) is the backstop.
 // - Purchases aren't available in PLAY_NO_PURCHASE_REGIONS, and the "Rest of
 //   the world" regions (PLAY_REST_OF_WORLD_REGIONS) can't have individual
 //   prices; neither has a range, so neither is in the table.
 //
-// The check (checkPlayPriceRange):
-// - below the minimum: BELOW_STORE_MINIMUM, the region is not sent (skipped
-//   in previews and plans, the write refused by the Play write helpers);
-// - above the maximum: ABOVE_STORE_MAXIMUM, a warning;
+// The check (checkPlayPriceRange; board decision on PRI-184: never skip a
+// region because of its range):
+// - below the minimum: raised to the minimum before sending, with a warning
+//   (RAISED_TO_STORE_MINIMUM), like App Store snapping to its lowest price
+//   point;
+// - above the maximum: sent unchanged, with a warning (ABOVE_STORE_MAXIMUM);
 // - a price in another currency than the table lists (Play moved the region
-//   to a new billing currency since): not checked, never converted
-//   (RANGE_NOT_CHECKED, a note);
-// - a region not in the table: not checked.
+//   to a new billing currency since), or a region not in the table: not
+//   checked, nothing changed, never converted.
 // Refresh: re-transcribe the page, update the dates here and the
 // `playPriceRanges` entry in REFERENCE_DATA (freshness.ts) follows.
 //
 // Framework-free: Decimal strings, no network.
 
-import { compareDecimal, isDecimalString, normalizeDecimal, type Decimal } from './decimal';
+import { compareDecimal, decimalToMoney, isDecimalString, moneyToDecimal, normalizeDecimal, type Decimal } from './decimal';
 
 export const PLAY_PRICE_RANGES_SOURCE_URL = 'https://play.google.com/supported-locations';
 /** Play Console help: supported locations, currencies and price ranges */
@@ -46,9 +47,8 @@ export const PLAY_PRICE_RANGES_PUBLISHED = '2026-09-28';
 /** The date the table was transcribed (REFERENCE_DATA asOf) */
 export const PLAY_PRICE_RANGES_TRANSCRIBED = '2026-12-14';
 
-export const BELOW_STORE_MINIMUM = 'BELOW_STORE_MINIMUM';
+export const RAISED_TO_STORE_MINIMUM = 'RAISED_TO_STORE_MINIMUM';
 export const ABOVE_STORE_MAXIMUM = 'ABOVE_STORE_MAXIMUM';
-export const RANGE_NOT_CHECKED = 'RANGE_NOT_CHECKED';
 
 /** No price range: purchases not available */
 export const PLAY_NO_PURCHASE_REGIONS: readonly string[] = ['CU', 'IR', 'RU', 'SD', 'CN'];
@@ -251,41 +251,33 @@ export const PLAY_PRICE_RANGES: Readonly<Record<string, PlayPriceRange>> = Objec
 export type PlayPriceRangeCheck =
   /** Within the range */
   | { status: 'ok'; region: string; range: PlayPriceRange }
-  /** Not sent: below the region's minimum */
-  | { status: 'belowMinimum'; code: typeof BELOW_STORE_MINIMUM; region: string; range: PlayPriceRange; message: string }
-  /** A warning: above the listed maximum (the account may have the raised limit) */
+  /** Below the region's minimum: send `amount` (the minimum) instead, with the warning */
+  | { status: 'raised'; code: typeof RAISED_TO_STORE_MINIMUM; region: string; range: PlayPriceRange; amount: Decimal; message: string }
+  /** Above the listed maximum: sent unchanged, with the warning (the account may have the raised limit) */
   | { status: 'aboveMaximum'; code: typeof ABOVE_STORE_MAXIMUM; region: string; range: PlayPriceRange; message: string }
-  /** Billed in another currency than the table lists: not checked (a note) */
-  | { status: 'otherCurrency'; code: typeof RANGE_NOT_CHECKED; region: string; range: PlayPriceRange; message: string }
-  /** No range for the region (not in the table), or no readable amount: not checked */
-  | { status: 'unknown'; region: string };
+  /** Not checked: no range for the region, a currency other than the table's, or no readable amount */
+  | { status: 'unchecked'; region: string };
 
 const show = (currency: string, amount: string) => `${currency} ${normalizeDecimal(amount)}`;
 
 /**
  * Judge one region's price against Google Play's published range. `amount`
- * is a Decimal string in `currency`; nothing is converted.
+ * is a Decimal string in `currency`; nothing is converted, so a price in
+ * another currency than the table's is not checked.
  */
 export function checkPlayPriceRange(region: string, currency: string, amount: Decimal): PlayPriceRangeCheck {
   const range = PLAY_PRICE_RANGES[region];
-  if (!range || !isDecimalString(amount)) return { status: 'unknown', region };
+  if (!range || range.currency !== currency || !isDecimalString(amount)) return { status: 'unchecked', region };
   const price = show(currency, amount);
-  if (range.currency !== currency) {
-    return {
-      status: 'otherCurrency',
-      code: RANGE_NOT_CHECKED,
-      region,
-      range,
-      message: `${region}: priced in ${currency}, but Google Play's published range is in ${range.currency}; its range wasn't checked`,
-    };
-  }
   if (compareDecimal(amount, range.min) < 0) {
+    const minimum = normalizeDecimal(range.min);
     return {
-      status: 'belowMinimum',
-      code: BELOW_STORE_MINIMUM,
+      status: 'raised',
+      code: RAISED_TO_STORE_MINIMUM,
       region,
       range,
-      message: `${region}: ${price} is below Google Play's minimum of ${show(range.currency, range.min)} there`,
+      amount: minimum,
+      message: `${region}: ${price} is below Google Play's minimum of ${show(range.currency, minimum)} there; raised to ${show(range.currency, minimum)}`,
     };
   }
   if (compareDecimal(amount, range.max) > 0) {
@@ -298,4 +290,40 @@ export function checkPlayPriceRange(region: string, currency: string, amount: De
     };
   }
   return { status: 'ok', region, range };
+}
+
+/** A region's price note from the range check, for previews, plans and write responses */
+export interface PlayPriceRangeWarning {
+  regionCode: string;
+  code: typeof RAISED_TO_STORE_MINIMUM | typeof ABOVE_STORE_MAXIMUM;
+  message: string;
+}
+
+/** Google Play's Money shape (units as a string, nanos as an integer) */
+export interface PlayMoney {
+  currencyCode: string;
+  units?: string;
+  nanos?: number;
+}
+
+/**
+ * The price to send for a region: raised to Google Play's published minimum
+ * when below it (RAISED_TO_STORE_MINIMUM), otherwise unchanged; above the
+ * maximum it is unchanged with ABOVE_STORE_MAXIMUM. A price that isn't
+ * readable Money is returned as it is, unchecked.
+ */
+export function fitPlayPriceRange<M extends PlayMoney>(regionCode: string, price: M): { price: M; warning?: PlayPriceRangeWarning } {
+  let amount: Decimal;
+  try {
+    amount = moneyToDecimal(price.units === undefined ? undefined : String(price.units), price.nanos);
+  } catch {
+    return { price };
+  }
+  const check = checkPlayPriceRange(regionCode, price.currencyCode, amount);
+  if (check.status === 'raised') {
+    const { units, nanos } = decimalToMoney(check.amount);
+    return { price: { ...price, units, nanos }, warning: { regionCode, code: check.code, message: check.message } };
+  }
+  if (check.status === 'aboveMaximum') return { price, warning: { regionCode, code: check.code, message: check.message } };
+  return { price };
 }

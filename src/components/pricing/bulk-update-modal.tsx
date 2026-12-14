@@ -77,8 +77,8 @@ interface BulkUpdateResult {
     oldPrice: string;
     newPrice: string;
   }>;
-  skippedRegions?: Array<{ regionCode: string; reason: string; code?: string }>;
-  /** Regions changed with a note on the new price: above Google Play's listed maximum, or its range not checked */
+  skippedRegions?: Array<{ regionCode: string; reason: string }>;
+  /** Regions changed with a note on the new price: raised to Google Play's minimum, or above its listed maximum */
   warnings?: Array<{ regionCode: string; code: string; message: string }>;
   /** Regions Google Play moved to a new billing currency; `priced` when this update prices them in it */
   currencyChanges?: Array<{ regionCode: string; billedIn: string; storedPrice: string; priced: boolean }>;
@@ -192,8 +192,8 @@ function PreviewWarnings({
       )}
       {skippedRegions > 0 && (
         <p>
-          {skippedRegions} target {skippedRegions === 1 ? 'region is' : 'regions are'} skipped (no current price, billed in another currency,
-          its billing currency changed, or below Google Play&apos;s minimum).
+          {skippedRegions} target {skippedRegions === 1 ? 'region is' : 'regions are'} skipped (no current price, billed in another currency, or
+          its billing currency changed).
         </p>
       )}
       {duplicates.length > 0 && <p>{duplicates.length} repeated {duplicates.length === 1 ? 'selection is' : 'selections are'} applied once.</p>}
