@@ -5,6 +5,7 @@ import {
   LOCAL_CURRENCIES,
   getPricingIndexEntry,
 } from '../ppp';
+import { FALLBACK_EXCHANGE_RATES } from '../exchange-rates';
 
 const ALPHA2 = /^[A-Z]{2}$/;
 const ISO_CURRENCY = /^[A-Z]{3}$/;
@@ -22,28 +23,17 @@ describe('PRICING_INDEX', () => {
 
   it('every entry has the required shape', () => {
     for (const [code, entry] of Object.entries(PRICING_INDEX)) {
-      expect(entry, code).toEqual(
-        expect.objectContaining({
-          regionCode: expect.any(String),
-          pppMultiplier: expect.any(Number),
-          minPrice: expect.any(Number),
-          suggestedRounding: expect.any(Number),
-        })
-      );
+      // Exactly these fields: no index minimum price (PRI-179)
+      expect(entry, code).toEqual({ regionCode: expect.any(String), pppMultiplier: expect.any(Number) });
       expect(entry.regionCode, code).toBe(code);
     }
   });
 
-  it('every pppMultiplier is in the documented [0.1, 2.0] range', () => {
+  it('every pppMultiplier is a positive figure, none sitting at the old clamp limits', () => {
+    // 0.10 and 2.00 were clamped values, not World Bank figures (PRI-26)
     for (const [code, entry] of Object.entries(PRICING_INDEX)) {
-      expect(entry.pppMultiplier, code).toBeGreaterThanOrEqual(0.1);
-      expect(entry.pppMultiplier, code).toBeLessThanOrEqual(2.0);
-    }
-  });
-
-  it('every minPrice is non-negative', () => {
-    for (const [code, entry] of Object.entries(PRICING_INDEX)) {
-      expect(entry.minPrice, code).toBeGreaterThanOrEqual(0);
+      expect(Number.isFinite(entry.pppMultiplier) && entry.pppMultiplier > 0, code).toBe(true);
+      expect([0.1, 2.0], code).not.toContain(entry.pppMultiplier);
     }
   });
 
@@ -55,14 +45,7 @@ describe('PRICING_INDEX', () => {
 
 describe('DEFAULT_PRICING_INDEX_ENTRY', () => {
   it('has the same shape as a regular entry', () => {
-    expect(DEFAULT_PRICING_INDEX_ENTRY).toEqual(
-      expect.objectContaining({
-        regionCode: expect.any(String),
-        pppMultiplier: expect.any(Number),
-        minPrice: expect.any(Number),
-        suggestedRounding: expect.any(Number),
-      })
-    );
+    expect(DEFAULT_PRICING_INDEX_ENTRY).toEqual({ regionCode: expect.any(String), pppMultiplier: expect.any(Number) });
   });
 
   it('multiplier in valid range', () => {
@@ -80,7 +63,6 @@ describe('getPricingIndexEntry', () => {
   it('returns the default entry for an unknown region', () => {
     const result = getPricingIndexEntry('XX');
     expect(result.pppMultiplier).toBe(DEFAULT_PRICING_INDEX_ENTRY.pppMultiplier);
-    expect(result.minPrice).toBe(DEFAULT_PRICING_INDEX_ENTRY.minPrice);
     expect(result.regionCode).toBe('XX');
   });
 });
@@ -104,6 +86,27 @@ describe('LOCAL_CURRENCIES', () => {
 
   it('US maps to USD', () => {
     expect(LOCAL_CURRENCIES.US).toBe('USD');
+  });
+
+  // PRI-175: SLL was replaced by SLE (1000:1) in 2022, ZWL by ZiG (ZWG) in
+  // 2024, and Bulgaria adopted the euro on 2026-01-01.
+  it('uses current currencies for Sierra Leone, Zimbabwe and Bulgaria', () => {
+    expect(LOCAL_CURRENCIES.SL).toBe('SLE');
+    expect(LOCAL_CURRENCIES.ZW).toBe('ZWG');
+    expect(LOCAL_CURRENCIES.BG).toBe('EUR');
+  });
+
+  it('lists no withdrawn currency', () => {
+    const withdrawn = ['SLL', 'ZWL', 'BGN', 'HRK', 'VEF', 'MRO', 'STD', 'ZMK', 'LTL', 'LVL', 'EEK', 'BYR', 'CUC'];
+    const found = Object.entries(LOCAL_CURRENCIES).filter(([, c]) => withdrawn.includes(c));
+    expect(found).toEqual([]);
+  });
+
+  it('every currency other than USD has a fallback exchange rate', () => {
+    const missing = Object.entries(LOCAL_CURRENCIES).filter(
+      ([, c]) => c !== 'USD' && !(FALLBACK_EXCHANGE_RATES[c] > 0)
+    );
+    expect(missing).toEqual([]);
   });
 });
 

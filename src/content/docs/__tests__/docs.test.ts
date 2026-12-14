@@ -56,6 +56,8 @@ describe('docs', () => {
   it('describes removed features nowhere and never suggests npx outside the clone', () => {
     for (const { file, text } of sources) {
       expect(text, file).not.toMatch(/drift/i);
+      // Manual actions (exit 2) can leave offers out of step in a plan with no ops
+      expect(text, file).not.toMatch(/no ops means/i);
       // Every npx either carries --no-install or is the warning against a bare npx pricingkit
       for (const m of text.matchAll(/npx (?!--no-install)\S+/g)) {
         const around = text.slice(Math.max(0, m.index! - 200), m.index! + 200);

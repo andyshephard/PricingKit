@@ -17,7 +17,7 @@ export const pricingStrategies: DocPage = {
             caption="Pricing strategies"
             head={['Strategy', 'Uses', 'Data']}
             rows={[
-              ['PPP', 'World Bank purchasing power parity (PPP conversion factor over the market exchange rate)', 'Static snapshot synced 2026-02-01 (2024 data assumed); the web app can also use live World Bank data'],
+              ['PPP', 'Purchasing power parity: national currency per international dollar over the market exchange rate', 'Web app: live IMF World Economic Outlook figures (current-year estimate), else live World Bank, else the static snapshot. CLI and specs: the static World Bank snapshot synced 2026-02-01 (2024 data assumed)'],
               ['Big Mac', "The Economist's Big Mac index", '2025 (month not recorded)'],
               ['Netflix', "Netflix's standard plan price in each country", 'Snapshot of 2026-04-09'],
               ['Direct', 'Exchange rates only: the same price everywhere, converted', 'Live rates with an Open Exchange Rates key, otherwise fallback rates of 2026-02-01'],
@@ -26,7 +26,9 @@ export const pricingStrategies: DocPage = {
           />
           <p>
             Each territory is priced in the currency it uses now: the base price is converted to that currency and multiplied by the territory&apos;s
-            factor relative to the base territory (not to the US directly). Index factors are clamped to 0.1–2.0, live World Bank PPP included.
+            factor relative to the base territory (not to the US directly). Index figures are used as they are, never clamped: a territory whose own figure
+            is under 0.1 or over 2.0 times the US level, whose PPP data is older than the staleness limit, or which has no PPP figure gets a
+            warning in the bulk review and in CLI plan warnings, and its price is left as calculated.
           </p>
           <p>
             A territory whose currency has no exchange rate is never priced as if one unit were one US dollar: it is shown as &quot;No exchange
@@ -34,6 +36,41 @@ export const pricingStrategies: DocPage = {
           </p>
           <p>
             Compare the strategies for any base price on the public <Link href="/index-checker">index checker</Link>.
+          </p>
+        </>
+      ),
+    },
+    {
+      id: 'ppp-sources',
+      title: 'PPP data sources',
+      body: (
+        <>
+          <p>The web app (bulk pricing dialogs, index checker) picks each country&apos;s PPP figure from the first source that has one:</p>
+          <DocTable
+            caption="PPP sources, in order"
+            head={['Source', 'Figure', 'Updated']}
+            rows={[
+              [
+                'IMF World Economic Outlook',
+                'Implied PPP conversion rate (PPPEX), national currency per international dollar: this year’s estimate, else the latest year before it',
+                'Each April and October. On Cloudflare Workers a daily job keeps a copy and keeps the last good one if the IMF can’t be reached',
+              ],
+              ['World Bank', 'PPP conversion factor, GDP (PA.NUS.PPP): the latest year published, usually 1-2 years behind', 'Yearly'],
+              ['Built-in index', 'The static snapshot synced 2026-02-01', 'With PricingKit releases'],
+            ]}
+          />
+          <p>
+            Each country&apos;s source and data year show in the multiplier tooltip, and the stale-data policy (<DocLink to="reference-data#stale-ppp-factors">stale PPP factors</DocLink>)
+            applies to whichever figure is used, by its year. Nine territories have no IMF figure (Anguilla, Bermuda, Gibraltar, the Cayman Islands,
+            Monaco, Montserrat, the Turks and Caicos Islands, Vatican City and the British Virgin Islands) and use the World Bank or the built-in index.
+            The CLI and spec files use the built-in index only, so plans are reproducible offline.
+          </p>
+          <p>
+            A live figure is divided by the exchange rate of the currency it is reported in, which for a few countries isn&apos;t their usual one:
+            Liberia in US dollars (both sources), Somalia in US dollars (IMF), Bulgaria in euros (both), Zimbabwe in ZiG (both) and Sierra Leone in
+            new leones (the IMF&apos;s old-leone figure is converted at 1,000 to 1). A figure whose currency has no exchange rate is not used: the
+            country keeps the built-in index figure. The World Bank figures for Somalia (at the market rate, while exchange-rate feeds quote the
+            official one) and Venezuela (2011) are never used.
           </p>
         </>
       ),
@@ -88,6 +125,11 @@ export const pricingStrategies: DocPage = {
               The built-in indexes and fallback exchange rates make a plan reproducible offline. <code>exchangeRates</code> (units per US dollar, for
               example <code>{'{ "EUR": "0.92" }'}</code>) overrides rates, and <code>exchangeRatesAsOf</code> dates them.
             </li>
+            <li>
+              No strategy has a minimum price of its own: a price is the index figure, then rounding and snapping. The stores&apos; own minimums
+              apply: on the App Store a target below the lowest price point snaps up to it (<code>nearest</code> or <code>ceil</code> snapping;
+              with <code>floor</code> there is no price point at or below it, so that territory isn&apos;t priced).
+            </li>
           </ul>
         </>
       ),
@@ -100,7 +142,7 @@ export const pricingStrategies: DocPage = {
           <p>
             The <code>custom</code> strategy prices each territory as the base price converted to its currency, times{' '}
             <code>multipliers[territory] / multipliers[base territory]</code> (the base territory&apos;s own defaults to 1). Multipliers must be between
-            0.01 and 10.
+            0.01 and 10. The table is the price you get.
           </p>
           <CodeBlock
             example
@@ -117,7 +159,8 @@ export const pricingStrategies: DocPage = {
             <li>
               <code>&quot;multipliersFile&quot;: &quot;multipliers.csv&quot;</code> reads the table from a CSV next to the spec (inside the working
               directory) with <code>territory</code> and <code>multiplier</code> columns, so a price export with a <code>multiplier</code> column added
-              works. Rows with an empty multiplier are skipped.
+              works, including a prices CSV (<code>pricingkit export --format csv</code>): its <code>{'# pricingkit.prices v1'}</code> first line is
+              skipped and so are its offer rows. Rows with an empty multiplier are skipped. Errors name the file&apos;s line numbers.
             </li>
             <li>
               The web app&apos;s bulk pricing dialogs take the same table: one <code>GB=0.9</code> per line, or the CSV. Territories the table leaves
@@ -179,7 +222,8 @@ export const plans: DocPage = {
           <li>
             <strong>Idempotent.</strong> Before writing, PricingKit reads each product and compares every territory with its op: one already at{' '}
             <code>after</code> is skipped, one at <code>before</code> is applied, anything else fails with <code>STATE_CHANGED</code> and nothing is
-            sent. Applying a plan twice changes nothing the second time.
+            sent. On Google Play the write checks again on its own read just before sending: a price changed in the meantime fails with{' '}
+            <code>PRICE_CHANGED</code> and nothing is sent. Applying a plan twice changes nothing the second time.
           </li>
           <li>
             <strong>Resumable.</strong> The run log is saved before every write (marking the op as attempted) and after it, so a log saved before a
@@ -195,7 +239,9 @@ export const plans: DocPage = {
             planner skips it and the executor refuses ops on it.
           </li>
           <li>
-            <strong>Safe with scheduled prices.</strong> An App Store scheduled price is deleted only after its replacement exists.
+            <strong>Safe with scheduled prices.</strong> An App Store scheduled price is deleted only after its replacement exists. If that
+            delete fails, the op fails and the run stops incomplete (exit 1): the territory then has two scheduled prices, and
+            you delete one of them before resuming.
           </li>
         </ul>
       ),
@@ -208,7 +254,9 @@ export const plans: DocPage = {
           <p>
             <code>pricingkit undo &lt;plan.json&gt; &lt;run.json&gt;</code> writes the plan that reverses a run, newest first, from the{' '}
             <code>before</code> prices. It is itself a plan to review and apply. It runs offline and lists what can&apos;t be reversed: the App Store
-            can&apos;t remove a territory&apos;s current price, so an op that added one is not reversible; redeemed offer codes stay redeemed.
+            can&apos;t remove a territory&apos;s current price, so an op that added one is not reversible; redeemed offer codes stay redeemed. An App
+            Store scheduled-price replacement whose delete failed (anything but a 404) is listed too: the territory holds two scheduled
+            prices, so delete one of them in App Store Connect before applying the undo, which refuses the territory as changed until then.
           </p>
           <p>
             Undo also reverts ops that failed after being sent, since a store write that answered with an error may have taken effect; if it
@@ -230,13 +278,131 @@ export const plans: DocPage = {
           <p>
             Google Play bulk updates are two requests: a preview (<code>dryRun: true</code>) that writes nothing, then the update carrying the
             previewed prices (<code>expectedPrices</code>). A region whose price changed in between is left alone and reported, and the write
-            re-checks the previewed prices against a fresh read just before sending (<code>PRICE_CHANGED</code>). &quot;Set fixed price&quot; names its
-            currency and changes only regions billed in it: it is never converted. Items selected twice, or a subscription and one of its base plans,
-            write each base plan once, and the results list what was left out.
+            re-checks the previewed prices against a fresh read just before sending (<code>PRICE_CHANGED</code>). A percentage change is rounded half-up to the currency&apos;s decimals (USD 9.99 +10% is USD 10.99; whole
+            numbers for JPY, KRW and other zero-decimal currencies). &quot;Set fixed price&quot; names its
+            currency; regions billed in another currency (or moved to a new billing currency by Google Play) get it converted with the day&apos;s
+            exchange rate, rounded as chosen (nearest price ending by default, up to a price ending, or only to the currency&apos;s decimals) and
+            checked against Google Play&apos;s price range. The review lists each converted region with its rate, and the update uses the
+            preview&apos;s rates only: if the rates changed in between, that item is refused and you preview again. A region whose currency has no
+            exchange rate refuses its item; it is never priced at a rate of 1. A fixed price with more decimals than its currency has (USD 4.999, JPY 100.5) is
+            refused, not rounded. Items selected twice, or a subscription and one of its base plans,
+            write each base plan once, and the results list what was left out. If Google Play refuses the access token partway through (revoked, or
+            the service account removed), the update stops there, the dialog still lists what was written before it, and you are asked to connect
+            again; nothing after that point is sent.
           </p>
           <p>
             The web app keeps nothing server-side and can&apos;t resume or undo a run. The offer dialog offers its plan and run log for download so the
             command line can; for everything else, use plans and the command line when you need resume and undo.
+          </p>
+        </>
+      ),
+    },
+    {
+      id: 'billing-currency-changes',
+      title: 'When a store changes a region\'s currency',
+      body: (
+        <>
+          <p>
+            Stores sometimes move a region to a new billing currency (Google Play moved Argentina from ARS to USD). PricingKit reads each
+            region&apos;s currency from the store&apos;s live data every time, so nothing needs updating when that happens: on Google Play from a
+            read-only price conversion, on the App Store from each territory&apos;s price points. Its built-in region tables are only a fallback.
+          </p>
+          <p>
+            A Google Play price still stored in the old currency can&apos;t be sent back, and Play refuses every edit that includes it. PricingKit
+            never converts it for you:
+          </p>
+          <ul>
+            <li>
+              The product and base plan pages flag the region, e.g. <code>AR: billing now in USD (was ARS 9999)</code>. A new price you type for it is
+              in the new currency, and the pending change says <em>Currency change: ARS to USD</em> until you save it.
+            </li>
+            <li>
+              <code>pricingkit plan</code> prices it in the new currency from a strategy, or from a fixed price that names the currency (
+              <code>{'{ "amount": "4.99", "currency": "USD" }'}</code>; a bare amount or <code>percentOfCurrent</code> is skipped with{' '}
+              <code>CURRENCY_MISMATCH</code>, since either would mean the old currency). The op goes from <code>9999 ARS</code> to{' '}
+              <code>4.99 USD</code>, <code>diff</code> shows <code>currency ARS -&gt; USD</code> and a warning naming the region, and{' '}
+              <code>apply</code> writes it only with the plan&apos;s hash. A plan that leaves the region out warns that it still needs a price.
+              Undo can&apos;t restore the old currency&apos;s price: the undo plan lists it as not reversible.
+            </li>
+            <li>
+              The bulk pricing dialog on a product or base plan prices the region in the new currency from the base price and flags its row (
+              <code>ARS → USD</code> in the change column); it won&apos;t open the review while the region is deselected. Chosen as the base
+              region, it takes a base price in the new currency, and the dialog never prefills it with the old currency&apos;s price. The bulk update of
+              several products or subscriptions previews each such region (<code>AR: billing now in USD (was ARS 9999)</code>): a percentage or
+              rounding skips it (<code>CURRENCY_CHANGED</code>, either would stay in the old currency), a fixed price prices it only when given in the
+              new currency, and an item that would keep it in the old currency is left alone.
+            </li>
+            <li>
+              Any other edit of that product or base plan (editor, bulk update, plan) is refused, by PricingKit or by Google Play, with{' '}
+              <code>REGION_CURRENCY_CHANGED</code> (409) naming each region, until the region has a price in its new currency. Include it in the same
+              edit and the edit goes through. PricingKit refuses before anything is sent when the edit is sent at Play&apos;s current regions version
+              (base plan edits in the web app always are). PricingKit can&apos;t judge currencies at an older version, so there the edit is sent and
+              Google Play decides (it may accept it). That happens in two cases: a one-time product that still has an older regions version of its
+              own keeps it for an edit that doesn&apos;t give the region its new currency (an edit that does moves the product to Play&apos;s current
+              regions version), and <code>apply</code> sends a base plan edit at the regions version its plan recorded, which is older once Play has
+              moved on since planning.
+            </li>
+            <li>
+              Google Play offers follow the base plan. While the base plan still has the old currency&apos;s price, an offer plan can&apos;t price the
+              region with <code>fixed</code>, <code>play.absoluteDiscount</code> or <code>percentOfCurrent</code>: a new offer leaves it out (skipped
+              with <code>CURRENCY_MISMATCH</code>, naming the region), and a relative discount or free trial gets a warning. An existing offer that
+              still prices the region in the old currency can&apos;t be changed at all, because a change sends every region: the plan refuses it (
+              <code>REGION_CURRENCY_CHANGED</code>), and sync lists it as a <code>REGION_CURRENCY_CHANGED</code> manual action instead of an op.
+              Re-price the base plan in the new currency first (or in the same <code>plan --spec --rules</code> run, so the offer is derived from
+              it), then include the region in the offer. <code>apply</code> checks again before sending. Undo of an offer change that moved a region
+              to the new currency, or that replaced its old-currency price with a relative discount (which <code>apply</code> records in the run
+              log), restores the other regions and keeps that region at its new price (listed in the undo plan), since Play refuses the old
+              currency.
+            </li>
+          </ul>
+          <p>
+            The App Store subscription bulk pricing dialog prices each territory in the currency its current price is in (the built-in table only
+            for a territory with no price yet). On Apply, a territory Apple now bills in another currency than the review is skipped with{' '}
+            <code>CURRENCY_MISMATCH</code>, and if any territory&apos;s live price point isn&apos;t exactly the price the review showed (another
+            amount or currency), nothing is sent: deselect those territories and apply again. Reviewing again doesn&apos;t help, since the review
+            takes its prices from the built-in price table, not Apple&apos;s live price points.
+          </p>
+        </>
+      ),
+    },
+    {
+      id: 'google-play-price-ranges',
+      title: 'Google Play\'s price ranges',
+      body: (
+        <>
+          <p>
+            Google Play accepts prices only within a range in each country, the same range for one-time products and subscriptions. The Google Play
+            Developer API doesn&apos;t report them; Google publishes them on its{' '}
+            <a href="https://play.google.com/supported-locations">supported locations</a> page (linked from{' '}
+            <a href="https://support.google.com/googleplay/android-developer/table/3541286">Play Console help</a>). PricingKit carries a copy of
+            that table: the version Google dates 2026-09-28, transcribed on 2026-12-14 (see{' '}
+            <DocLink to="reference-data#built-in-data">reference data</DocLink>). Each new Google Play base price is checked against it before
+            anything is sent, and no country is ever skipped because of its range:
+          </p>
+          <ul>
+            <li>
+              <strong>Below the minimum:</strong> the price is raised to the country&apos;s minimum, like the App Store&apos;s lowest price point,
+              with a warning naming the country, the computed price and the minimum (<code>RAISED_TO_STORE_MINIMUM</code>). The bulk pricing
+              dialogs&apos; review and the bulk update&apos;s preview show the raised price, and that is what Apply sends; in{' '}
+              <code>pricingkit plan</code> the op&apos;s new price is the minimum and the warning is a plan warning; the product and base plan
+              editors send the minimum and show the warning after saving. A price you don&apos;t change is never judged.
+            </li>
+            <li>
+              <strong>Above the maximum:</strong> the price is sent unchanged, with a warning (<code>ABOVE_STORE_MAXIMUM</code>). Eligible developers
+              can ask Google for a higher maximum (USD 10,000 or the local equivalent), which PricingKit can&apos;t see.
+            </li>
+            <li>
+              <strong>Another currency, or no listed range:</strong> if Google Play now bills a country in a different currency from the table, or
+              the country has no listed range (purchases aren&apos;t available there, or it is one of the &quot;rest of the world&quot; countries
+              that can&apos;t have their own price), its price isn&apos;t checked or changed. Nothing is converted.
+            </li>
+          </ul>
+          <p>
+            Google&apos;s current ranges may differ from the copy. When Google Play refuses a price as out of range, PricingKit reports it as{' '}
+            <code>PRICE_OUT_OF_RANGE</code> (422), naming the region when Google does and quoting Google&apos;s own message. Google Play refuses
+            the whole write, so nothing in that product or base plan changes. This applies to the product and base plan editors, the bulk update
+            (shown as the item&apos;s error) and <code>pricingkit apply</code>, base prices and offers alike. Change that region&apos;s price, or
+            leave the region out, and try again. Offer prices aren&apos;t checked against the table before sending.
           </p>
         </>
       ),
@@ -355,7 +521,8 @@ export const existingSubscribers: DocPage = {
               change takes effect, counts as needing consent.
             </li>
             <li>
-              Give <code>&quot;billingPeriod&quot;: &quot;P1Y&quot;</code> for annual subscriptions; otherwise the lower non-annual threshold is used.
+              Give <code>&quot;billingPeriod&quot;: &quot;P1Y&quot;</code> for annual subscriptions (<code>P12M</code>, <code>P52W</code> and <code>P365D</code> count as
+              annual too); otherwise the lower non-annual threshold is used. A period longer than a year is refused, since neither store bills one.
             </li>
             <li>
               An op with <code>preserveCurrentPrice: false</code> moves existing subscribers to the new price. <code>diff</code> always marks it MOVES
@@ -389,9 +556,12 @@ export const existingSubscribers: DocPage = {
           </p>
           <Callout title="These are planner notes.">
             The classes stored in a plan are not covered by its hash, so anyone can edit them without changing the hash you confirm.{' '}
-            <code>pricingkit diff</code> recomputes the class of every immediate subscription price change from the op itself (before, after,{' '}
-            <code>preserveCurrentPrice</code>), shows that value and prints a WARNING where a stored note disagrees. Scheduled changes show the stored
-            class marked &quot;(unverified)&quot;. Sources and what isn&apos;t encoded are listed in <code>src/lib/pricing/price-increase.ts</code>.
+            <code>pricingkit diff</code> recomputes the class of every immediate subscription price change from the op (before, after,{' '}
+            <code>preserveCurrentPrice</code>, covered by the hash) and the note&apos;s inputs (effective date, billing period, last increase, exchange
+            rate), shows that value and prints a WARNING where a stored note disagrees. The inputs come from the note and are not covered by the hash,
+            so someone who edits a class and its inputs together gets no WARNING: diff marks a class the inputs changed &quot;(inputs from note)&quot;
+            and lists the inputs it used under the planner notes, so check them. Scheduled changes show the stored class marked
+            &quot;(unverified)&quot;. Sources and what isn&apos;t encoded are listed in <code>src/lib/pricing/price-increase.ts</code>.
           </Callout>
         </>
       ),
@@ -481,11 +651,14 @@ export const referenceData: DocPage = {
           head={['Data', 'As of', 'Stale after (default)']}
           rows={[
             ['PPP snapshot (World Bank)', 'Synced 2026-02-01; 2024 data assumed (per-country years weren’t recorded)', '913 days'],
+            ['Live PPP (IMF World Economic Outlook, web app)', 'The edition’s last-modified date', '240 days'],
             ['Big Mac index', '2025 (month not recorded)', '400 days'],
             ['Netflix price index', '2026-04-09', '400 days'],
             ['Fallback exchange rates', '2026-02-01', '45 days'],
             ['Live exchange rates', 'When fetched', '7 days'],
             ['App Store price tier table (web previews)', '2026-02-02', '180 days'],
+            ['App Store price increase thresholds (existing subscribers)', '2026-10-27', '180 days'],
+            ['Google Play price ranges (Google’s version of 2026-09-28)', '2026-12-14 (transcribed)', '180 days'],
           ]}
         />
       ),
@@ -497,7 +670,11 @@ export const referenceData: DocPage = {
         <>
           <p>
             Plans record the data their strategy targets came from and its age (<code>dataFreshness</code>). <code>pricingkit diff</code> lists it, and
-            stale data is a plan warning. Spec exchange rates can carry <code>exchangeRatesAsOf</code>.
+            stale data is a plan warning. The existing-subscriber notes count too: an App Store increase with{' '}
+            <code>preserveCurrentPrice: false</code> is judged against Apple&apos;s threshold table (<code>priceIncreaseThresholds</code>), and a Google
+            Play migration check that converted 17 US cents a day with the fallback rates records <code>fallbackExchangeRates</code>. A plan with
+            Google Play prices records <code>playPriceRanges</code>, the{' '}
+            <DocLink to="plans#google-play-price-ranges">price range table</DocLink> they were checked against. Spec exchange rates can carry <code>exchangeRatesAsOf</code>.
           </p>
           <CodeBlock
             example
@@ -532,7 +709,7 @@ export const referenceData: DocPage = {
             </li>
           </ul>
           <p>
-            The web app&apos;s <code>/api/ppp</code> applies the same policy per country with live World Bank years (
+            The web app&apos;s <code>/api/ppp</code> applies the same policy per country to whichever live figure it uses, by that figure&apos;s year (
             <code>?pppStale=cap|inflate&amp;pppMaxAge=3</code>): capped countries use the static index, and inflate uses World Bank CPI (FP.CPI.TOTL)
             relative to the US.
           </p>

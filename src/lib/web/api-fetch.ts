@@ -3,16 +3,20 @@
 // It adds what each route needs:
 // - store routes: X-PK-Apple-Token (a JWT signed in this browser) or
 //   X-PK-Google-Token (an access token this browser minted), and X-PK-App
-// - /api/ppp and /api/exchange-rates: the user's own Open Exchange Rates key
-//   (X-PK-OER-Key) when one is saved, and a store token with it or on
-//   ?refresh=true (the server ignores both without one)
+// - /api/ppp and /api/exchange-rates: a store token on ?refresh=true only
+//   (the server refreshes World Bank PPP only alongside one)
 //
 // Writes, applies, bulk updates and exports ask for a token with most of its
 // life left (APPLE_/GOOGLE_APPLY_MIN_VALID_SECONDS). On a 401 it retries
 // once with a new token (the refused one is passed as `rejected`). The clock
 // offset is taken from the server's Date header only on the server's own
-// clock refusals (precheck CLOCK_SKEW / TOKEN_EXPIRED); BrowserKeys refuses to
-// sign with a correction over 10 minutes. A write is retried only
+// clock refusals (precheck CLOCK_SKEW / TOKEN_EXPIRED), or from a second
+// TOKEN_TOO_SHORT on a token just signed with minValidSeconds (a slow clock,
+// then signed once more); BrowserKeys refuses to sign with a correction over
+// 10 minutes (LOCAL_CLOCK, not the Connect prompt). A fresh 20-minute token
+// is TOKEN_TOO_SHORT only when the clock is over about 10 minutes slow, so
+// that path nearly always ends in LOCAL_CLOCK; the extra signing only helps
+// in the sub-second sliver Date's rounding leaves. A write is retried only
 // when the 401 carries the server's precheck marker (X-PK-Auth-Stage:
 // precheck), which only src/middleware/auth.ts sets, before anything was
 // sent to a store. If that fails too, onAuthFailure runs (the Connect prompt).
@@ -27,7 +31,6 @@ import { APPLE_APPLY_MIN_VALID_SECONDS, BrowserKeyError, GOOGLE_APPLY_MIN_VALID_
 export const APPLE_TOKEN_HEADER = 'X-PK-Apple-Token';
 export const GOOGLE_TOKEN_HEADER = 'X-PK-Google-Token';
 export const APP_HEADER = 'X-PK-App';
-export const OER_KEY_HEADER = 'X-PK-OER-Key';
 
 /** The parts of BrowserKeys apiFetch uses */
 export interface TokenProvider {
@@ -44,8 +47,6 @@ export interface ApiFetchDeps {
   activeApp: (platform: KeyPlatform) => string | null;
   /** The store the dashboard is showing, for public routes that take an optional token */
   activePlatform: () => KeyPlatform | null;
-  /** The user's own Open Exchange Rates app ID, or null */
-  oerKey: () => string | null;
   /** The store refused this browser's token twice, or no key is stored: prompt to connect */
   onAuthFailure: (platform: KeyPlatform) => void;
   now?: () => number;
@@ -70,7 +71,7 @@ interface RoutePlan {
   publicData: boolean;
 }
 
-const GOOGLE_PREFIXES = ['/api/products', '/api/subscriptions', '/api/bulk'];
+const GOOGLE_PREFIXES = ['/api/products', '/api/subscriptions', '/api/bulk', '/api/region-currencies'];
 /** Routes that take a store token but no app */
 const NO_APP = new Set(['/api/apple/apps', '/api/apple/active-app', '/api/apple/auth', '/api/active-app']);
 
@@ -156,18 +157,28 @@ export function createApiFetch(deps: ApiFetchDeps) {
    * other 401. Date is whole seconds and stamped before the response travels,
    * so the offset can only come out slightly low: tokens are never dated
    * ahead of the server's clock by it.
+   *
+   * `slowClock` also accepts a precheck TOKEN_TOO_SHORT, but only for a token
+   * just signed with minValidSeconds (the retry), and only when Date shows the
+   * server ahead of the corrected local clock: a fresh 20-minute token the
+   * server finds under 10 minutes left means this clock is slow.
+   * Returns whether an offset was adopted.
    */
-  function syncClock(response: Response, code: string | undefined): void {
-    if (response.headers.get(AUTH_STAGE_HEADER) !== PRECHECK_STAGE) return;
-    if (code !== 'CLOCK_SKEW' && code !== 'TOKEN_EXPIRED') return;
+  function syncClock(response: Response, code: string | undefined, slowClock = false): boolean {
+    if (response.headers.get(AUTH_STAGE_HEADER) !== PRECHECK_STAGE) return false;
+    const tooShort = slowClock && code === 'TOKEN_TOO_SHORT';
+    if (code !== 'CLOCK_SKEW' && code !== 'TOKEN_EXPIRED' && !tooShort) return false;
     const date = response.headers.get('date');
-    if (!date) return;
+    if (!date) return false;
     const server = Date.parse(date);
-    if (!Number.isFinite(server)) return;
+    if (!Number.isFinite(server)) return false;
     const offset = server - now();
     const keys = deps.keys();
     // The offset is applied to the local clock, so compare against the current correction
-    if (Math.abs(offset - keys.getClockOffsetMs()) > CLOCK_SKEW_THRESHOLD_MS) keys.setClockOffsetMs(offset);
+    const change = offset - keys.getClockOffsetMs();
+    if (tooShort ? change <= CLOCK_SKEW_THRESHOLD_MS : Math.abs(change) <= CLOCK_SKEW_THRESHOLD_MS) return false;
+    keys.setClockOffsetMs(offset);
+    return true;
   }
 
   return async function apiFetch(input: string, init: ApiFetchInit = {}): Promise<Response> {
@@ -180,11 +191,9 @@ export function createApiFetch(deps: ApiFetchDeps) {
     const headers = new Headers(requestInit.headers);
 
     if (plan.publicData) {
-      const oer = deps.oerKey();
-      if (oer) headers.set(OER_KEY_HEADER, oer);
-      // The server honours a refresh, and the user's own key, only alongside a
-      // store token (a speed bump against anonymous use); best effort
-      const wantsToken = Boolean(oer) || url.searchParams.get('refresh') === 'true';
+      // The server honours a refresh only alongside a store token (a speed
+      // bump against anonymous use); best effort
+      const wantsToken = url.searchParams.get('refresh') === 'true';
       const tokenPlatform = wantsToken ? deps.activePlatform() : null;
       if (tokenPlatform) {
         try {
@@ -235,10 +244,18 @@ export function createApiFetch(deps: ApiFetchDeps) {
         ? { rejected: first.sent, minValidSeconds: minValid(platform) }
         : { rejected: first.sent, ...(long ? { minValidSeconds: minValid(platform) } : {}) };
     const second = await send(retryOptions);
-    if (second.response.status === 401 && second.sent !== undefined) {
-      syncClock(second.response, await errorCode(second.response));
-      if (!quietAuthFailure) deps.onAuthFailure(platform);
+    if (second.response.status !== 401 || second.sent === undefined) return second.response;
+    // The retry was signed fresh with minValidSeconds: TOKEN_TOO_SHORT again
+    // means a slow clock, not a bad key. Sign once more with the corrected
+    // clock (BrowserKeys answers LOCAL_CLOCK if it is over 10 minutes off).
+    const secondCode = await errorCode(second.response);
+    const adopted = syncClock(second.response, secondCode, retryOptions.minValidSeconds !== undefined);
+    if (adopted && secondCode === 'TOKEN_TOO_SHORT') {
+      const third = await send({ rejected: second.sent, minValidSeconds: minValid(platform) });
+      if (third.response.status === 401 && third.sent !== undefined && !quietAuthFailure) deps.onAuthFailure(platform);
+      return third.response;
     }
+    if (!quietAuthFailure) deps.onAuthFailure(platform);
     return second.response;
   };
 }

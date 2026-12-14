@@ -32,12 +32,14 @@ import {
   serializeChangeSet,
   serializeWorkspacePlan,
   WorkspaceError,
+  WORKSPACE_PLAN_INDEX_BASENAME,
   type ApplyRun,
   type AppRef,
   type ChangeSet,
   type ParityMappingReport,
   type ParityReport,
   type ProductPriceState,
+  type ProductRef,
   type ScheduledBasePolicy,
   type WorkspacePlan,
   type WorkspacePlanEntry,
@@ -45,28 +47,52 @@ import {
 import type { AppleAdapter } from '@/lib/adapters/apple';
 import type { PlayAdapter } from '@/lib/adapters/play';
 import { stringFlag } from '../args';
-import { adapterForApp, readInputFile, readOnly, writeOutputFile, writeOutputFileAtomic, type CommandContext, type CommandResult } from '../context';
+import { adapterForApp, readInputFile, readOnly, writeOutputFile, writeOutputFileAtomic, type CommandContext, type CommandResult, type PriceReader } from '../context';
 import { csvImportOutcomes, formatCsvOutcomes, offerImportStates, withCsvWarnings, type CsvRowOutcome } from '../csv-report';
 import { CliError, EXIT_CHANGES, EXIT_ERROR, EXIT_OK, UsageError } from '../errors';
 import { loadWorkspace, type LoadedWorkspace, type LoadedWorkspaceApp } from '../workspace';
 import { defaultRunFile } from './apply';
 import { formatPlanSummary, summarizeChangeSet, type PlanSummary } from './diff';
-import { assertSpecGuards, baseApplyNote, deviationNote, deviationSkips, formatOfferPlan, formatSyncPlan, planFromSpec } from './plan';
+import {
+  assertSpecGuards,
+  baseApplyNote,
+  deviationNote,
+  deviationSkips,
+  formatOfferPlan,
+  formatSyncPlan,
+  planFromSpec,
+  type OfferPlanner,
+  type OfferSyncPlanner,
+} from './plan';
 import { formatParityReport } from './parity';
 import { defaultUndoFile } from './undo';
 
 export const DEFAULT_WORKSPACE_PLAN_DIR = 'pricingkit-plans';
-export const WORKSPACE_PLAN_INDEX = 'workspace-plan.json';
+export const WORKSPACE_PLAN_INDEX = `${WORKSPACE_PLAN_INDEX_BASENAME}.json`;
 
-type AnyAdapter = AppleAdapter | PlayAdapter;
+/**
+ * What plan --workspace and parity --workspace hold for each app: the read side,
+ * the ownership check and the two planners. Like plain `plan`, no way to reach
+ * apply(), applyMany() or applyOffer().
+ */
+export type WorkspacePlanningView = PriceReader & OfferPlanner & OfferSyncPlanner & { verifyProduct(product: ProductRef): Promise<void> };
 
-/** Adapters built on first use, one per app, never shared between apps */
+export function planningView(adapter: AppleAdapter | PlayAdapter): WorkspacePlanningView {
+  return {
+    ...readOnly(adapter),
+    verifyProduct: (product) => adapter.verifyProduct(product),
+    planOffers: (input) => adapter.planOffers(input),
+    planOfferSync: (input) => adapter.planOfferSync(input),
+  };
+}
+
+/** Planning views built on first use, one per app, never shared between apps */
 class AdapterPool {
-  private readonly adapters = new Map<string, Promise<AnyAdapter>>();
+  private readonly adapters = new Map<string, Promise<WorkspacePlanningView>>();
   constructor(private readonly ctx: CommandContext) {}
-  get(app: AppRef): Promise<AnyAdapter> {
+  get(app: AppRef): Promise<WorkspacePlanningView> {
     const key = JSON.stringify(app);
-    if (!this.adapters.has(key)) this.adapters.set(key, adapterForApp(this.ctx, app));
+    if (!this.adapters.has(key)) this.adapters.set(key, adapterForApp(this.ctx, app).then(planningView));
     return this.adapters.get(key)!;
   }
 }
@@ -85,7 +111,7 @@ interface AppPlans {
   csv: CsvRowOutcome[];
 }
 
-async function planApp(loaded: LoadedWorkspaceApp, adapter: AnyAdapter, createdAt: string, scheduledBase: ScheduledBasePolicy): Promise<AppPlans> {
+async function planApp(loaded: LoadedWorkspaceApp, adapter: WorkspacePlanningView, createdAt: string, scheduledBase: ScheduledBasePolicy): Promise<AppPlans> {
   const out: AppPlans = { states: [], csv: [] };
   const baseImports = loaded.csvImports.filter((i) => !i.offer);
   const offerImports = loaded.csvImports.filter((i) => i.offer);
@@ -139,17 +165,39 @@ async function planApp(loaded: LoadedWorkspaceApp, adapter: AnyAdapter, createdA
   return out;
 }
 
-/** Rename files to <name>.stale-<timestamp> (a free name), so a new plan can't be resumed or undone with them */
-async function moveAside(ctx: CommandContext, dir: string, names: string[], at: string): Promise<Array<{ from: string; to: string }>> {
+/** The files a plan leaves behind besides itself: its run log, its undo plan and the undo plan's run log */
+const LOG_SUFFIXES = ['.run.json', '.undo.json', '.undo.run.json'] as const;
+
+interface StaleGroup {
+  /** Plan file name without .json, e.g. "other" or "other.offers" */
+  base: string;
+  /** The plan file and the leftovers that exist */
+  files: string[];
+}
+
+/**
+ * Move earlier plans aside together with their run logs and undo plans, under one stamp:
+ * x.json -> x.stale-<ts>.json, x.run.json -> x.stale-<ts>.run.json, ... A run log is only
+ * undoable with the plan it belongs to, so the plan goes with it (and `undo <plan> <run>`
+ * keeps working on the moved pair). The stamp is the first free one for every group.
+ */
+async function moveAside(ctx: CommandContext, dir: string, groups: StaleGroup[], at: string): Promise<Array<{ base: string; stamp: string; moved: Array<{ from: string; to: string }> }>> {
   const stamp = at.replace(/[^0-9]/g, '').slice(0, 14);
-  const moved: Array<{ from: string; to: string }> = [];
-  for (const name of names) {
-    let to = `${name}.stale-${stamp}`;
-    for (let n = 2; existsSync(resolve(ctx.cwd, dir, to)); n++) to = `${name}.stale-${stamp}-${n}`;
-    await rename(resolve(ctx.cwd, dir, name), resolve(ctx.cwd, dir, to));
-    moved.push({ from: name, to });
+  const target = (name: string, base: string, s: string) => `${base}.stale-${s}${name.slice(base.length)}`;
+  const taken = (s: string) => groups.some((g) => [`${g.base}.json`, ...LOG_SUFFIXES.map((x) => `${g.base}${x}`)].some((f) => existsSync(resolve(ctx.cwd, dir, target(f, g.base, s)))));
+  let free = stamp;
+  for (let n = 2; taken(free); n++) free = `${stamp}-${n}`;
+  const result: Array<{ base: string; stamp: string; moved: Array<{ from: string; to: string }> }> = [];
+  for (const group of groups) {
+    const moved: Array<{ from: string; to: string }> = [];
+    for (const name of group.files) {
+      const to = target(name, group.base, free);
+      await rename(resolve(ctx.cwd, dir, name), resolve(ctx.cwd, dir, to));
+      moved.push({ from: name, to });
+    }
+    result.push({ base: group.base, stamp: free, moved });
   }
-  return moved;
+  return result;
 }
 
 /** The undo index next to a workspace plan index: x.json -> x.undo.json (never the input itself) */
@@ -213,18 +261,24 @@ export async function planWorkspaceCommand(ctx: CommandContext, workspacePath: s
   }
   if (files.length === 0 && !(loaded.workspace.parity ?? []).length) throw new UsageError('The workspace has no specs, rules or offer specs to plan');
   // Run logs and undo plans of earlier plans with these names: a new plan must never be resumed from
-  // (or undone with) them. Kept, not deleted: they are what undoes an earlier run.
-  const leftovers = [WORKSPACE_PLAN_INDEX, ...files.map((f) => f.file)]
-    .flatMap((f) => {
-      const base = f.replace(/\.json$/, '');
-      return [`${base}.run.json`, `${base}.undo.json`, `${base}.undo.run.json`];
-    })
-    .filter((f) => existsSync(resolve(ctx.cwd, outDir, f)));
+  // (or undone with) them. Kept, not deleted: they are what undoes an earlier run, so the plan they
+  // belong to is kept with them (moved aside under the same stamp), and so is the index naming it.
+  const exists = (f: string) => existsSync(resolve(ctx.cwd, outDir, f));
+  const staleGroups: StaleGroup[] = files
+    .map((f) => f.file.replace(/\.json$/, ''))
+    .filter((base) => LOG_SUFFIXES.some((x) => exists(`${base}${x}`)))
+    .map((base) => ({ base, files: [`${base}.json`, ...LOG_SUFFIXES.map((x) => `${base}${x}`)].filter(exists) }));
+  const indexBase = WORKSPACE_PLAN_INDEX.replace(/\.json$/, '');
+  const indexLogs = LOG_SUFFIXES.some((x) => exists(`${indexBase}${x}`));
+  if (staleGroups.length > 0 || indexLogs) {
+    staleGroups.push({ base: indexBase, files: [WORKSPACE_PLAN_INDEX, ...LOG_SUFFIXES.map((x) => `${indexBase}${x}`)].filter(exists) });
+  }
+  const leftovers = staleGroups.flatMap((g) => g.files.filter((f) => f !== `${g.base}.json`));
   if (ctx.flags.force !== true) {
     const existing = [WORKSPACE_PLAN_INDEX, ...files.map((f) => f.file)].filter((f) => existsSync(resolve(ctx.cwd, outDir, f)));
     if (existing.length > 0 || leftovers.length > 0) {
       throw new UsageError(
-        `${outDir} already has ${[...existing, ...leftovers].join(', ')}. Pass --force to replace the plans (run logs and undo plans are then moved aside, not deleted), or choose another --out-dir`
+        `${outDir} already has ${[...existing, ...leftovers].join(', ')}. Pass --force to replace the plans (run logs and undo plans are then moved aside with the plans they belong to, not deleted), or choose another --out-dir`
       );
     }
   }
@@ -239,11 +293,25 @@ export async function planWorkspaceCommand(ctx: CommandContext, workspacePath: s
   const parity = await plannedParity(loaded, results, pool, createdAt);
 
   await mkdir(resolve(ctx.cwd, outDir), { recursive: true });
-  const movedAside = await moveAside(ctx, outDir, leftovers, createdAt);
+  const movedAside = await moveAside(ctx, outDir, staleGroups, createdAt);
   const entries: WorkspacePlanEntry[] = [];
   const text: string[] = [`Workspace ${workspacePath}: ${loaded.apps.length} apps (${loaded.apps.map((a) => `${a.entry.id} ${appLabel(a.entry.app)}`).join(', ')})`];
   if (movedAside.length > 0) {
-    text.push(`Moved aside the run logs and undo plans of the earlier plans (keep them to undo those runs): ${movedAside.map((m) => `${m.from} -> ${m.to}`).join(', ')}`);
+    text.push(
+      `Moved aside the earlier plans with their run logs and undo plans (keep them to undo those runs): ${movedAside.flatMap((g) => g.moved.map((m) => `${m.from} -> ${m.to}`)).join(', ')}`
+    );
+    for (const group of movedAside) {
+      if (group.base === indexBase) continue;
+      const moved = (suffix: string) => group.moved.find((m) => m.from === `${group.base}${suffix}`)?.to;
+      const plan = moved('.json');
+      const runLog = moved('.run.json');
+      if (!plan || !runLog) continue;
+      text.push(
+        moved('.undo.json')
+          ? `  ${join(outDir, plan)}: its undo plan is ${join(outDir, moved('.undo.json')!)}`
+          : `  To undo the run of ${join(outDir, plan)}: pricingkit undo ${join(outDir, plan)} ${join(outDir, runLog)}`
+      );
+    }
   }
   const plans: Record<string, ChangeSet> = {};
   let failed = false;
@@ -268,8 +336,11 @@ export async function planWorkspaceCommand(ctx: CommandContext, workspacePath: s
   }
   if (parity) {
     text.push('', formatParityReport(parity));
-    changes ||= !parity.inParity;
+    // Same outcomes as `parity`: a gap is something to change (2); a parity that couldn't be
+    // checked is an error (1) unless the plans have changes, which keep 2 (board decision, PRI-34)
+    changes ||= parity.status === 'gaps';
   }
+  const parityUnchecked = parity?.status === 'notChecked';
   const index = buildWorkspacePlan({ createdAt, ...(loaded.workspace.description ? { description: loaded.workspace.description } : {}), plans: entries, ...(parity ? { parity } : {}) });
   const indexPath = join(outDir, WORKSPACE_PLAN_INDEX);
   const writtenIndex = await writeOutputFile(ctx, indexPath, serializeWorkspacePlan(index));
@@ -288,7 +359,7 @@ export async function planWorkspaceCommand(ctx: CommandContext, workspacePath: s
   );
   const csv = [...results.values()].flatMap((r) => r.csv);
   return {
-    exitCode: failed ? EXIT_ERROR : changes ? EXIT_CHANGES : EXIT_OK,
+    exitCode: failed ? EXIT_ERROR : changes ? EXIT_CHANGES : parityUnchecked ? EXIT_ERROR : EXIT_OK,
     json: { workspacePlan: index, plans, ...(csv.length > 0 ? { csvImport: csv } : {}) },
     text: text.join('\n'),
   };

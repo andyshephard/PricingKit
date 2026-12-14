@@ -145,6 +145,25 @@ describe('undoing Play offer ops', () => {
     expect(invertPlayOfferOp(op('deleteOffer', state({ state: 'DRAFT' }), null))).toMatchObject({ op: { kind: 'createOffer', after: { state: 'DRAFT' } } });
     expect(invertPlayOfferOp(op('deleteOffer', state({ state: 'DRAFT' }), null, { regionsVersion: undefined })).notReversible).toMatch(/no regionsVersion/);
   });
+
+  it('keeps regions the run log found in an old currency at their new config, also for a failed update', () => {
+    const priced = state({
+      phases: [{ duration: 'P1Y', recurrenceCount: 1, regions: { US: { type: 'price', currency: 'USD', amount: '39.99' }, GB: { type: 'price', currency: 'GBP', amount: '29.99' } } }],
+    });
+    const update = op('updateOfferPrices', priced, state());
+    for (const failed of [false, true]) {
+      const inverse = invertPlayOfferOp(update, { failed, response: { oldCurrencyRegions: ['GB'] } });
+      expect(inverse.op!.after!.phases[0].regions).toEqual({ US: { type: 'price', currency: 'USD', amount: '39.99' }, GB: { type: 'relativeDiscount', fraction: '0.5' } });
+      expect(inverse.caveat).toMatch(/GB keeps its new price/);
+    }
+    // Not recorded (older run logs, or not checked): everything goes back, as before
+    expect(invertPlayOfferOp(update).op!.after).toEqual(priced);
+    // Junk and regions without a currency before are ignored
+    expect(invertPlayOfferOp(update, { response: { oldCurrencyRegions: ['FR', 7] } }).op!.after).toEqual(priced);
+    expect(invertPlayOfferOp(op('updateOfferPrices', state(), priced), { response: { oldCurrencyRegions: ['GB'] } }).op!.after).toEqual(state());
+    // Every region recorded: nothing left to undo
+    expect(invertPlayOfferOp(update, { response: { oldCurrencyRegions: ['GB', 'US'] } })).toEqual({ notReversible: expect.stringMatching(/GB, US keep their new price.*Nothing else to undo/) });
+  });
 });
 
 describe('Play phase prices per region', () => {
@@ -306,6 +325,49 @@ describe('review fixes', () => {
     expect(plan.manualActions).toMatchObject([{ code: 'RULE_NOT_APPLICABLE', territories: ['US'], message: expect.stringMatching(/no longer below the base price/) }]);
     expect(plan.changeSet.skipped?.some((s) => s.territory === 'US')).toBeFalsy();
     expect(plan.entries[0].action).toBe('manual');
+  });
+
+  it('never reports an offer in step when the rule could not price some of its regions (PRI-99)', () => {
+    const regions = { US: { newSubscriberAvailability: true }, DE: { newSubscriberAvailability: true } };
+    const offer = state({ key: 'fixed-intro', regions, phases: [{ duration: 'P1Y', recurrenceCount: 1, regions: { US: { type: 'price', currency: 'USD', amount: '29.99' }, DE: { type: 'price', currency: 'EUR', amount: '24.99' } } }] });
+    const sync = (pricing: Parameters<typeof planPlayOfferSync>[0]['rules'][number]['pricing'], o = offer) =>
+      planPlayOfferSync({
+        app,
+        rules: [{ product, kind: 'play.offer', key: o.key, pricing, syncWithBase: true }],
+        // The base plan has no price in DE (base has US, GB, JP only)
+        products: [{ product, billingPeriod: 'P1Y', base, offers: [store(o)] }],
+        regionsVersion: '2025/03',
+      });
+
+    const plan = sync({ type: 'fixed', prices: { US: '29.99', DE: '24.99' } });
+    expect(plan.changeSet.ops).toEqual([]);
+    expect(plan.changeSet.skipped).toMatchObject([{ territory: 'DE', reason: 'NOT_CONFIGURED' }]);
+    expect(plan.manualActions).toMatchObject([{ code: 'RULE_NOT_APPLICABLE', territories: ['DE'], message: expect.stringMatching(/couldn't price 1 region of the Play offer "fixed-intro".*weren't checked/) }]);
+    expect(plan.entries[0].action).toBe('manual');
+
+    // A relative discount follows the base, but not in a region without a base price
+    const relative = state({ key: 'half', regions, phases: [{ duration: 'P1Y', recurrenceCount: 1, regions: { US: { type: 'relativeDiscount', fraction: '0.5' }, DE: { type: 'relativeDiscount', fraction: '0.5' } } }] });
+    const followed = sync({ type: 'play.relativeDiscount', fraction: '0.5' }, relative);
+    expect(followed.manualActions).toMatchObject([{ code: 'RULE_NOT_APPLICABLE', territories: ['DE'] }]);
+    expect(followed.entries[0].action).toBe('manual');
+
+    // Fully priceable: still in step, no manual action
+    const fine = sync({ type: 'fixed', prices: { US: '29.99' } }, state({ key: 'us-only', regions: { US: regions.US }, phases: [{ duration: 'P1Y', recurrenceCount: 1, regions: { US: { type: 'price', currency: 'USD', amount: '29.99' } } }] }));
+    expect(fine.manualActions).toEqual([]);
+    expect(fine.entries[0].action).toBe('none');
+  });
+
+  it('leaves deviation skips to the plan error (exit 1), not a manual action', () => {
+    const offer = state({ key: 'pct', regions: { US: { newSubscriberAvailability: true } }, phases: [{ duration: 'P1Y', recurrenceCount: 1, regions: { US: { type: 'price', currency: 'USD', amount: '29.99' } } }] });
+    const plan = planPlayOfferSync({
+      app,
+      rules: [{ product, kind: 'play.offer', key: 'pct', pricing: { type: 'percentOfCurrent', percent: '50', snap: 'nearest' }, syncWithBase: true }],
+      products: [{ product, billingPeriod: 'P1Y', base, offers: [store(offer)] }],
+      snaps: { 'google:subscription:com.example.pro/annual|pct': { resolved: { US: { currency: 'USD', amount: '31.99' } }, unresolved: {} } },
+      regionsVersion: '2025/03',
+    });
+    expect(plan.changeSet.skipped).toMatchObject([{ territory: 'US', reason: 'DEVIATION_ABOVE_THRESHOLD' }]);
+    expect(plan.manualActions).toEqual([]);
   });
 
   it('tags start with a letter', () => {

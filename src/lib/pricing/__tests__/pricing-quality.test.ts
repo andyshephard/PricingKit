@@ -25,6 +25,7 @@ import {
   type ProductPriceState,
 } from '@/lib/pricing';
 import { PRICE_TIER_DATA_GENERATED_AT } from '@/lib/apple-connect/price-tier-data';
+import { serializePricesCsv, type PricesCsvEntry } from '@/lib/pricing/prices-csv';
 
 const appleSub = { platform: 'apple', type: 'subscription', id: '1234567890' } as const;
 const playPlan = { platform: 'google', type: 'subscription', productId: 'pro', basePlanId: 'annual' } as const;
@@ -101,6 +102,27 @@ describe('stale PPP factors', () => {
     expect(inflated.skipped.map((s) => `${s.territory}:${s.reason}`).sort()).toEqual(['GB:STALE_REFERENCE_DATA', 'TR:STALE_REFERENCE_DATA']);
     expect(inflated.warnings).toEqual(expect.arrayContaining([{ territory: 'IN', message: expect.stringMatching(/inflated by relative CPI x1\.2000/) }]));
   });
+
+  it('strategy specs use index figures as they are: IN base -> CH about 5.6x, no clamp (PRI-26)', () => {
+    const now = new Date('2026-10-27T00:00:00Z');
+    const withCh: ProductPriceState = { ...state(appleSub), territories: { ...state(appleSub).territories, CH: { territory: 'CH', currency: 'CHF', current: { currency: 'CHF', amount: '9.00' } } } };
+    const targets = { type: 'strategy', strategy: 'ppp', base: { territory: 'IN', amount: '1000' }, territories: ['IN', 'CH'], exchangeRates: { USD: '1', INR: '100', CHF: '0.8' } };
+    const result = specTargets({ product: appleSub, targets } as PricingSpecProduct, withCh, { now });
+    // 1000 INR = 10 USD, x 1.23 / 0.22, x 0.8 CHF/USD
+    expect(Number(result.targets.CH.amount)).toBeCloseTo(10 * (1.23 / 0.22) * 0.8, 1);
+    expect(result.warnings).toBeUndefined();
+  });
+
+  it('a CPI-inflated PPP figure is not clamped either: it is used as it is and the plan warns (PRI-26)', () => {
+    const now = new Date('2030-01-01T00:00:00Z');
+    const ppp = (extra: object): PricingSpecProduct => ({ product: appleSub, targets: { type: 'strategy', strategy: 'ppp', base: { territory: 'US', amount: '9.99' }, territories: ['US', 'TR'], ...extra } as PricingSpecProduct['targets'] });
+    const fresh = specTargets(ppp({ pppStaleness: { maxAgeYears: 10 } }), state(appleSub), { now });
+    const inflated = specTargets(ppp({ pppStaleness: { mode: 'inflate', cpi: { US: '1', TR: '30' } } }), state(appleSub), { now });
+    expect(Number(inflated.targets.TR.amount) / Number(fresh.targets.TR.amount)).toBeCloseTo(30, 1);
+    expect(inflated.warnings).toEqual(expect.arrayContaining([
+      { territory: 'TR', message: expect.stringMatching(/^TR: PPP figure \d+\.\d\dx the US level is outside 0\.1 to 2\.0; .*The price was not adjusted\.$/) },
+    ]));
+  });
 });
 
 describe('custom strategy', () => {
@@ -115,6 +137,21 @@ describe('custom strategy', () => {
     const halved = specTargets(custom({ multipliers: { US: '2', GB: '0.9', IN: '0.4' } }), state(appleSub));
     expect(Number(halved.targets.IN.amount)).toBeCloseTo(expected('IN', 'INR', 0.2), 1);
     expect(halved.targets.US).toEqual({ currency: 'USD', amount: '10' });
+  });
+
+  it('the table is not raised to a minimum price (PRI-43, PRI-179)', () => {
+    // 0.99 x 0.3 x 43.41 = 12.89 TRY (the old index minimum was 19); 1.99 x 0.3 x 0.73 = 0.44 GBP (was 0.79)
+    const tr = specTargets({ product: appleSub, targets: { type: 'strategy', strategy: 'custom', base: { territory: 'US', amount: '0.99' }, multipliers: { TR: '0.3' } } as PricingSpecProduct['targets'] }, state(appleSub));
+    expect(tr.targets.TR).toEqual({ currency: 'TRY', amount: '12.89' });
+    expect(tr.warnings).toBeUndefined();
+    const gb = specTargets({ product: appleSub, targets: { type: 'strategy', strategy: 'custom', base: { territory: 'US', amount: '1.99' }, multipliers: { GB: '0.3' } } as PricingSpecProduct['targets'] }, state(appleSub));
+    expect(Number(gb.targets.GB.amount)).toBeLessThan(0.79);
+  });
+
+  it('an index strategy is not raised to a minimum either, and adds no plan warning (PRI-179)', () => {
+    const result = specTargets({ product: appleSub, targets: { type: 'strategy', strategy: 'direct', base: { territory: 'US', amount: '0.1' }, territories: ['TR'] } as PricingSpecProduct['targets'] }, state(appleSub));
+    expect(result.targets.TR).toEqual({ currency: 'TRY', amount: '4.34' });
+    expect(result.warnings).toBeUndefined();
   });
 
   it('"all" or a list fills territories without a multiplier from PPP (static index), never skipped, never 1.0', () => {
@@ -192,8 +229,39 @@ describe('multiplier CSV', () => {
       'line 5: the territory is listed twice',
     ]);
     expect(fail('territory,multiplier\nGB,')).toEqual(['no row has a multiplier']);
-    expect(fail('territory,multiplier\n"GB,1')).toEqual(['a quoted field is not closed']);
+    expect(fail('territory,multiplier\n"GB,1')).toEqual(['line 2: a quoted field is not closed']);
     expect(fail('')).toEqual(['the file is empty']);
+  });
+});
+
+describe('multiplier CSV from a prices CSV export', () => {
+  const entry = (territory: string, currency: string, price: string, offer?: { offerKind: 'apple.promo'; offerKey: string }) =>
+    ({ app: 'com.example.app', platform: 'apple', productType: 'subscription', product: '123', territory, currency, price, ...offer }) as PricesCsvEntry;
+  const withMultipliers = (csv: string, multipliers: Record<number, string>) =>
+    csv
+      .trimEnd()
+      .split('\r\n')
+      .map((line, i) => (i === 0 ? line : i === 1 ? `${line},multiplier` : `${line},${multipliers[i] ?? ''}`))
+      .join('\r\n');
+
+  it('skips the format line and reads the export with a multiplier column added', () => {
+    const csv = serializePricesCsv([entry('GB', 'GBP', '4.99'), entry('IN', 'INR', '399'), entry('US', 'USD', '5.99')]);
+    expect(csv.startsWith('# pricingkit.prices v1')).toBe(true);
+    expect(parseMultiplierCsv(withMultipliers(csv, { 2: '0.9', 3: '0.4' }))).toEqual({ GB: '0.9', IN: '0.4' });
+    expect(parseMultiplierText(withMultipliers(csv, { 2: '0.9' }))).toEqual({ GB: '0.9' });
+  });
+
+  it('ignores offer rows, so filling the multiplier on every row of a territory is fine', () => {
+    const csv = serializePricesCsv([entry('GB', 'GBP', '4.99'), entry('GB', 'GBP', '2.99', { offerKind: 'apple.promo', offerKey: 'HALF' })]);
+    const lines = csv.trimEnd().split('\r\n');
+    expect(lines).toHaveLength(4);
+    expect(parseMultiplierCsv(withMultipliers(csv, { 2: '0.9', 3: '0.9' }))).toEqual({ GB: '0.9' });
+  });
+
+  it('names source lines, counting blank lines and quoted newlines', () => {
+    expect(() => parseMultiplierCsv('territory,multiplier\n\nGB,abc\n')).toThrow(/line 3: the multiplier/);
+    expect(() => parseMultiplierCsv('note,territory,multiplier\n"a\nb",GB,1\n"c",GB,2\n')).toThrow(/line 4: the territory is listed twice/);
+    expect(() => parseMultiplierCsv('# pricingkit.prices v1\nterritory,multiplier\nGB,x\n')).toThrow(/line 3: the multiplier/);
   });
 });
 

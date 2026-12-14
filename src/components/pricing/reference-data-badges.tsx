@@ -11,16 +11,19 @@ import type { FreshnessEntry, ReferenceDataId } from '@/lib/pricing';
 
 const SHORT: Record<ReferenceDataId, string> = {
   ppp: 'PPP',
+  pppImf: 'PPP (IMF)',
   bigmac: 'Big Mac',
   netflix: 'Netflix',
   fallbackExchangeRates: 'FX (fallback)',
   exchangeRates: 'FX',
   appleTiers: 'Apple tiers',
+  priceIncreaseThresholds: 'Consent thresholds',
+  playPriceRanges: 'Play price ranges',
 };
 
 /** The data sets a strategy uses (exchange rates always; Apple tiers in Apple previews) */
 export function referenceDataFor(strategy: string, options: { appleTiers?: boolean } = {}): ReferenceDataId[] {
-  const index: ReferenceDataId[] = strategy === 'ppp' ? ['ppp'] : strategy === 'bigmac' ? ['bigmac'] : strategy === 'netflix' ? ['netflix'] : [];
+  const index: ReferenceDataId[] = strategy === 'ppp' ? ['pppImf', 'ppp'] : strategy === 'bigmac' ? ['bigmac'] : strategy === 'netflix' ? ['netflix'] : [];
   return [...index, 'exchangeRates', 'fallbackExchangeRates', ...(options.appleTiers ? (['appleTiers'] as const) : [])];
 }
 

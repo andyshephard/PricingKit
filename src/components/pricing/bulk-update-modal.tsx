@@ -39,7 +39,12 @@ import {
 import { GOOGLE_PLAY_REGIONS } from '@/lib/google-play/types';
 import { cn } from '@/lib/utils';
 import { ReviewDialog, type ReviewChange } from './review-dialog';
+import { bulkPriceRangeLines } from './play-price-range';
 import { apiFetch } from '@/lib/web/client';
+import { currencyChangeLines } from './region-currency';
+import { bulkWriteOutcome } from './bulk-outcome';
+import { amountInCurrency } from '@/lib/pricing/rounding';
+import { FIXED_CONVERSION_ROUNDINGS, type FixedConversionRounding } from '@/lib/pricing/convert-fixed';
 
 const bulkUpdateFormSchema = z
   .object({
@@ -47,12 +52,19 @@ const bulkUpdateFormSchema = z
     value: z.number().optional(),
     currency: z.string().optional(),
     roundTo: z.number().min(0).max(0.99).optional(),
+    /** Fixed: how an amount converted into another billing currency is rounded */
+    rounding: z.enum(FIXED_CONVERSION_ROUNDINGS).optional(),
     targetRegions: z.array(z.string()).min(1, 'Select at least one region'),
   })
   .superRefine((data, ctx) => {
     if (data.operationType === 'fixed') {
       if (data.value === undefined || data.value < 0) ctx.addIssue({ code: 'custom', path: ['value'], message: 'Enter a price of 0 or more' });
       if (!/^[A-Z]{3}$/.test(data.currency ?? '')) ctx.addIssue({ code: 'custom', path: ['currency'], message: 'Enter a currency code, e.g. USD' });
+      // The server refuses these too: more decimals than the currency has is never rounded
+      else if (data.value !== undefined && data.value >= 0) {
+        const fixed = amountInCurrency(data.value, data.currency ?? '');
+        if ('error' in fixed) ctx.addIssue({ code: 'custom', path: ['value'], message: fixed.error });
+      }
     }
   });
 
@@ -69,6 +81,10 @@ interface BulkUpdateResult {
     newPrice: string;
   }>;
   skippedRegions?: Array<{ regionCode: string; reason: string }>;
+  /** Regions changed with a note on the new price: raised to Google Play's minimum, or above its listed maximum */
+  warnings?: Array<{ regionCode: string; code: string; message: string }>;
+  /** Regions Google Play moved to a new billing currency; `priced` when this update prices them in it */
+  currencyChanges?: Array<{ regionCode: string; billedIn: string; storedPrice: string; priced: boolean }>;
 }
 
 /** Items or base plans the route dropped because the request already covers them */
@@ -81,8 +97,10 @@ interface BulkDuplicate {
 
 interface BulkRequestBody {
   items: Array<{ type: 'product' | 'subscription'; id: string }>;
-  operation: { type: BulkUpdateFormData['operationType']; value?: number; currency?: string; roundTo?: number };
+  operation: { type: BulkUpdateFormData['operationType']; value?: number; currency?: string; roundTo?: number; rounding?: FixedConversionRounding };
   targetRegions: string[];
+  /** The preview's exchange rates (fixed prices converted into other currencies), sent back with the write */
+  exchangeRatesTimestamp?: number;
 }
 
 /** The preview's current prices, which the update is confirmed against: a region whose price changed since is left alone */
@@ -133,18 +151,54 @@ function DuplicatesNote({ duplicates }: { duplicates: BulkDuplicate[] }) {
   );
 }
 
-function PreviewWarnings({ failures, skippedRegions, duplicates }: { failures: BulkUpdateResult[]; skippedRegions: number; duplicates: BulkDuplicate[] }) {
+function PreviewWarnings({
+  failures,
+  skippedRegions,
+  duplicates,
+  currencyChanges,
+  rangeLines,
+}: {
+  failures: BulkUpdateResult[];
+  skippedRegions: number;
+  duplicates: BulkDuplicate[];
+  currencyChanges: string[];
+  rangeLines: string[];
+}) {
   return (
     <div className="space-y-1">
+      {rangeLines.length > 0 && (
+        <div>
+          <p>Notes on new prices (currency conversions, Google Play&apos;s published price ranges):</p>
+          <ul className="mt-1 text-xs">
+            {rangeLines.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {currencyChanges.length > 0 && (
+        <div>
+          <p>Google Play changed the billing currency of a region. A percentage or rounding never prices it; a fixed price in the new currency does:</p>
+          <ul className="mt-1 font-mono text-xs">
+            {currencyChanges.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       {failures.length > 0 && (
         <p>
           {failures.length} {failures.length === 1 ? 'item' : 'items'} can&apos;t be changed and will be left alone:{' '}
-          {failures.map((f) => `${itemLabel(f)} (${f.error ?? 'failed'})`).join('; ')}.
+          {failures
+            .map((f) => `${itemLabel(f)} (${f.currencyChanges?.some((c) => !c.priced) ? 'billing currency changed, see above' : f.error ?? 'failed'})`)
+            .join('; ')}
+          .
         </p>
       )}
       {skippedRegions > 0 && (
         <p>
-          {skippedRegions} target {skippedRegions === 1 ? 'region is' : 'regions are'} skipped (no current price, or billed in another currency).
+          {skippedRegions} target {skippedRegions === 1 ? 'region is' : 'regions are'} skipped (no current price, or its billing currency
+          changed).
         </p>
       )}
       {duplicates.length > 0 && <p>{duplicates.length} repeated {duplicates.length === 1 ? 'selection is' : 'selections are'} applied once.</p>}
@@ -180,6 +234,7 @@ export function BulkUpdateModal({
       value: 10,
       currency: 'USD',
       roundTo: 0.99,
+      rounding: 'nearest-99',
       targetRegions: [],
     },
   });
@@ -226,11 +281,18 @@ export function BulkUpdateModal({
           value: data.operationType === 'round' ? undefined : data.value,
           currency: data.operationType === 'fixed' ? data.currency?.trim().toUpperCase() : undefined,
           roundTo: data.operationType === 'round' ? data.roundTo : undefined,
+          rounding: data.operationType === 'fixed' ? data.rounding : undefined,
         },
         targetRegions: data.targetRegions,
       };
       const result = await postBulk({ ...request, dryRun: true });
-      setPreview({ request, results: result.results, duplicates: result.duplicates ?? [] });
+      // A write converts with the preview's rates only (RATES_CHANGED otherwise)
+      const ratesTimestamp = typeof result.exchangeRates?.timestamp === 'number' ? result.exchangeRates.timestamp : undefined;
+      setPreview({
+        request: { ...request, ...(ratesTimestamp !== undefined ? { exchangeRatesTimestamp: ratesTimestamp } : {}) },
+        results: result.results,
+        duplicates: result.duplicates ?? [],
+      });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Preview failed');
     } finally {
@@ -243,36 +305,25 @@ export function BulkUpdateModal({
     if (!preview) return;
     setIsSubmitting(true);
     try {
-      const result = await postBulk({ ...preview.request, expectedPrices: expectedPricesFrom(preview.results) });
+      const response = await apiFetch('/api/bulk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...preview.request, expectedPrices: expectedPricesFrom(preview.results) }),
+      });
+      // Subscription results are per base plan. A token Google refused partway
+      // (401 STORE_REFUSED_TOKEN) still carries what was written before it.
+      const outcome = bulkWriteOutcome<BulkUpdateResult, BulkDuplicate>(
+        response.status,
+        await response.json(),
+        type === 'product' ? 'item' : 'base plan'
+      );
+      if ('error' in outcome) throw new Error(outcome.error);
+
       setPreview(null);
-      setResults(result.results);
-      setDuplicates(result.duplicates ?? []);
-
-      // Subscription results are per base plan
-      const unit = type === 'product' ? 'item' : 'base plan';
-
-      const skippedRegions: number = result.skippedRegions ?? 0;
-      const skippedNote = skippedRegions > 0
-        ? `, ${skippedRegions} region${skippedRegions !== 1 ? 's' : ''} skipped`
-        : '';
-
-      if (result.successful === 0) {
-        // Never report "Successfully updated 0 items"
-        toast.error(
-          `No ${unit}s were updated (${result.failed} failed${skippedNote})`
-        );
-      } else if (result.failed > 0) {
-        toast.warning(
-          `Updated ${result.successful} ${unit}s, ${result.failed} failed${skippedNote}`
-        );
-        onSuccess();
-      } else if (skippedRegions > 0) {
-        toast.warning(`Updated ${result.successful} ${unit}s${skippedNote}`);
-        onSuccess();
-      } else {
-        toast.success(`Successfully updated ${result.successful} ${unit}s`);
-        onSuccess();
-      }
+      setResults(outcome.results);
+      setDuplicates(outcome.duplicates);
+      toast[outcome.level](outcome.message);
+      if (outcome.refresh) onSuccess();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Bulk update failed');
     } finally {
@@ -283,6 +334,8 @@ export function BulkUpdateModal({
   const reviewChanges = useMemo(() => (preview ? reviewChangesFrom(preview.results) : []), [preview]);
   const previewFailures = preview?.results.filter((r) => !r.success) ?? [];
   const previewSkippedRegions = preview?.results.reduce((n, r) => n + (r.skippedRegions?.length ?? 0), 0) ?? 0;
+  const previewCurrencyChanges = useMemo(() => (preview ? currencyChangeLines(preview.results) : []), [preview]);
+  const previewRangeLines = useMemo(() => (preview ? bulkPriceRangeLines(preview.results) : []), [preview]);
   const fixedCurrency = preview?.request.operation.type === 'fixed' ? preview.request.operation.currency : undefined;
 
   const handleClose = () => {
@@ -394,7 +447,7 @@ export function BulkUpdateModal({
                       {operationType === 'percentage' &&
                         'Increase or decrease prices by a percentage'}
                       {operationType === 'fixed' &&
-                        'Set the selected prices billed in one currency to a fixed value'}
+                        'Set the selected prices to a fixed value, converted into each region\'s currency'}
                       {operationType === 'round' &&
                         'Round prices down to the nearest whole number plus decimal'}
                     </FormDescription>
@@ -449,7 +502,7 @@ export function BulkUpdateModal({
                         />
                       </FormControl>
                       <FormDescription>
-                        Regions billed in this currency get this price; others are left alone
+                        Regions billed in this currency get this price; others get it converted with the day&apos;s exchange rate
                       </FormDescription>
                       <FormMessage />
                     </FormItem>
@@ -467,7 +520,33 @@ export function BulkUpdateModal({
                       <FormControl>
                         <Input {...field} value={field.value ?? ''} onChange={(e) => field.onChange(e.target.value.toUpperCase())} maxLength={3} className="w-24 font-mono" />
                       </FormControl>
-                      <FormDescription>ISO 4217 code, e.g. USD. A fixed price is never converted to other currencies.</FormDescription>
+                      <FormDescription>ISO 4217 code, e.g. USD.</FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              )}
+
+              {operationType === 'fixed' && (
+                <FormField
+                  control={form.control}
+                  name="rounding"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Rounding of converted prices</FormLabel>
+                      <Select onValueChange={field.onChange} defaultValue={field.value}>
+                        <FormControl>
+                          <SelectTrigger className="w-56">
+                            <SelectValue />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          <SelectItem value="nearest-99">Nearest price ending (.99)</SelectItem>
+                          <SelectItem value="round-up">Up to a price ending (.99)</SelectItem>
+                          <SelectItem value="none">None (currency&apos;s decimals only)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <FormDescription>Each converted region is listed with its rate in the review.</FormDescription>
                       <FormMessage />
                     </FormItem>
                   )}
@@ -606,14 +685,24 @@ export function BulkUpdateModal({
           changes={reviewChanges}
           noun={{ one: 'region price', other: 'region prices' }}
           warning={
-            previewFailures.length > 0 || previewSkippedRegions > 0 || (preview?.duplicates.length ?? 0) > 0 ? (
-              <PreviewWarnings failures={previewFailures} skippedRegions={previewSkippedRegions} duplicates={preview?.duplicates ?? []} />
+            previewFailures.length > 0 ||
+            previewSkippedRegions > 0 ||
+            previewCurrencyChanges.length > 0 ||
+            previewRangeLines.length > 0 ||
+            (preview?.duplicates.length ?? 0) > 0 ? (
+              <PreviewWarnings
+                failures={previewFailures}
+                skippedRegions={previewSkippedRegions}
+                duplicates={preview?.duplicates ?? []}
+                currencyChanges={previewCurrencyChanges}
+                rangeLines={previewRangeLines}
+              />
             ) : undefined
           }
           note={
             <>
               Nothing has changed yet. Each region is applied only if its price is still the one shown here, and checked again just before the
-              write. {fixedCurrency ? <>Only regions billed in {fixedCurrency} change; a fixed price is never converted. </> : null}
+              write. {fixedCurrency ? <>Regions billed in another currency than {fixedCurrency} get the price converted with the exchange rates shown. </> : null}
               {type === 'subscription' ? 'Existing subscribers stay on their price (a legacy price cohort) until it is migrated.' : null}
             </>
           }

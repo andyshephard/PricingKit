@@ -164,18 +164,31 @@ describe('BrowserKeys: Apple', () => {
     expect(keys.getClockOffsetMs()).toBe(24 * 3_600_000);
   });
 
-  it('refuses to sign when the correction would be over 10 minutes, until it is back in range', async () => {
+  it('refuses to sign once when the correction would be over 10 minutes, then drops it', async () => {
     const { keys } = setup();
     await keys.importApple(appleInput());
+    await keys.importGoogle(serviceAccountJson(google.pem));
     keys.setClockOffsetMs(MAX_CLOCK_OFFSET_MS);
     await expect(keys.getAppleToken()).resolves.toBeTruthy();
     keys.setClockOffsetMs(MAX_CLOCK_OFFSET_MS + 1000);
     await expect(keys.getAppleToken()).rejects.toMatchObject({ code: 'clock', message: expect.stringMatching(/clock/) });
+    // The refusal dropped the correction: the next token is signed at local time
+    expect(keys.getClockOffsetMs()).toBe(0);
+    expect(decodeJwt(await keys.getAppleToken()).claims.iat).toBe(T0_SECONDS);
     keys.setClockOffsetMs(-3_600_000);
-    await expect(keys.getAppleToken()).rejects.toMatchObject({ code: 'clock' });
     await expect(keys.getGoogleAccessToken()).rejects.toMatchObject({ code: 'clock' });
-    keys.setClockOffsetMs(0);
-    await expect(keys.getAppleToken()).resolves.toBeTruthy();
+    await expect(keys.getGoogleAccessToken()).resolves.toBeTruthy();
+  });
+
+  it('recovers once the computer clock is fixed, without a reload', async () => {
+    let local = T0 + 15 * 60_000; // clock 15 min fast
+    const keys = new BrowserKeys({ store: new MemoryKeyStore(), clock: () => local });
+    await keys.importApple(appleInput());
+    keys.setClockOffsetMs(-15 * 60_000); // from a precheck CLOCK_SKEW
+    await expect(keys.getAppleToken()).rejects.toMatchObject({ code: 'clock' });
+    local = T0; // the person fixes the clock
+    const token = await keys.getAppleToken();
+    expect(decodeJwt(token).claims.iat).toBe(T0_SECONDS);
   });
 
   it('takes a clock offset in the options', async () => {

@@ -43,38 +43,23 @@ export function browserKeys(): BrowserKeys {
 }
 
 // ---------------------------------------------------------------------------
-// Preferences in localStorage. Storage can be unavailable (private windows,
-// blocked site data), so every access is guarded and failures read as unset.
+// Earlier versions let users save their own Open Exchange Rates key in
+// localStorage. Users no longer bring a key (rates come from the server's
+// daily snapshot), so a saved one is deleted when this module loads.
+// Storage can be unavailable (private windows, blocked site data): guarded.
 
-const OER_KEY_STORAGE = 'pricingkit.oerKey';
+export const LEGACY_OER_KEY_STORAGE = 'pricingkit.oerKey';
 
-function readStorage(name: string): string | null {
+/** Delete a user Open Exchange Rates key saved by an earlier version */
+export function forgetLegacyOerKey(): void {
   try {
-    return window.localStorage.getItem(name);
+    window.localStorage.removeItem(LEGACY_OER_KEY_STORAGE);
   } catch {
-    return null;
+    // no storage: nothing saved
   }
 }
 
-function writeStorage(name: string, value: string | null): boolean {
-  try {
-    if (value === null) window.localStorage.removeItem(name);
-    else window.localStorage.setItem(name, value);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** The user's own Open Exchange Rates app ID, if saved in this browser */
-export function getOerKey(): string | null {
-  return readStorage(OER_KEY_STORAGE);
-}
-
-/** Save (or with null, remove) the Open Exchange Rates app ID; false when storage is unavailable */
-export function setOerKey(value: string | null): boolean {
-  return writeStorage(OER_KEY_STORAGE, value);
-}
+if (typeof window !== 'undefined') forgetLegacyOerKey();
 
 // ---------------------------------------------------------------------------
 
@@ -93,7 +78,6 @@ const baseDeps: Omit<ApiFetchDeps, 'keys'> = {
     return platform === 'apple' ? state.bundleId : state.packageName;
   },
   activePlatform: () => useAuthStore.getState().platform,
-  oerKey: getOerKey,
   onAuthFailure,
 };
 

@@ -40,7 +40,6 @@ function setup(server: (url: string, headers: Headers) => Response, store: KeySt
       },
       activeApp: () => null,
       activePlatform: () => null,
-      oerKey: () => null,
       onAuthFailure,
     });
   return { deps: { keys, apiFetchWith }, keys, requests, onAuthFailure };

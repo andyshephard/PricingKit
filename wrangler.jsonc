@@ -1,6 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "main": ".open-next/worker.js",
+  // OpenNext's worker plus the daily snapshot cron: exchange rates and IMF WEO PPP (cloudflare-worker.ts)
+  "main": "cloudflare-worker.ts",
   "name": "pricingkit",
   "compatibility_date": "2026-02-06",
   "compatibility_flags": ["nodejs_compat"],
@@ -10,5 +11,13 @@
   },
   "limits": {
     "cpu_ms": 300000
+  },
+  // Public reference data only (exchange rates and IMF WEO PPP, written by the cron), never user data.
+  // No "id": wrangler creates the namespace on the first deploy. To use an
+  // existing one, add its "id" (wrangler kv namespace create EXCHANGE_RATES).
+  "kv_namespaces": [{ "binding": "EXCHANGE_RATES" }],
+  // Once a day: write the exchange-rate snapshot (OPEN_EXCHANGE_RATES_APP_ID) and the IMF WEO PPP snapshot
+  "triggers": {
+    "crons": ["0 1 * * *"]
   }
 }

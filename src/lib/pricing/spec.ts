@@ -66,11 +66,13 @@ import { isCalendarDate, type AppRef, type ProductPriceState, type ProductRef } 
 import type { ResolveTarget } from './adapter';
 import { currencyScale } from './rounding';
 import type { SnapMode } from './snap';
-import { calculateRegionalPrice, MAX_MULTIPLIER, MIN_MULTIPLIER, pppFillMultiplier, type DynamicExchangeRates, type DynamicPPPData } from './strategies';
+import { calculateRegionalPrice, pppFillMultiplier, type DynamicExchangeRates, type DynamicPPPData } from './strategies';
 import { fillMissingMultipliers } from './multipliers';
 import type { TargetMeasure } from './adapter';
 import { DEFAULT_PPP_MAX_AGE_YEARS, pppStalenessAdjustment, REFERENCE_DATA, REFERENCE_DATA_IDS, type ReferenceDataId } from './freshness';
 import { getPricingIndexEntry } from './indexes/ppp';
+import { isLongerThanAYear } from './price-increase';
+import { describeCurrencyChange, territoryCurrencyChange } from './currency-change';
 
 export const PRICING_SPEC_KIND = 'pricingkit.spec' as const;
 export const PRICING_SPEC_SCHEMA_VERSION = 1 as const;
@@ -178,7 +180,7 @@ const decimalSchema = z
 const nonNegativeDecimal = decimalSchema.refine((v) => !v.startsWith('-'), { message: 'must not be negative' });
 const territorySchema = z.string().regex(/^[A-Z]{2}$/, 'territory must be ISO 3166-1 alpha-2, e.g. "GB"');
 const dateSchema = z.string().refine((v) => isCalendarDate(v), { message: 'must be a real date, YYYY-MM-DD' });
-/** Custom multipliers: within [0.01, 10] (index multipliers are clamped to [0.1, 2]; a custom table may go further, not without limit) */
+/** Custom multipliers: within [0.01, 10]. Index figures are used as they are (never clamped); a custom table is bounded. */
 const multiplierSchema = z
   .string()
   .refine((v) => isDecimalString(v), { message: 'must be a plain decimal string such as "0.8"' })
@@ -337,6 +339,7 @@ function checkSpecRules(spec: PricingSpec): string[] {
       problems.push(`${where}: commission is Google Play only (App Store price points report their own proceeds)`);
     }
     if (entry.consent?.billingPeriod === 'P') problems.push(`${where}: consent.billingPeriod is empty`);
+    if (isLongerThanAYear(entry.consent?.billingPeriod)) problems.push(`${where}: consent.billingPeriod is longer than a year; neither store bills such a period (annual is "P1Y")`);
   });
   return problems;
 }
@@ -370,7 +373,7 @@ export interface SpecTargetResult {
   targets: Record<string, ResolveTarget>;
   /** Territories the spec names that get no target, and why */
   skipped: PlanSkip[];
-  /** Strategy targets: the strategy's own notes per territory (e.g. a minimum price not enforced) */
+  /** Strategy targets: the strategy's own notes per territory (e.g. a suspect index figure) */
   warnings?: Array<{ territory: string; message: string }>;
   /** custom strategy: territories the table left out, filled with their PPP multiplier (static index, table units) */
   filled?: Record<string, Decimal>;
@@ -399,6 +402,12 @@ export function specTargets(entry: PricingSpecProduct, state: ProductPriceState,
         skip(territory, 'INVALID_TARGET', 'territory has no price yet, so its currency is unknown; give { "amount", "currency" }');
         continue;
       }
+      const change = typeof price === 'string' ? territoryCurrencyChange(state.territories[territory]) : undefined;
+      if (change) {
+        // A bare amount was probably written for the old currency: make the new one explicit
+        skip(territory, 'CURRENCY_MISMATCH', `${describeCurrencyChange(change)}; give { "amount", "currency": "${change.to}" } to price it in the new currency`);
+        continue;
+      }
       targets[territory] = { currency, amount };
     }
     return { targets, skipped };
@@ -419,6 +428,12 @@ export function specTargets(entry: PricingSpecProduct, state: ProductPriceState,
     }
     if (!current?.current) {
       skip(territory, 'NOT_CONFIGURED', 'territory has no current price to scale');
+      continue;
+    }
+    const change = territoryCurrencyChange(current);
+    if (change) {
+      // A percentage of a price in the old currency is no price in the new one
+      skip(territory, 'CURRENCY_MISMATCH', `${describeCurrencyChange(change)}; percentOfCurrent can't scale it: give a fixed price in ${change.to} or use a strategy`);
       continue;
     }
     const scaled = multiplyDecimal(current.current.amount, percent);
@@ -445,7 +460,8 @@ function strategyTargets(
 ): SpecTargetResult {
   const platform = state.product.platform;
   const baseState = state.territories[t.base.territory];
-  const baseCurrency = t.base.currency ?? baseState?.current?.currency ?? (baseState?.currency || undefined);
+  // The base territory's billing currency now (it differs from its stored price's after a store currency change)
+  const baseCurrency = t.base.currency ?? (baseState?.currency || undefined) ?? baseState?.current?.currency;
   const custom = t.strategy === 'custom' ? (t.multipliers ?? {}) : undefined;
   // custom without a territory list prices the territories in its table
   const wanted =
@@ -496,8 +512,9 @@ function strategyTargets(
       }
       if (adjustment.stale) {
         const entry = getPricingIndexEntry(territory);
-        const multiplier = Math.max(MIN_MULTIPLIER, Math.min(MAX_MULTIPLIER, entry.pppMultiplier * adjustment.factorRatio));
-        dynamicPPP = { [territory]: { pppMultiplier: multiplier, minPrice: entry.minPrice, suggestedRounding: entry.suggestedRounding, source: 'static' } };
+        // Used as it is (no clamp): calculateRegionalPrice warns when it looks suspect
+        const multiplier = entry.pppMultiplier * adjustment.factorRatio;
+        dynamicPPP = { [territory]: { pppMultiplier: multiplier, source: 'static' } };
         warnings.push({ territory, message: adjustment.note });
       }
     }

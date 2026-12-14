@@ -30,11 +30,17 @@ import {
   type ProductRef,
   checkFreshness,
   DEFAULT_MAX_AGE_DAYS,
-  priceChangeNotes,
+  priceChangeNotesWithData,
+  type PriceChangeReferenceData,
   REFERENCE_DATA,
+  checkPlayPriceRange,
+  deviationRatio,
+  subtractDecimal,
   strategyReferenceData,
   type FreshnessEntry,
   type PriceNoteProductInput,
+  currencyChanges,
+  describeCurrencyChange,
 } from '@/lib/pricing';
 import { appSelection, sameApp, stringFlag } from '../args';
 import { appleAdapter, playAdapter, readOnly, writeOutputFile, type CommandContext, type CommandResult, type PriceReader } from '../context';
@@ -67,6 +73,7 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
   const states: ProductPriceState[] = [];
   const noteInputs: PriceNoteProductInput[] = [];
   const now = new Date(createdAt);
+  let checkedPlayRanges = false;
 
   for (const entry of spec.products) {
     const state = await reader.fetchState(entry.product);
@@ -92,7 +99,26 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
       unresolvedSkips.push({ product: entry.product, territory, reason: 'UNRESOLVED_PRICE_POINT', detail: reason });
     }
     const targets: Record<string, TargetPrice> = {};
-    for (const [territory, price] of Object.entries(resolved.resolved)) {
+    if (entry.product.platform === 'google' && Object.keys(resolved.resolved).length > 0) checkedPlayRanges = true;
+    for (const [territory, snapped] of Object.entries(resolved.resolved)) {
+      let price = snapped;
+      // Google Play's published range: below the minimum, the price is raised to it; above the maximum it stays. Both warn.
+      if (entry.product.platform === 'google') {
+        const range = checkPlayPriceRange(territory, price.currency, price.amount);
+        if (range.status === 'raised') {
+          // Play's tax and the estimated proceeds were for the lower price: drop them rather than show wrong figures
+          const { tax: _tax, proceeds: _proceeds, ...rest } = price;
+          price = {
+            ...rest,
+            amount: range.amount,
+            ...(price.measure === 'proceeds' ? {} : { deviation: subtractDecimal(range.amount, price.target), deviationRatio: deviationRatio(price.target, range.amount) }),
+          };
+          resolved.resolved[territory] = price;
+        }
+        if (range.status === 'raised' || range.status === 'aboveMaximum') {
+          strategyWarnings.push({ product: entry.product, territory, message: range.message.slice(`${territory}: `.length) });
+        }
+      }
       const note =
         price.measure === 'proceeds'
           ? `target proceeds ${price.target} ${price.currency}, proceeds ${price.proceeds ?? '?'}${price.proceedsEstimated ? ' (estimated)' : ''} at price ${price.amount} (${price.deviation}, ${price.deviationRatio})`
@@ -140,7 +166,7 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
 
   const changeSet = buildChangeSet({ app: spec.app, ...(spec.description ? { description: spec.description } : {}), products, createdAt });
   const skipped = [...(changeSet.skipped ?? []), ...unresolvedSkips];
-  // Strategy notes (e.g. a minimum price not enforced) go on the op they concern, or on "-" when that territory needs no change
+  // Strategy notes (e.g. a suspect index figure) go on the op they concern, or on "-" when that territory needs no change
   const warnings = [
     ...(changeSet.warnings ?? []),
     ...strategyWarnings.map((w) => {
@@ -149,8 +175,20 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
     }),
   ];
   for (const message of filledWarnings) warnings.push({ opId: '-', message });
-  const priceChanges = priceChangeNotes(basePriceOps(changeSet), noteInputs, createdAt);
-  const dataFreshness = specFreshness(spec, states, now);
+  // Territories the store moved to a new billing currency: the op (if any) already says so; name the others
+  for (const state of states) {
+    for (const change of currencyChanges(state)) {
+      const covered = basePriceOps(changeSet).some((o) => o.kind === 'setPrice' && o.target.territory === change.territory && productKey(o.target.product) === productKey(state.product));
+      if (!covered) {
+        warnings.push({
+          opId: '-',
+          message: `${productKey(state.product)} ${describeCurrencyChange(change)}. No price in ${change.to} is planned for it, and the store refuses other edits to this product until it has one: add a target for ${change.territory} (fixed with "currency": "${change.to}", or a strategy).`,
+        });
+      }
+    }
+  }
+  const { notes: priceChanges, referenceData: noteData } = priceChangeNotesWithData(basePriceOps(changeSet), noteInputs, createdAt);
+  const dataFreshness = specFreshness(spec, states, now, checkedPlayRanges ? [...noteData, 'playPriceRanges'] : noteData);
   for (const f of dataFreshness) if (f.stale) warnings.push({ opId: '-', message: `Reference data: ${f.message}` });
   return {
     changeSet: {
@@ -164,8 +202,13 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
   };
 }
 
-/** The reference data a spec's strategy targets read, with their ages */
-export function specFreshness(spec: PricingSpec, states: ProductPriceState[], now: Date): FreshnessEntry[] {
+/**
+ * The reference data a spec's strategy targets read, and the data the
+ * existing-subscriber notes rest on (`noteData`: the App Store threshold
+ * table, fallback rates for Play's migration check), plus Google Play's price
+ * ranges when Play prices were checked against them, with their ages
+ */
+export function specFreshness(spec: PricingSpec, states: ProductPriceState[], now: Date, noteData: Array<PriceChangeReferenceData | 'playPriceRanges'> = []): FreshnessEntry[] {
   const maxAge = spec.freshness?.maxAgeDays ?? {};
   const entries = new Map<string, FreshnessEntry>();
   const add = (info: Parameters<typeof checkFreshness>[0]) => {
@@ -181,6 +224,7 @@ export function specFreshness(spec: PricingSpec, states: ProductPriceState[], no
     if (t.base.currency && t.base.currency !== 'USD') currencies.add(t.base.currency);
     if ([...currencies].some((c) => !t.exchangeRates?.[c])) add(REFERENCE_DATA.fallbackExchangeRates);
   });
+  for (const id of noteData) add(REFERENCE_DATA[id]);
   return [...entries.values()];
 }
 

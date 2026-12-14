@@ -3,7 +3,8 @@ import tsconfigPaths from 'vite-tsconfig-paths';
 
 export default defineConfig({
   plugins: [
-    tsconfigPaths(),
+    // Skip Paperclip worktrees (.paperclip/, local copies of the repo) when looking for tsconfig files
+    tsconfigPaths({ skip: (dir) => dir === '.paperclip' }),
     // Markdown imports are their text, as in the Next build (next.config.ts turbopack rule)
     {
       name: 'markdown-as-text',

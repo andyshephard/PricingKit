@@ -5,7 +5,7 @@
 // preview and the review, and can be copied into the table to edit before
 // review. Never a silent 1.0. Pure, so it is tested without a DOM.
 
-import { fillMissingMultipliers, parseCsvRows, relativeMultipliers } from '@/lib/pricing';
+import { fillMissingMultipliers, parseCsvRecords, relativeMultipliers } from '@/lib/pricing';
 import { alpha2ToAlpha3, alpha3ToAlpha2 } from '@/lib/apple-connect/territories';
 
 export const toAlpha2 = (code: string) => (code.length === 3 ? (alpha3ToAlpha2(code) ?? code) : code);
@@ -57,7 +57,7 @@ export function appendFilledToTable(text: string, filled: Record<string, string>
   let lines = entries.map(([alpha2, m]) => `${alpha2}=${m}`);
   if (/territory/i.test(firstLine)) {
     // CSV (as parseMultiplierText reads it): rows with the territory and multiplier in the header's columns
-    const header = (parseCsvRows(firstLine)[0] ?? []).map((h) => h.trim().toLowerCase());
+    const header = (parseCsvRecords(firstLine)[0]?.cells ?? []).map((h) => h.trim().toLowerCase());
     lines = entries.map(([alpha2, m]) => header.map((h) => (h === 'territory' ? alpha2 : h === 'multiplier' ? m : '')).join(','));
   }
   return `${text.replace(/\s+$/, '')}\n${lines.join('\n')}\n`;

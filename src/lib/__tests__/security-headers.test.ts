@@ -11,9 +11,9 @@ describe('security headers', () => {
     expect(csp).toContain("frame-ancestors 'none'");
   });
 
-  it("connect-src: this origin, Google's token endpoint and Open Exchange Rates only", () => {
+  it("connect-src: this origin and Google's token endpoint only (no Open Exchange Rates: users bring no key)", () => {
     const connect = contentSecurityPolicy(false).split('; ').find((d) => d.startsWith('connect-src '));
-    expect(connect).toBe("connect-src 'self' https://oauth2.googleapis.com https://openexchangerates.org");
+    expect(connect).toBe("connect-src 'self' https://oauth2.googleapis.com");
   });
 
   it("allows 'unsafe-eval' under next dev only", () => {

@@ -5,6 +5,7 @@ import { describe, it, expect } from 'vitest';
 import {
   APPLE_PRICE_INCREASE_THRESHOLDS,
   classifyPriceChange,
+  isAnnualPeriod,
   periodDays,
   priceChangeNotes,
   type BasePriceOp,
@@ -91,6 +92,16 @@ describe('classifyPriceChange: App Store', () => {
   });
 });
 
+describe('App Store billing period', () => {
+  it('any way of writing one year gets the App Store annual threshold (PRI-45)', () => {
+    const cls = (billingPeriod: string) => classifyPriceChange(apple('49.99', '79.99', { context: { billingPeriod } })).classification;
+    expect(cls('P1Y')).toBe('increase-within-no-consent-threshold');
+    for (const period of ['P12M', 'P52W', 'P365D', 'P0Y12M']) expect(cls(period), period).toBe('increase-within-no-consent-threshold');
+    for (const period of ['P1M', 'P6M', 'P11M', 'P13M', 'P2Y', 'P1Y1M']) expect(cls(period), period).toBe('increase-needs-consent');
+    expect([isAnnualPeriod('P1Y'), isAnnualPeriod('P12M'), isAnnualPeriod('P2Y'), isAnnualPeriod(undefined)]).toEqual([true, true, false, false]);
+  });
+});
+
 describe('consent rules fail closed on bad price history', () => {
   it('App Store: an unreadable or future lastIncreaseAt means needs consent, with a note', () => {
     for (const lastIncreaseAt of ['2029-02-30', '2029-13-01', 'last spring', { US: '2029-02-30' }]) {
@@ -111,6 +122,17 @@ describe('consent rules fail closed on bad price history', () => {
     expect(classifyPriceChange(play('2029-02-30')).ifMigrated).toBe('opt-in-required');
     expect(classifyPriceChange(play('2031-01-01')).ifMigrated).toBe('opt-in-required');
     expect(classifyPriceChange(play('2028-01-01')).ifMigrated).toBe('opt-out-possible');
+  });
+});
+
+describe('which built-in data a classification rests on', () => {
+  it('App Store: the threshold table, only when an increase moves existing subscribers', () => {
+    expect(classifyPriceChange(apple('9.99', '12.99')).referenceData).toEqual(['priceIncreaseThresholds']);
+    expect(classifyPriceChange(apple('9.99', '19.99')).referenceData).toEqual(['priceIncreaseThresholds']);
+    expect(classifyPriceChange(apple('9.99', '12.99', { territory: 'DE' })).referenceData).toEqual(['priceIncreaseThresholds']);
+    expect(classifyPriceChange(apple('9.99', '12.99', { preserveCurrentPrice: true })).referenceData).toBeUndefined();
+    expect(classifyPriceChange(apple('9.99', '7.99')).referenceData).toBeUndefined();
+    expect(classifyPriceChange(apple(null, '7.99')).referenceData).toBeUndefined();
   });
 });
 
@@ -136,6 +158,15 @@ describe('classifyPriceChange: Google Play', () => {
     expect(classifyPriceChange({ ...play('0', '0', { billingPeriod: 'P1M', exchangeRates: { GBP: '0.8' } }), ...gb, after: { currency: 'GBP', amount: '5.09' } }).ifMigrated).toBe('opt-in-required');
     // An increase within 365 days rules opt-out out
     expect(classifyPriceChange(play('9.99', '10.99', { lastIncreaseAt: '2030-01-01' })).ifMigrated).toBe('opt-in-required');
+  });
+
+  it('says when the 17 cents a day were converted with the built-in fallback rates', () => {
+    const gb = { territory: 'GB', current: { currency: 'GBP', amount: '1.00' }, after: { currency: 'GBP', amount: '2.00' } };
+    expect(classifyPriceChange({ ...play('0', '0', { billingPeriod: 'P1M' }), ...gb }).referenceData).toEqual(['fallbackExchangeRates']);
+    // A spec rate, USD, or no billing period (no conversion): no fallback
+    expect(classifyPriceChange({ ...play('0', '0', { billingPeriod: 'P1M', exchangeRates: { GBP: '0.8' } }), ...gb }).referenceData).toBeUndefined();
+    expect(classifyPriceChange(play('1.99', '2.99', { billingPeriod: 'P1M' })).referenceData).toBeUndefined();
+    expect(classifyPriceChange({ ...play('0', '0'), ...gb }).referenceData).toBeUndefined();
   });
 
   it('one-time products have no subscribers', () => {

@@ -17,6 +17,13 @@ function problems(input: unknown): string[] {
 }
 
 describe('parsePricingSpec', () => {
+  it('refuses a consent.billingPeriod longer than a year (no store bills one)', () => {
+    const entry = (billingPeriod: string) => spec([{ product: appleSub, targets: { type: 'percentOfCurrent', percent: '110' }, consent: { billingPeriod } }]);
+    expect(problems(entry('P12M'))).toEqual([]);
+    expect(problems(entry('P1Y'))).toEqual([]);
+    for (const period of ['P2Y', 'P13M', 'P1Y1D', 'P400D']) expect(problems(entry(period)).join('\n'), period).toMatch(/longer than a year/);
+  });
+
   it('accepts fixed and percent targets and normalises amounts', () => {
     const parsed = parsePricingSpec(
       JSON.stringify(

@@ -2,174 +2,7 @@
 // API Documentation: https://datahelpdesk.worldbank.org/knowledgebase/articles/889392
 
 import { GOOGLE_PLAY_REGIONS } from '@/lib/google-play/types';
-
-// Map World Bank 3-letter codes back to 2-letter region codes
-const WORLD_BANK_TO_REGION: Record<string, string> = {
-  USA: 'US',
-  GBR: 'GB',
-  DEU: 'DE',
-  FRA: 'FR',
-  ITA: 'IT',
-  ESP: 'ES',
-  NLD: 'NL',
-  BEL: 'BE',
-  AUT: 'AT',
-  CHE: 'CH',
-  IRL: 'IE',
-  PRT: 'PT',
-  LUX: 'LU',
-  SWE: 'SE',
-  NOR: 'NO',
-  DNK: 'DK',
-  FIN: 'FI',
-  ISL: 'IS',
-  POL: 'PL',
-  CZE: 'CZ',
-  HUN: 'HU',
-  ROU: 'RO',
-  BGR: 'BG',
-  SVK: 'SK',
-  SVN: 'SI',
-  HRV: 'HR',
-  SRB: 'RS',
-  BIH: 'BA',
-  MKD: 'MK',
-  ALB: 'AL',
-  MDA: 'MD',
-  EST: 'EE',
-  LVA: 'LV',
-  LTU: 'LT',
-  RUS: 'RU',
-  UKR: 'UA',
-  BLR: 'BY',
-  KAZ: 'KZ',
-  UZB: 'UZ',
-  KGZ: 'KG',
-  TJK: 'TJ',
-  TKM: 'TM',
-  ARM: 'AM',
-  AZE: 'AZ',
-  GEO: 'GE',
-  ISR: 'IL',
-  ARE: 'AE',
-  SAU: 'SA',
-  QAT: 'QA',
-  KWT: 'KW',
-  BHR: 'BH',
-  OMN: 'OM',
-  JOR: 'JO',
-  LBN: 'LB',
-  IRQ: 'IQ',
-  YEM: 'YE',
-  JPN: 'JP',
-  KOR: 'KR',
-  AUS: 'AU',
-  NZL: 'NZ',
-  SGP: 'SG',
-  HKG: 'HK',
-  TWN: 'TW',
-  MAC: 'MO',
-  IND: 'IN',
-  IDN: 'ID',
-  MYS: 'MY',
-  THA: 'TH',
-  VNM: 'VN',
-  PHL: 'PH',
-  PAK: 'PK',
-  BGD: 'BD',
-  LKA: 'LK',
-  NPL: 'NP',
-  MMR: 'MM',
-  KHM: 'KH',
-  LAO: 'LA',
-  MNG: 'MN',
-  MDV: 'MV',
-  BRA: 'BR',
-  ARG: 'AR',
-  CHL: 'CL',
-  COL: 'CO',
-  PER: 'PE',
-  ECU: 'EC',
-  VEN: 'VE',
-  BOL: 'BO',
-  PRY: 'PY',
-  URY: 'UY',
-  MEX: 'MX',
-  GTM: 'GT',
-  CRI: 'CR',
-  PAN: 'PA',
-  SLV: 'SV',
-  HND: 'HN',
-  NIC: 'NI',
-  BLZ: 'BZ',
-  DOM: 'DO',
-  JAM: 'JM',
-  TTO: 'TT',
-  HTI: 'HT',
-  BHS: 'BS',
-  ATG: 'AG',
-  DMA: 'DM',
-  GRD: 'GD',
-  KNA: 'KN',
-  LCA: 'LC',
-  SUR: 'SR',
-  EGY: 'EG',
-  MAR: 'MA',
-  DZA: 'DZ',
-  TUN: 'TN',
-  LBY: 'LY',
-  ZAF: 'ZA',
-  NGA: 'NG',
-  KEN: 'KE',
-  GHA: 'GH',
-  TZA: 'TZ',
-  UGA: 'UG',
-  RWA: 'RW',
-  ETH: 'ET',
-  SEN: 'SN',
-  CIV: 'CI',
-  CMR: 'CM',
-  AGO: 'AO',
-  MOZ: 'MZ',
-  ZMB: 'ZM',
-  ZWE: 'ZW',
-  BWA: 'BW',
-  NAM: 'NA',
-  MUS: 'MU',
-  SYC: 'SC',
-  MLI: 'ML',
-  BFA: 'BF',
-  NER: 'NE',
-  TCD: 'TD',
-  CAF: 'CF',
-  COD: 'CD',
-  COG: 'CG',
-  GAB: 'GA',
-  BEN: 'BJ',
-  TGO: 'TG',
-  GIN: 'GN',
-  GNB: 'GW',
-  SLE: 'SL',
-  LBR: 'LR',
-  GMB: 'GM',
-  CPV: 'CV',
-  ERI: 'ER',
-  DJI: 'DJ',
-  SOM: 'SO',
-  COM: 'KM',
-  FJI: 'FJ',
-  PNG: 'PG',
-  WSM: 'WS',
-  TON: 'TO',
-  VUT: 'VU',
-  SLB: 'SB',
-  FSM: 'FM',
-  TUR: 'TR',
-  CYP: 'CY',
-  MLT: 'MT',
-  GRC: 'GR',
-  CAN: 'CA',
-};
+import { WORLD_BANK_TO_REGION } from './regions';
 
 export interface PPPData {
   regionCode: string;
@@ -178,7 +11,13 @@ export interface PPPData {
 }
 
 export interface PPPMultipliers {
-  multipliers: Record<string, number>;
+  /**
+   * National currency per international dollar, as the World Bank reports it.
+   * Not a price level: /api/ppp divides it by the market rate of the currency
+   * it is in (WORLD_BANK_FIGURE_CURRENCY). There is deliberately no
+   * US-relative ratio (1 / factor) here: it is in currency units, not an
+   * index figure (PRI-168).
+   */
   pppConversionFactors: Record<string, number>;
   /** The year of each region's PPP factor (World Bank's most recent non-empty value) */
   years: Record<string, number>;
@@ -300,7 +139,7 @@ export function resetPPPCacheForTests(): void {
 }
 
 /**
- * PPP multipliers relative to the US, cached 24 hours. Concurrent callers
+ * World Bank PPP conversion factors per region, cached 24 hours. Concurrent callers
  * share one in-flight request; after a failure no request is sent for 5
  * minutes (cached data, if any, is served meanwhile; else the same error);
  * `forceRefresh` is honoured at most once per 10 minutes per instance.
@@ -330,7 +169,6 @@ async function loadPPPMultipliers(): Promise<PPPMultipliers> {
       throw new Error('US PPP data not found');
     }
 
-    const multipliers: Record<string, number> = {};
     const pppConversionFactors: Record<string, number> = {};
     const years: Record<string, number> = {};
     const baseYear = usPPP.year;
@@ -342,23 +180,14 @@ async function loadPPPMultipliers(): Promise<PPPMultipliers> {
       // For PPP pricing: price_local = price_USD * pppConversionFactor
       pppConversionFactors[data.regionCode] = data.pppConversionFactor;
       if (Number.isFinite(data.year)) years[data.regionCode] = data.year;
-
-      // Calculate the multiplier relative to the MARKET exchange rate
-      // multiplier = PPP_Factor / Market_Exchange_Rate
-      // If PPP is 8 TRY/$ and Market is 32 TRY/$, multiplier is 0.25 (fair price is 25% of converted price)
-      // We'll calculate this in the API route where we have access to exchange rates
-      
-      // For backward compatibility in this object, we still provide a US-relative multiplier
-      const multiplier = usPPP.pppConversionFactor / data.pppConversionFactor;
-      multipliers[data.regionCode] = Math.max(0.1, Math.min(2.0, multiplier));
+      // The price level is PPP_Factor / Market_Exchange_Rate (8 TRY/$ PPP over
+      // 32 TRY/$ market = 0.25), computed in /api/ppp, which has the rates
     }
 
     // Ensure US is exactly 1.0
-    multipliers['US'] = 1.0;
     pppConversionFactors['US'] = 1.0;
 
     cachedPPPData = {
-      multipliers,
       pppConversionFactors,
       years,
       baseYear,
@@ -377,17 +206,6 @@ async function loadPPPMultipliers(): Promise<PPPMultipliers> {
     }
 
     throw error;
-  }
-}
-
-// Get multiplier for a specific region, with fallback
-export async function getPPPMultiplier(regionCode: string): Promise<number> {
-  try {
-    const { multipliers } = await getPPPMultipliers();
-    return multipliers[regionCode] ?? 0.5; // Default to 0.5 if not found
-  } catch {
-    // Fallback to hardcoded default
-    return 0.5;
   }
 }
 

@@ -71,7 +71,7 @@ export const security: DocPage = {
             </li>
             <li>
               <strong>Kept until you remove it.</strong> The key stays in this browser profile until you <strong>Sign out</strong> (both keys) or use{' '}
-              <strong>Forget this key</strong> in Settings. Signing out deletes both store keys, the saved Open Exchange Rates key, the selected apps
+              <strong>Forget this key</strong> in Settings. Signing out deletes both store keys, the selected apps
               and the list of recent apps, and signs the other tabs out too. On a shared computer, always sign out.
             </li>
           </ol>
@@ -105,7 +105,7 @@ export const security: DocPage = {
           <p>
             Every response carries a Content-Security-Policy (no <code>eval</code> outside <code>next dev</code>, no <code>&lt;base&gt;</code> changes,
             forms only to this site, no plugins, no framing), <code>X-Frame-Options: DENY</code>, <code>nosniff</code>, a strict referrer policy and
-            HSTS. The policy lets the page connect only to this site, Google&apos;s token endpoint and Open Exchange Rates. Inline scripts and styles
+            HSTS. The policy lets the page connect only to this site and Google&apos;s token endpoint. Inline scripts and styles
             are still allowed (Next.js inlines its bootstrap code; a nonce-based policy is planned).
           </p>
         </>
@@ -117,29 +117,30 @@ export const security: DocPage = {
       body: (
         <ul>
           <li>
-            The optional Open Exchange Rates key entered in Settings is tested from your browser against Open Exchange Rates, kept in this
-            browser&apos;s local storage, and sent (in <code>X-PK-OER-Key</code>) only with requests to the exchange-rate routes (
-            <code>/api/exchange-rates</code>, <code>/api/ppp</code>). The server uses it only on a request that also carries a store token. Rates
-            fetched with it are returned to you only, never cached for other visitors, and such fetches are rate limited per key and per server
-            instance; over the limit, the operator&apos;s cached rates are served. Signing out deletes it. Settings only ever shows its last four
-            characters. An operator key set through <code>OPEN_EXCHANGE_RATES_APP_ID</code> is never returned to clients.
+            Exchange rates come from the server, never from a key of yours: on Cloudflare Workers a daily scheduled job fetches them with the
+            operator&apos;s key (<code>OPEN_EXCHANGE_RATES_APP_ID</code>) and stores them in Workers KV, which holds these public rates only and no
+            user data; on Node the operator key fills an in-memory and on-disk cache. On Workers, requests normally only read that snapshot; if it is
+            missing or more than 36 hours old, the server fetches once with the operator key (shared, cached 6 hours). The operator key is never returned to clients. Earlier versions let you save your own key in Settings; it is
+            deleted from this browser&apos;s local storage the next time the app loads.
           </li>
           <li>
             The selected app (bundle ID or package name) and a list of recently used apps are kept in this browser&apos;s local storage. They
             aren&apos;t secret.
           </li>
           <li>
-            The connect checks (<code>/api/apple/auth</code>, <code>/api/auth</code>) are rate limited per server instance.
+            The server adds no request limit of its own to the store routes, the connect checks included: the stores&apos; own rate limits are
+            the brake. A per-instance counter can&apos;t tell visitors apart, so anyone could use it up and lock everyone else out of Connect. An
+            operator who wants a per-visitor limit sets a Cloudflare rate-limiting rule (or the equivalent at a proxy that sets a trustworthy
+            client IP).
           </li>
           <li>
-            Signing out deletes both store keys, that key, the selected apps and the list of recent apps. If the browser can&apos;t delete the keys, it says so instead of
+            Signing out deletes both store keys, the selected apps and the list of recent apps. If the browser can&apos;t delete the keys, it says so instead of
             looking signed out.
           </li>
           <li>
-            The public endpoints (<code>/api/ppp</code>, <code>/api/exchange-rates</code>, <code>/index-checker</code>) need no sign-in. Forcing an
-            upstream refresh with <code>?refresh=true</code> needs a store token header (<code>403</code> otherwise). That is a speed bump, not
-            authentication: a refresh never spends the operator&apos;s Open Exchange Rates key, and World Bank data is refreshed at most every 10
-            minutes.
+            The public endpoints (<code>/api/ppp</code>, <code>/api/exchange-rates</code>, <code>/index-checker</code>) need no sign-in. Exchange
+            rates are never refreshed on request. Refreshing PPP data (IMF and World Bank) with <code>/api/ppp?refresh=true</code> needs a store token header
+            (<code>403</code> otherwise); that is a speed bump, not authentication, and each source is refreshed at most every 10 minutes.
           </li>
         </ul>
       ),

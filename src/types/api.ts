@@ -32,6 +32,10 @@ export interface RawAppleProduct {
   type: string;
   baseTerritory?: string;
   prices?: Record<string, AppleProductPrice>;
+  /** Future prices by alpha-3 territory (detail route) */
+  scheduledPrices?: Record<string, AppleProductPrice>;
+  /** Prices the detail route couldn't read (left out, never guessed) */
+  priceProblems?: string[];
 }
 
 /**
@@ -197,18 +201,6 @@ export interface ExchangeRatesResponse {
   base: string;
   rates: Record<string, number>;
   timestamp?: number;
-}
-
-// ============================================================================
-// PPP (Purchasing Power Parity) Types
-// ============================================================================
-
-/**
- * PPP multipliers response
- */
-export interface PPPMultipliersResponse {
-  multipliers: Record<string, number>;
-  source?: string;
 }
 
 // ============================================================================

@@ -14,7 +14,8 @@ const googlePlayFetch = vi.fn();
 vi.mock('@/lib/google-play/client', () => ({ googlePlayFetch: (...args: unknown[]) => googlePlayFetch(...args) }));
 
 import { FakeAppleServer, SUB_ID } from '@/lib/adapters/__tests__/fake-apple';
-import { canonicalJson, fnv1a64, parseChangeSet, PRICING_SPEC_KIND, type BasePriceOp } from '@/lib/pricing';
+import { canonicalJson, fnv1a64, parseChangeSet, PRICING_SPEC_KIND, type BasePriceOp, type ChangeSet } from '@/lib/pricing';
+import { formatPlanSummary, summarizeChangeSet } from '../commands/diff';
 import { fakeAppleEnv, FakePlay, run, tempDir, throwawayRsaPem } from './fixtures';
 
 const BUNDLE = 'com.example.app';
@@ -106,6 +107,54 @@ describe('existing subscribers in plans and diff', () => {
     expect(whitewashed).toMatch(/WARNING: op-\d+ DE: the plan's note says decrease, but the op gives increase-needs-consent/);
   });
 
+  it('diff marks classes that rest on the note inputs and prints those inputs (not covered by the hash)', async () => {
+    // US +40%, within the threshold on its own; a recent increase makes it need consent
+    writeSpec([{ product, targets: prices, preserveCurrentPrice: false, consent: { billingPeriod: 'P1Y', lastIncreaseAt: '2029-06-01' } }]);
+    expect((await plan()).code).toBe(2);
+    const changeSet = readPlan();
+    const usNote = changeSet.priceChanges!.find((n) => n.territory === 'US')!;
+    expect(usNote.classification).toBe('increase-needs-consent');
+    const honest = (await run(['diff', 'plan.json'], { cwd: tmp.dir })).stdout;
+    expect(honest).toMatch(/US\s+setPrice.*MOVES EXISTING SUBSCRIBERS: NEEDS CONSENT \(inputs from note\)/);
+    // DE needs consent whatever the inputs: no marker
+    expect(honest).toMatch(/DE\s+setPrice.*NEEDS CONSENT\n/);
+    expect(honest).toMatch(/dates, billing period and rates in its note \(not covered\)/);
+    expect(honest).toMatch(/Class inputs \(from the notes, used as given\):\n\s+3 ops: effective \d{4}-\d{2}-\d{2}, billing P1Y, last increase 2029-06-01/);
+    const json = JSON.parse((await run(['diff', 'plan.json', '--json'], { cwd: tmp.dir })).stdout);
+    const usRow = json.products[0].ops.find((o: { territory: string }) => o.territory === 'US');
+    expect(usRow).toMatchObject({ existingSubscribers: 'increase-needs-consent', existingSubscribersFromNoteInputs: true, existingSubscribersInputs: { billingPeriod: 'P1Y', lastIncreaseAt: '2029-06-01' } });
+    expect(json.products[0].ops.find((o: { territory: string }) => o.territory === 'DE').existingSubscribersFromNoteInputs).toBeUndefined();
+
+    // Editing the class and the inputs together gives no mismatch (nothing in the op disagrees),
+    // but the inputs diff used are printed, so the missing last increase is visible
+    usNote.classification = 'increase-within-no-consent-threshold';
+    delete usNote.inputs!.lastIncreaseAt;
+    writeFileSync(join(tmp.dir, 'edited.json'), JSON.stringify(changeSet));
+    const edited = (await run(['diff', 'edited.json'], { cwd: tmp.dir })).stdout;
+    expect(edited).not.toMatch(/the plan's note says/);
+    expect(edited).toMatch(/1 op: effective \d{4}-\d{2}-\d{2}, billing P1Y, last increase none given/);
+    expect(edited).toMatch(/2 ops: effective \d{4}-\d{2}-\d{2}, billing P1Y, last increase 2029-06-01/);
+  });
+
+  it('diff summarizes a Play one-time product setPrice that carries a planner note (no op-only class to compare)', () => {
+    const changeSet = {
+      kind: 'pricingkit.changeset', schemaVersion: 3, id: 'p1', createdAt: '2026-12-11T00:00:00.000Z',
+      app: { platform: 'google', packageName: 'com.example.app' },
+      ops: [{
+        id: 'op-1', kind: 'setPrice', platform: 'google',
+        target: { product: { platform: 'google', type: 'inapp', productId: 'coins' }, territory: 'US' },
+        before: { amount: '0.99', currency: 'USD' }, after: { amount: '1.99', currency: 'USD' }, idempotencyKey: 'x',
+      }],
+      priceChanges: [{ opId: 'op-1', territory: 'US', classification: 'one-time-product', direction: 'increase', reasons: [], inputs: { effectiveDate: '2026-12-11' } }],
+    } as unknown as ChangeSet;
+    const summary = summarizeChangeSet(changeSet);
+    const row = summary.products[0].ops[0];
+    expect(row).toMatchObject({ existingSubscribers: 'one-time-product', existingSubscribersVerified: true });
+    expect(row.existingSubscribersFromNoteInputs).toBeUndefined();
+    expect(summary.noteMismatches).toEqual([]);
+    expect(formatPlanSummary(summary)).toContain('1 op: effective 2026-12-11');
+  });
+
   it('maxIncreaseWithoutConsent refuses the plan before writing it; preserving prices passes', async () => {
     writeSpec([{ product, targets: prices, preserveCurrentPrice: false, consent: { maxIncreaseWithoutConsent: true } }]);
     const r = await plan(appleEnv, ['--json']);
@@ -178,6 +227,30 @@ describe('proceeds targets', () => {
     expect(diff.stdout).toMatch(/Proceeds\*\s+Tax\*\s+Existing subscribers/);
     expect(diff.stdout).toMatch(/25\.5 \(est\.\)\s+0\s+new subscribers only \(migrating: opt-out possible\)/);
     expect(diff.stdout).toContain('Google Play proceeds are estimates: (price - tax) x (1 - commission), commission 0.15.');
+    expect(play.writes()).toEqual([]);
+  });
+});
+
+describe("Google Play's published price ranges", () => {
+  it('raises a territory below the minimum to it (the op sends the minimum) and keeps one above the maximum, both as plan warnings', async () => {
+    writeSpec(
+      [{ product: { platform: 'google', type: 'subscription', productId: 'pro', basePlanId: 'annual' }, targets: { type: 'fixed', prices: { US: '0.04', GB: '900' } } }],
+      {},
+      { packageName: 'com.example.app' }
+    );
+    expect((await plan(googleEnv)).code).toBe(2);
+    const changeSet = readPlan();
+    const ops = changeSet.ops as BasePriceOp[];
+    expect(ops.map((op) => [op.target.territory, op.after])).toEqual([
+      ['GB', { currency: 'GBP', amount: '900' }],
+      ['US', { currency: 'USD', amount: '0.05' }],
+    ]);
+    expect(changeSet.skipped ?? []).toEqual([]);
+    const us = ops.find((op) => op.target.territory === 'US')!;
+    const gb = ops.find((op) => op.target.territory === 'GB')!;
+    expect(changeSet.warnings).toContainEqual({ opId: us.id, message: "US: USD 0.04 is below Google Play's minimum of USD 0.05 there; raised to USD 0.05" });
+    expect(changeSet.warnings).toContainEqual({ opId: gb.id, message: expect.stringMatching(/^GB: GBP 900 is above Google Play's listed maximum of GBP 810; .*raised limit/) });
+    expect(changeSet.dataFreshness?.map((f) => f.id)).toEqual(['playPriceRanges']);
     expect(play.writes()).toEqual([]);
   });
 });
@@ -271,5 +344,49 @@ describe('reference data freshness', () => {
     const ok = await plan();
     expect(ok.code).toBe(2);
     expect(readPlan().dataFreshness).toEqual([expect.objectContaining({ id: 'exchangeRates', asOf: '2029-12-30', ageDays: 2, stale: false })]);
+  });
+
+  // The App Store threshold table (transcribed 2026-10-27, 180 days) decides consent once existing subscribers move
+  it('records the App Store threshold table when an increase moves existing subscribers', async () => {
+    const raise = { type: 'fixed', prices: { US: '34.99' } };
+    writeSpec([{ product, targets: raise, preserveCurrentPrice: false, consent: { billingPeriod: 'P1Y' } }]);
+    expect((await plan()).code).toBe(2);
+    const changeSet = readPlan();
+    expect(changeSet.dataFreshness).toEqual([
+      expect.objectContaining({ id: 'priceIncreaseThresholds', asOf: '2026-10-27', maxAgeDays: 180, stale: true }),
+    ]);
+    expect(changeSet.warnings?.map((w) => w.message)).toEqual(expect.arrayContaining([expect.stringMatching(/^Reference data: App Store price increase thresholds/)]));
+
+    writeSpec([{ product, targets: raise, preserveCurrentPrice: false, consent: { maxIncreaseWithoutConsent: true } }], { freshness: { refuseStale: true } });
+    const refused = await plan(appleEnv, ['--json']);
+    expect(refused.code).toBe(1);
+    expect(JSON.parse(refused.stdout).error.code).toBe('STALE_REFERENCE_DATA');
+
+    writeSpec([{ product, targets: raise, preserveCurrentPrice: false }], { freshness: { refuseStale: true, maxAgeDays: { priceIncreaseThresholds: 2000 } } });
+    expect((await plan()).code).toBe(2);
+    expect(readPlan().dataFreshness).toEqual([expect.objectContaining({ id: 'priceIncreaseThresholds', stale: false })]);
+
+    // Existing subscribers keep their price: the table isn't read
+    writeSpec([{ product, targets: raise }], { freshness: { refuseStale: true } });
+    expect((await plan()).code).toBe(2);
+    expect(readPlan().dataFreshness).toBeUndefined();
+  });
+
+  it('records the fallback rates when a Play migration check converted 17 US cents a day with them', async () => {
+    const sub = { platform: 'google', type: 'subscription', productId: 'pro', basePlanId: 'annual' };
+    writeSpec([{ product: sub, targets: { type: 'fixed', prices: { GB: '29.99' } }, consent: { billingPeriod: 'P1Y' } }], {}, { packageName: 'com.example.app' });
+    expect((await plan(googleEnv)).code).toBe(2);
+    const changeSet = readPlan();
+    expect(changeSet.priceChanges?.[0]).toMatchObject({ territory: 'GB', classification: 'increase-to-new-subscribers-only' });
+    // Play prices are also checked against Google's published price ranges
+    expect(changeSet.dataFreshness).toEqual([
+      expect.objectContaining({ id: 'fallbackExchangeRates', asOf: '2026-02-01', stale: true }),
+      expect.objectContaining({ id: 'playPriceRanges', asOf: '2026-12-14' }),
+    ]);
+
+    // USD needs no rate
+    writeSpec([{ product: sub, targets: { type: 'fixed', prices: { US: '34.99' } }, consent: { billingPeriod: 'P1Y' } }], {}, { packageName: 'com.example.app' });
+    expect((await plan(googleEnv)).code).toBe(2);
+    expect(readPlan().dataFreshness?.map((f) => f.id)).toEqual(['playPriceRanges']);
   });
 });

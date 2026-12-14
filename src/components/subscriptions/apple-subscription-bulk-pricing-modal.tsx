@@ -1,5 +1,6 @@
 'use client';
 
+import { pppSourceLabel, pppSourceSummary, type PppSourceInfo } from '@/components/pricing/ppp-source';
 import { ReferenceDataBadges, referenceDataFor } from '@/components/pricing/reference-data-badges';
 import type { FreshnessEntry } from '@/lib/pricing';
 import { ExistingSubscribersCell } from '@/components/pricing/existing-subscribers';
@@ -30,7 +31,19 @@ import {
 } from '@/components/ui/table';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { ReviewDialog } from '@/components/pricing/review-dialog';
-import { isReviewStale, selectedTierTargets, STALE_REVIEW_MESSAGE, takeReviewSnapshot, type ReviewSnapshot } from '@/components/pricing/review-snapshot';
+import { priceWarnings } from '@/components/pricing/price-warnings';
+import { RegionPriceWarnings } from '@/components/pricing/region-price-warnings';
+import {
+  describeResolvedMismatch,
+  isReviewStale,
+  RESOLVED_MISMATCH_MESSAGE,
+  resolvedMismatches,
+  selectedTierTargets,
+  STALE_REVIEW_MESSAGE,
+  takeReviewSnapshot,
+  type ReviewSnapshot,
+} from '@/components/pricing/review-snapshot';
+import { regionPriceCurrency } from '@/components/pricing/region-currency';
 import { Badge } from '@/components/ui/badge';
 import {
   Tooltip,
@@ -100,6 +113,7 @@ interface PPPApiResponse {
     baseYear: number | null;
     fetchedAt: string;
     worldBankRegions: number;
+    pppSources?: PppSourceInfo[];
     totalRegions: number;
     fallback?: boolean;
     error?: string;
@@ -159,9 +173,11 @@ interface PreviewPrice {
   priceChange: number | null; // Percentage change from current
   noTierData: boolean; // True if no tier data available for this currency
   multiplier: number; // Pricing multiplier applied to base
-  multiplierSource?: 'world-bank' | 'big-mac' | 'netflix' | 'static' | 'custom' | 'direct';
+  multiplierSource?: 'imf-weo' | 'world-bank' | 'big-mac' | 'netflix' | 'static' | 'custom' | 'direct';
   /** Why no price could be calculated (e.g. missing exchange rate); never applied */
   error?: string;
+  /** Non-fatal notes on the calculated price (e.g. a suspect index figure or stale PPP data) */
+  warnings?: string[];
 }
 
 export function AppleSubscriptionBulkPricingModal({
@@ -301,11 +317,10 @@ export function AppleSubscriptionBulkPricingModal({
     }
   };
 
-  const fetchExchangeRates = async (forceRefresh = false) => {
+  const fetchExchangeRates = async () => {
     setExchangeRatesLoading(true);
     try {
-      const url = forceRefresh ? '/api/exchange-rates?refresh=true' : '/api/exchange-rates';
-      const response = await apiFetch(url);
+      const response = await apiFetch('/api/exchange-rates');
       const data: ExchangeRatesApiResponse = await response.json();
 
       if (data.success) {
@@ -315,7 +330,7 @@ export function AppleSubscriptionBulkPricingModal({
           fetchedAt: data.data.fetchedAt,
         });
       } else if (data.noApiKey) {
-        toast.info('Add an Open Exchange Rates API key in Settings for live exchange rates.');
+        toast.info('This server has no live exchange rates: prices use the built-in snapshot of rates.');
       }
     } catch (error) {
       console.error('Failed to fetch exchange rates:', error);
@@ -345,14 +360,19 @@ export function AppleSubscriptionBulkPricingModal({
     return allTerritories.map((t) => t.alpha2);
   }, [allTerritories]);
 
-  // Build actual currencies map from territories
+  // Each territory's currency: Apple's live one (from its current price),
+  // territories.ts only as a fallback (BGR, BIH, ISL, SRB differ from it)
   const actualCurrencies = useMemo(() => {
+    const live: Record<string, string> = {};
+    for (const [code, price] of Object.entries(subscription.prices ?? {})) {
+      if (price?.currency) live[code] = price.currency;
+    }
     const currencies: Record<string, string> = {};
     for (const territory of allTerritories) {
-      currencies[territory.alpha2] = territory.currency;
+      currencies[territory.alpha2] = regionPriceCurrency(territory.alpha2, live, territory.currency);
     }
     return currencies;
-  }, [allTerritories]);
+  }, [allTerritories, subscription.prices]);
 
 
   // Custom strategy: the table's multipliers, plus each territory it leaves out filled with its PPP multiplier
@@ -442,6 +462,7 @@ export function AppleSubscriptionBulkPricingModal({
         noTierData: !closestTier,
         multiplier: calculated.multiplier,
         multiplierSource: calculated.multiplierSource,
+        warnings: calculated.warnings,
       };
     });
   }, [customPrices, basePriceNum, targetRegions, strategy, rounding, pppData, actualCurrencies, exchangeRates, subscription.prices, baseRegion, baseCurrency]);
@@ -701,6 +722,18 @@ export function AppleSubscriptionBulkPricingModal({
         subscriptionId: subscription.id,
         territories,
       });
+
+      // Write only the reviewed prices: if Apple's live ladder resolved any
+      // territory to another price or currency, send nothing at all
+      const mismatches = resolvedMismatches(snapshot.prices, resolved);
+      if (mismatches.length > 0) {
+        toast.error(RESOLVED_MISMATCH_MESSAGE, {
+          description:
+            mismatches.slice(0, 3).map(describeResolvedMismatch).join('; ') +
+            (mismatches.length > 3 ? ` and ${mismatches.length - 3} more` : ''),
+        });
+        return;
+      }
 
       const skipCount = skipped.length;
       const skipDetails = skipped
@@ -966,18 +999,18 @@ export function AppleSubscriptionBulkPricingModal({
                           className="sr-only"
                         />
                         <TrendingDown className="h-4 w-4 shrink-0" />
-                        <span className="text-sm font-medium truncate">PPP (World Bank)</span>
+                        <span className="text-sm font-medium truncate">PPP (IMF / World Bank)</span>
                       </label>
                     </TooltipTrigger>
                     <TooltipContent side="bottom" className="max-w-xs">
                       <p className="font-medium">PPP-Adjusted (Recommended)</p>
                       <p className="text-xs text-muted-foreground">
-                        Lower prices for lower-income regions based on World Bank purchasing power parity data.
-                        Hyperinflation regions automatically receive reduced prices for affordability.
+                        Lower prices for lower-income regions based on purchasing power parity: IMF World Economic Outlook (current-year estimate), else World Bank, else the built-in index.
+                        Figures are used as they are; a region whose figure looks off gets a warning, never a different price.
                       </p>
-                      {pppMetadata && pppMetadata.worldBankRegions > 0 && (
+                      {pppSourceSummary(pppMetadata?.pppSources) && (
                         <p className="text-xs text-muted-foreground mt-1">
-                          Data: World Bank ({pppMetadata.baseYear}) &bull; {pppMetadata.worldBankRegions} regions
+                          Data: {pppSourceSummary(pppMetadata?.pppSources)}
                         </p>
                       )}
                     </TooltipContent>
@@ -1220,7 +1253,7 @@ export function AppleSubscriptionBulkPricingModal({
                                   </TooltipTrigger>
                                   <TooltipContent side="top">
                                     <p className="text-xs">
-                                      {preview.multiplierSource === 'world-bank' && 'World Bank PPP data'}
+                                      {pppSourceLabel(preview.multiplierSource, pppData?.[preview.territoryCode])}
                                       {preview.multiplierSource === 'big-mac' && 'Big Mac Index'}
                                       {preview.multiplierSource === 'netflix' && 'Netflix Price Index'}
                                       {preview.multiplierSource === 'static' && 'Static fallback data'}
@@ -1279,6 +1312,7 @@ export function AppleSubscriptionBulkPricingModal({
                                     </TooltipContent>
                                   </Tooltip>
                                 )}
+                                {!preview.noTierData && <RegionPriceWarnings warnings={priceWarnings(preview)} />}
                               </TableCell>
                               <TableCell className="text-right">
                                 {preview.priceChange !== null ? (

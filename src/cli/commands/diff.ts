@@ -58,6 +58,8 @@ export interface PlanSummary {
       before: PriceValue | null;
       after: PriceValue | null;
       change?: string;
+      /** Google Play: the store moved the region to a new billing currency; this op sets its first price in it */
+      currencyChange?: { from: string; to: string };
       note?: string;
       /** Offer ops: the base-price ops it waits for (sync plans) */
       dependsOn?: string[];
@@ -69,6 +71,13 @@ export interface PlanSummary {
        */
       existingSubscribers?: string;
       existingSubscribersVerified?: boolean;
+      /**
+       * The note's inputs (dates, billing period, rate) changed the class from
+       * what the op alone gives. They aren't covered by the plan hash.
+       */
+      existingSubscribersFromNoteInputs?: true;
+      /** The note's inputs diff used to recompute the class (not covered by the hash) */
+      existingSubscribersInputs?: NonNullable<PriceChangeNote['inputs']>;
       /** App Store op with preserveCurrentPrice: false: existing subscribers move to the new price */
       movesExistingSubscribers?: true;
       /** Google Play: what migrating the legacy cohort to this price would need */
@@ -133,6 +142,7 @@ export function summarizeChangeSet(changeSet: ChangeSet): PlanSummary {
       continue;
     }
     const change = percentChange(op.before, op.after);
+    const currencyChange = op.before && op.after && op.before.currency !== op.after.currency ? { from: op.before.currency, to: op.after.currency } : undefined;
     const note = notes.get(op.id);
     // Without a note the class comes from the op alone: what applies, not what a note claims
     const checked = note ? recheckNote(op, note, changeSet.createdAt) : classifyFromOp(op, changeSet.createdAt);
@@ -149,8 +159,11 @@ export function summarizeChangeSet(changeSet: ChangeSet): PlanSummary {
       before: op.before,
       after: op.after,
       ...(change ? { change } : {}),
+      ...(currencyChange ? { currencyChange } : {}),
       ...(op.note ? { note: op.note } : {}),
       ...(checked ? { existingSubscribers: checked.classification, existingSubscribersVerified: checked.verified } : {}),
+      ...(checked?.fromNoteInputs ? { existingSubscribersFromNoteInputs: true } : {}),
+      ...(checked?.verified && note?.inputs ? { existingSubscribersInputs: note.inputs } : {}),
       ...(moves ? { movesExistingSubscribers: true } : {}),
       ...(checked?.ifMigrated ? { ifMigrated: checked.ifMigrated } : {}),
       ...(note?.proceeds?.after !== undefined ? { proceeds: note.proceeds.after } : {}),
@@ -297,7 +310,7 @@ export function formatPlanSummary(summary: PlanSummary): string {
             op.offer ? `${op.kind} ${op.offer.kind} ${op.offer.key}` : op.kind,
             priceCell(op.before),
             priceCell(op.after),
-            op.change ?? (op.territory === '-' || op.offer?.kind === 'play.offer' ? op.note ?? '' : ''),
+            op.change ?? (op.currencyChange ? `currency ${op.currencyChange.from} -> ${op.currencyChange.to}` : undefined) ?? (op.territory === '-' || op.offer?.kind === 'play.offer' ? op.note ?? '' : ''),
             ...(withProceeds ? [proceedsCell(op)] : []),
             ...(withTax ? [op.tax ?? ''] : []),
             ...(withSubscribers ? [subscribersCell(op)] : []),
@@ -306,7 +319,10 @@ export function formatPlanSummary(summary: PlanSummary): string {
       );
       if (withProceeds || withTax) lines.push('  * planner notes, not covered by the plan hash.');
       if (withSubscribers) {
-        lines.push('  Existing subscribers is computed from each op (covered by the hash); "(unverified)" marks a scheduled change, shown as its note says.');
+        lines.push(
+          '  Existing subscribers is computed from each op (covered by the hash) with the dates, billing period and rates in its note (not covered);',
+          '  "(inputs from note)" marks a class those inputs changed, "(unverified)" a scheduled change, shown as its note says.'
+        );
       }
       const waits = [...new Set(rows.filter((r) => r.dependsOn?.length).map((r) => `${r.id} after ${r.dependsOn!.join(', ')}`))];
       if (waits.length > 0) lines.push(`  Applied only once its base prices are: ${waits.join('; ')}`);
@@ -355,6 +371,13 @@ export function formatPlanSummary(summary: PlanSummary): string {
   }
   if (summary.priceChanges.length > 0) {
     lines.push(`  Existing subscribers: ${describeCounts(summary.byExistingSubscribers)}`);
+    const inputSets = countBy(
+      summary.products.flatMap((p) => p.ops).filter((o) => o.existingSubscribersInputs),
+      (o) => describeNoteInputs(o.existingSubscribersInputs!)
+    );
+    if (Object.keys(inputSets).length > 0) {
+      lines.push('  Class inputs (from the notes, used as given):', ...Object.entries(inputSets).map(([text, n]) => `    ${n} ${n === 1 ? 'op' : 'ops'}: ${text}`));
+    }
     const consent = summary.products.flatMap((p) => p.ops).filter((o) => o.existingSubscribers === 'increase-needs-consent');
     if (consent.length > 0) {
       lines.push(`  Needs consent (subscribers who don't agree are lost at renewal): ${consent.map((o) => o.territory).join(', ')}`);
@@ -385,11 +408,21 @@ const SUBSCRIBER_LABELS: Record<string, string> = {
 };
 const MIGRATION_LABELS: Record<string, string> = { 'no-consent': 'no consent', 'opt-out-possible': 'opt-out possible', 'opt-in-required': 'opt-in' };
 
+function describeNoteInputs(i: NonNullable<PriceChangeNote['inputs']>): string {
+  return [
+    `effective ${i.effectiveDate}`,
+    `billing ${i.billingPeriod ?? 'not given'}`,
+    `last increase ${i.lastIncreaseAt ?? 'none given'}`,
+    ...(i.usdRate ? [`rate ${i.usdRate} per USD`] : []),
+  ].join(', ');
+}
+
 function subscribersCell(op: PlanSummary['products'][number]['ops'][number]): string {
   const moves = op.movesExistingSubscribers ? 'MOVES EXISTING SUBSCRIBERS' : '';
   if (!op.existingSubscribers) return moves;
-  if (moves) return `${moves}: ${SUBSCRIBER_LABELS[op.existingSubscribers] ?? op.existingSubscribers}${op.existingSubscribersVerified === false ? ' (unverified)' : ''}`;
-  const label = `${SUBSCRIBER_LABELS[op.existingSubscribers] ?? op.existingSubscribers}${op.existingSubscribersVerified === false ? ' (unverified)' : ''}`;
+  const marker = op.existingSubscribersVerified === false ? ' (unverified)' : op.existingSubscribersFromNoteInputs ? ' (inputs from note)' : '';
+  const label = `${SUBSCRIBER_LABELS[op.existingSubscribers] ?? op.existingSubscribers}${marker}`;
+  if (moves) return `${moves}: ${label}`;
   return op.ifMigrated ? `${label} (migrating: ${MIGRATION_LABELS[op.ifMigrated] ?? op.ifMigrated})` : label;
 }
 
@@ -410,7 +443,13 @@ function classifyFromOp(op: BasePriceOp, createdAt: string) {
     effectiveDate: createdAt.slice(0, 10),
     ...(op.options?.preserveCurrentPrice !== undefined ? { preserveCurrentPrice: op.options.preserveCurrentPrice } : {}),
   });
-  return { classification: c.classification as string, ifMigrated: c.ifMigrated as string | undefined, verified: true, mismatch: undefined as { stored: string; recomputed: string } | undefined };
+  return {
+    classification: c.classification as string,
+    ifMigrated: c.ifMigrated as string | undefined,
+    verified: true,
+    mismatch: undefined as { stored: string; recomputed: string } | undefined,
+    fromNoteInputs: false,
+  };
 }
 
 /**
@@ -419,10 +458,14 @@ function classifyFromOp(op: BasePriceOp, createdAt: string) {
  * after, options.preserveCurrentPrice) with the note's inputs. A scheduled
  * change can't be recomputed (the op's before is the scheduled slot, not the
  * current price), so its stored class is shown as unverified.
+ *
+ * The inputs aren't covered by the hash either: editing the class and the
+ * inputs together raises no mismatch. So diff flags a class the inputs changed
+ * (compared with the op alone) and prints the inputs it used.
  */
 function recheckNote(op: BasePriceOp, note: PriceChangeNote, createdAt: string) {
   if (op.kind !== 'setPrice' || !op.after) {
-    return { classification: note.classification as string, ifMigrated: note.ifMigrated as string | undefined, verified: false };
+    return { classification: note.classification as string, ifMigrated: note.ifMigrated as string | undefined, verified: false, fromNoteInputs: false };
   }
   const c = classifyPriceChange({
     platform: op.platform,
@@ -436,7 +479,10 @@ function recheckNote(op: BasePriceOp, note: PriceChangeNote, createdAt: string) 
   });
   const stored = `${note.classification}${note.ifMigrated ? ` (migrating: ${note.ifMigrated})` : ''}`;
   const recomputed = `${c.classification}${c.ifMigrated ? ` (migrating: ${c.ifMigrated})` : ''}`;
+  // Undefined for one-time products: no subscriber class for the inputs to change
+  const alone = classifyFromOp(op, createdAt);
   return {
+    fromNoteInputs: alone !== undefined && (alone.classification !== c.classification || alone.ifMigrated !== c.ifMigrated),
     classification: c.classification as string,
     ifMigrated: c.ifMigrated as string | undefined,
     verified: true,
