@@ -83,7 +83,7 @@ import { deleteBasePlanRegionPrice, getSubscription, updateBasePlanPrices } from
 import { deleteRegionPrice, getInAppProductRaw, updateInAppProductPrices } from '@/lib/google-play/products';
 import { convertRegionPrices, type ConvertRegionPricesResponse } from '@/lib/google-play/pricing';
 import { assertRegionCurrencies, fetchLiveRegions, regionCurrencyMismatches, REGION_CURRENCY_CHANGED, type LiveRegions } from '@/lib/google-play/region-currencies';
-import { explainPlayPriceRefusal } from '@/lib/google-play/price-range';
+import { explainPlayPriceRefusal, PRICE_OUT_OF_RANGE } from '@/lib/google-play/price-range';
 import { ApiError, getErrorStatus } from '@/lib/utils/api-error';
 import { isBudgetExceeded, type RequestBudget } from '@/lib/utils/request-budget';
 
@@ -777,7 +777,7 @@ const PLAY_VERBS: Record<PlayOfferOp['kind'], string> = {
 
 function playRefusalHint(op: PlayOfferOp, status: number | undefined, code?: string): string | undefined {
   // The message already names the regions and what to do
-  if (code === REGION_CURRENCY_CHANGED) return undefined;
+  if (code === REGION_CURRENCY_CHANGED || code === PRICE_OUT_OF_RANGE) return undefined;
   if (status !== 400 && status !== 409 && status !== 412 && status !== 422) return undefined;
   switch (op.kind) {
     case 'createOffer':

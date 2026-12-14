@@ -712,6 +712,8 @@ describe('a region Play moved to a new billing currency (AR ARS -> USD)', () => 
       status: 'failed',
       error: { code: 'PRICE_OUT_OF_RANGE', message: expect.stringMatching(/annual-fixed.*PRICE_OUT_OF_RANGE: Google Play refused the price for US.*Google said: "Price for region US is below the minimum allowed price\."/) },
     });
+    // The message already says what to do: no generic create hint after it
+    expect(run.ops[0].error!.message).not.toMatch(/Check the offer ID is unused/);
   });
 
   it('a pinned regions version other than the current one is planned against stored currencies, with a warning', async () => {
