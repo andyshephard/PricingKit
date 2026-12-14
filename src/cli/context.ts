@@ -9,7 +9,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { AppleAdapter } from '@/lib/adapters/apple';
 import { PlayAdapter } from '@/lib/adapters/play';
 import { AppleKeyTokenSource, GoogleKeyTokenSource } from '@/lib/key-token-source';
-import type { AppRef, ProductPriceState, ProductRef, ResolveOptions, ResolveResult, ResolveTarget } from '@/lib/pricing';
+import type { AppRef, ProductPriceState, ProductRef, ResolveOptions, ResolveResult, ResolveTarget, StoreExchangeRates } from '@/lib/pricing';
 import type { RequestBudget } from '@/lib/utils/request-budget';
 import type { Flags } from './args';
 import { appleCredentialsFromEnv, googleCredentialsFromEnv } from './credentials';
@@ -179,6 +179,8 @@ export interface PriceReader {
   resolvePricePoints(product: ProductRef, targets: Record<string, ResolveTarget>, options?: ResolveOptions): Promise<ResolveResult>;
   /** Google Play: the regions version to record in a base-price plan (read-only price conversion) */
   fetchRegionsVersion?(): Promise<string | undefined>;
+  /** The store's own conversion out of US dollars (read-only), for strategy currencies with no spec or fallback rate */
+  fetchStoreExchangeRates?(state: ProductPriceState): Promise<StoreExchangeRates | undefined>;
 }
 
 export function readOnly(adapter: PriceReader): PriceReader {
@@ -186,5 +188,6 @@ export function readOnly(adapter: PriceReader): PriceReader {
     fetchState: (product) => adapter.fetchState(product),
     resolvePricePoints: (product, targets, options) => adapter.resolvePricePoints(product, targets, options),
     ...(adapter.fetchRegionsVersion ? { fetchRegionsVersion: () => adapter.fetchRegionsVersion!() } : {}),
+    ...(adapter.fetchStoreExchangeRates ? { fetchStoreExchangeRates: (state: ProductPriceState) => adapter.fetchStoreExchangeRates!(state) } : {}),
   };
 }

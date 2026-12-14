@@ -375,3 +375,30 @@ describe('AppleAdapter with the executor', () => {
     expect(appleApiRequest.mock.calls.find((c) => c[2]?.method === 'POST')?.[2].body.data.relationships.territory.data.id).toBe('GBR');
   });
 });
+
+describe('AppleAdapter.fetchStoreExchangeRates (PRI-197)', () => {
+  it('equalizes the USA point nearest USD 100, not the current (low) one: the same rates as the web dialog', async () => {
+    const adapter = new AppleAdapter(connection);
+    const state = await adapter.fetchState(product);
+    server.calls.length = 0;
+    const rates = await adapter.fetchStoreExchangeRates(state);
+    // the fake's USA ladder tops out at 34.99 (tier 3), not the current 29.99: GB 29.99, DE 31.99 (proceeds 70%)
+    expect(server.calls.map((c) => `${c.method} ${c.endpoint}`)).toEqual([
+      `GET /subscriptions/${SUB_ID}/pricePoints`,
+      `GET /subscriptionPricePoints/${encodeURIComponent(server.point('US', '34.99'))}/equalizations`,
+    ]);
+    expect(rates?.store).toBe('app-store');
+    expect(rates?.regions.US).toEqual({ currency: 'USD', unitsPerUsd: 1 });
+    expect(rates?.regions.GB.currency).toBe('GBP');
+    expect(rates?.regions.GB.unitsPerUsd).toBeCloseTo(20.99 / 24.49, 6);
+    expect(rates?.regions.DE.unitsPerUsd).toBeCloseTo(22.39 / 24.49, 6);
+  });
+
+  it('none for an in-app purchase (nothing read)', async () => {
+    const adapter = new AppleAdapter(connection);
+    const state = await adapter.fetchState(product);
+    server.calls.length = 0;
+    expect(await adapter.fetchStoreExchangeRates({ ...state, product: { platform: 'apple', type: 'inapp', id: '1' } })).toBeUndefined();
+    expect(server.calls).toEqual([]);
+  });
+});
