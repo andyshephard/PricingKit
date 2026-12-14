@@ -2,7 +2,7 @@ import { googlePlayFetch } from './client';
 import { ApiError } from '../utils/api-error';
 import { assertExpectedPrices } from './expected-prices';
 import { assertRegionCurrencies, fetchLiveRegions, type LiveRegions } from './region-currencies';
-import { explainPlayPriceRefusal } from './price-range';
+import { assertPlayPriceMinimums, explainPlayPriceRefusal } from './price-range';
 import type { RequestContext } from '../utils/request-budget';
 import type { TokenSource } from '../token-source';
 import type {
@@ -211,7 +211,10 @@ export async function updateBasePlanPrices(
   if (!basePlan) {
     throw notFound(`Base plan ${basePlanId} not found in subscription ${productId}`);
   }
-  assertExpectedPrices(Object.fromEntries((basePlan.regionalConfigs || []).map((c) => [c.regionCode, c.price])), options.expected);
+  const currentPrices = Object.fromEntries((basePlan.regionalConfigs || []).map((c) => [c.regionCode, c.price]));
+  assertExpectedPrices(currentPrices, options.expected);
+  // A changed price below Google's published minimum: nothing is written (BELOW_STORE_MINIMUM)
+  assertPlayPriceMinimums(Object.fromEntries(regionalConfigs.map((c) => [c.regionCode, c.price])), currentPrices);
 
   // Change only the regions the caller passed in. Existing regions keep their
   // position, availability and any other fields; regions not in the request

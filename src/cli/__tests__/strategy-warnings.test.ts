@@ -57,6 +57,8 @@ describe('strategy warnings', () => {
       { opId: changeSet.ops[0].id, message: 'US: Check this price (test note)' },
       // The built-in fallback exchange rates are years old by 2030
       { opId: '-', message: expect.stringMatching(/^Reference data: Fallback exchange rates \(static\): as of 2026-02-01, \d+ days old \(older than 45 days; refresh it\)$/) },
+      // and so is the Google Play price range table the US price was checked against
+      { opId: '-', message: expect.stringMatching(/^Reference data: Google Play price ranges \(static\): as of 2026-12-14, \d+ days old \(older than 180 days; refresh it\)/) },
     ]);
   });
 });

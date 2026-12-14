@@ -39,6 +39,7 @@ import {
 import { GOOGLE_PLAY_REGIONS } from '@/lib/google-play/types';
 import { cn } from '@/lib/utils';
 import { ReviewDialog, type ReviewChange } from './review-dialog';
+import { bulkPriceRangeLines } from './play-price-range';
 import { apiFetch } from '@/lib/web/client';
 import { currencyChangeLines } from './region-currency';
 import { bulkWriteOutcome } from './bulk-outcome';
@@ -76,7 +77,9 @@ interface BulkUpdateResult {
     oldPrice: string;
     newPrice: string;
   }>;
-  skippedRegions?: Array<{ regionCode: string; reason: string }>;
+  skippedRegions?: Array<{ regionCode: string; reason: string; code?: string }>;
+  /** Regions changed with a note on the new price: above Google Play's listed maximum, or its range not checked */
+  warnings?: Array<{ regionCode: string; code: string; message: string }>;
   /** Regions Google Play moved to a new billing currency; `priced` when this update prices them in it */
   currencyChanges?: Array<{ regionCode: string; billedIn: string; storedPrice: string; priced: boolean }>;
 }
@@ -143,9 +146,31 @@ function DuplicatesNote({ duplicates }: { duplicates: BulkDuplicate[] }) {
   );
 }
 
-function PreviewWarnings({ failures, skippedRegions, duplicates, currencyChanges }: { failures: BulkUpdateResult[]; skippedRegions: number; duplicates: BulkDuplicate[]; currencyChanges: string[] }) {
+function PreviewWarnings({
+  failures,
+  skippedRegions,
+  duplicates,
+  currencyChanges,
+  rangeLines,
+}: {
+  failures: BulkUpdateResult[];
+  skippedRegions: number;
+  duplicates: BulkDuplicate[];
+  currencyChanges: string[];
+  rangeLines: string[];
+}) {
   return (
     <div className="space-y-1">
+      {rangeLines.length > 0 && (
+        <div>
+          <p>Google Play&apos;s published price ranges:</p>
+          <ul className="mt-1 text-xs">
+            {rangeLines.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       {currencyChanges.length > 0 && (
         <div>
           <p>Google Play changed the billing currency of a region. A percentage or rounding never prices it; a fixed price in the new currency does:</p>
@@ -167,8 +192,8 @@ function PreviewWarnings({ failures, skippedRegions, duplicates, currencyChanges
       )}
       {skippedRegions > 0 && (
         <p>
-          {skippedRegions} target {skippedRegions === 1 ? 'region is' : 'regions are'} skipped (no current price, billed in another currency, or
-          its billing currency changed).
+          {skippedRegions} target {skippedRegions === 1 ? 'region is' : 'regions are'} skipped (no current price, billed in another currency,
+          its billing currency changed, or below Google Play&apos;s minimum).
         </p>
       )}
       {duplicates.length > 0 && <p>{duplicates.length} repeated {duplicates.length === 1 ? 'selection is' : 'selections are'} applied once.</p>}
@@ -297,6 +322,7 @@ export function BulkUpdateModal({
   const previewFailures = preview?.results.filter((r) => !r.success) ?? [];
   const previewSkippedRegions = preview?.results.reduce((n, r) => n + (r.skippedRegions?.length ?? 0), 0) ?? 0;
   const previewCurrencyChanges = useMemo(() => (preview ? currencyChangeLines(preview.results) : []), [preview]);
+  const previewRangeLines = useMemo(() => (preview ? bulkPriceRangeLines(preview.results) : []), [preview]);
   const fixedCurrency = preview?.request.operation.type === 'fixed' ? preview.request.operation.currency : undefined;
 
   const handleClose = () => {
@@ -620,12 +646,17 @@ export function BulkUpdateModal({
           changes={reviewChanges}
           noun={{ one: 'region price', other: 'region prices' }}
           warning={
-            previewFailures.length > 0 || previewSkippedRegions > 0 || previewCurrencyChanges.length > 0 || (preview?.duplicates.length ?? 0) > 0 ? (
+            previewFailures.length > 0 ||
+            previewSkippedRegions > 0 ||
+            previewCurrencyChanges.length > 0 ||
+            previewRangeLines.length > 0 ||
+            (preview?.duplicates.length ?? 0) > 0 ? (
               <PreviewWarnings
                 failures={previewFailures}
                 skippedRegions={previewSkippedRegions}
                 duplicates={preview?.duplicates ?? []}
                 currencyChanges={previewCurrencyChanges}
+                rangeLines={previewRangeLines}
               />
             ) : undefined
           }

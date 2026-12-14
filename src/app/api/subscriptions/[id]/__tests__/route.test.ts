@@ -137,6 +137,17 @@ describe('PATCH /api/subscriptions/[id]', () => {
     expect(body.error).toContain('Google said: "Price for region US is below the minimum allowed price."');
   });
 
+  it("refuses a price below Google Play's published minimum with 422 BELOW_STORE_MINIMUM, sending nothing", async () => {
+    const tooLow = [{ regionCode: 'US', price: { currencyCode: 'USD', units: '0', nanos: 40_000_000 } }];
+    const response = await PATCH(request('PATCH', { basePlanId: 'monthly', regionalConfigs: tooLow }), params);
+    expect(response.status).toBe(422);
+    const body = await response.json();
+    expect(body.code).toBe('BELOW_STORE_MINIMUM');
+    expect(body.regions).toEqual([{ region: 'US', currency: 'USD', minimum: '0.05' }]);
+    expect(body.error).toMatch(/^BELOW_STORE_MINIMUM: US: USD 0\.04 is below Google Play's minimum of USD 0\.05 there\./);
+    expect(patches()).toHaveLength(0);
+  });
+
   it('keeps unexpected failures generic', async () => {
     googlePlayFetch.mockRejectedValue(new Error('upstream detail that stays in the log'));
     const response = await PATCH(request('PATCH', { basePlanId: 'monthly', regionalConfigs: usPrice }), params);

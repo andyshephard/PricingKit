@@ -33,6 +33,8 @@ import {
   priceChangeNotesWithData,
   type PriceChangeReferenceData,
   REFERENCE_DATA,
+  BELOW_STORE_MINIMUM,
+  checkPlayPriceRange,
   strategyReferenceData,
   type FreshnessEntry,
   type PriceNoteProductInput,
@@ -69,6 +71,7 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
   const states: ProductPriceState[] = [];
   const noteInputs: PriceNoteProductInput[] = [];
   const now = new Date(createdAt);
+  let checkedPlayRanges = false;
 
   for (const entry of spec.products) {
     const state = await reader.fetchState(entry.product);
@@ -88,7 +91,19 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
       unresolvedSkips.push({ product: entry.product, territory, reason: 'UNRESOLVED_PRICE_POINT', detail: reason });
     }
     const targets: Record<string, TargetPrice> = {};
+    if (entry.product.platform === 'google' && Object.keys(resolved.resolved).length > 0) checkedPlayRanges = true;
     for (const [territory, price] of Object.entries(resolved.resolved)) {
+      // Google Play's published range: below the minimum is skipped, above the maximum (or not checkable) a warning
+      if (entry.product.platform === 'google') {
+        const range = checkPlayPriceRange(territory, price.currency, price.amount);
+        if (range.status === 'belowMinimum') {
+          unresolvedSkips.push({ product: entry.product, territory, reason: BELOW_STORE_MINIMUM, detail: range.message });
+          continue;
+        }
+        if (range.status === 'aboveMaximum' || range.status === 'otherCurrency') {
+          strategyWarnings.push({ product: entry.product, territory, message: range.message.replace(`${territory}: `, '') });
+        }
+      }
       const note =
         price.measure === 'proceeds'
           ? `target proceeds ${price.target} ${price.currency}, proceeds ${price.proceeds ?? '?'}${price.proceedsEstimated ? ' (estimated)' : ''} at price ${price.amount} (${price.deviation}, ${price.deviationRatio})`
@@ -157,7 +172,7 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
     }
   }
   const { notes: priceChanges, referenceData: noteData } = priceChangeNotesWithData(basePriceOps(changeSet), noteInputs, createdAt);
-  const dataFreshness = specFreshness(spec, states, now, noteData);
+  const dataFreshness = specFreshness(spec, states, now, checkedPlayRanges ? [...noteData, 'playPriceRanges'] : noteData);
   for (const f of dataFreshness) if (f.stale) warnings.push({ opId: '-', message: `Reference data: ${f.message}` });
   return {
     changeSet: {
@@ -174,9 +189,10 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
 /**
  * The reference data a spec's strategy targets read, and the data the
  * existing-subscriber notes rest on (`noteData`: the App Store threshold
- * table, fallback rates for Play's migration check), with their ages
+ * table, fallback rates for Play's migration check), plus Google Play's price
+ * ranges when Play prices were checked against them, with their ages
  */
-export function specFreshness(spec: PricingSpec, states: ProductPriceState[], now: Date, noteData: PriceChangeReferenceData[] = []): FreshnessEntry[] {
+export function specFreshness(spec: PricingSpec, states: ProductPriceState[], now: Date, noteData: Array<PriceChangeReferenceData | 'playPriceRanges'> = []): FreshnessEntry[] {
   const maxAge = spec.freshness?.maxAgeDays ?? {};
   const entries = new Map<string, FreshnessEntry>();
   const add = (info: Parameters<typeof checkFreshness>[0]) => {

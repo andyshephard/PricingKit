@@ -16,7 +16,7 @@ import { toApiError } from '@/lib/utils/api-error';
 import { GOOGLE_REFUSED_TOKEN_MESSAGE, googleRefusedTokenResponse, isGoogleRefusedToken } from '@/app/api/_lib/google-error';
 import { RequestBudget } from '@/lib/utils/request-budget';
 import { rejectCrossSite, readJsonBody, LARGE_BODY_LIMIT } from '@/lib/request-guard';
-import { amountInCurrency } from '@/lib/pricing';
+import { amountInCurrency, checkPlayPriceRange, moneyToDecimal, type ABOVE_STORE_MAXIMUM, type RANGE_NOT_CHECKED } from '@/lib/pricing';
 import { currencyCodeSchema, googlePlayBasePlanIdSchema, googlePlaySkuSchema, regionCodeSchema } from '@/lib/validation';
 
 // POST /api/bulk: one operation (percentage, fixed price, round) on the
@@ -50,6 +50,13 @@ import { currencyCodeSchema, googlePlayBasePlanIdSchema, googlePlaySkuSchema, re
 // item that keeps such a region in the old currency is refused up front
 // (REGION_CURRENCY_CHANGED), since Play refuses every write that sends it back.
 //
+// Each new price is checked against Google Play's published price range for
+// its region (lib/pricing/play-price-ranges.ts): below the minimum, the region
+// is skipped (BELOW_STORE_MINIMUM); above the maximum it is kept with a
+// warning (ABOVE_STORE_MAXIMUM: the account may have Google's raised limit);
+// a price in another currency than the table lists isn't checked
+// (RANGE_NOT_CHECKED, a warning). Warnings are listed per item (`warnings`).
+//
 // Google refusing the access token (a store 401) stops the run at once, with
 // or without stopOnFailure: every later request would be refused too. The
 // answer is then 401 STORE_REFUSED_TOKEN (so the browser shows the Connect
@@ -60,7 +67,14 @@ import { currencyCodeSchema, googlePlayBasePlanIdSchema, googlePlaySkuSchema, re
 type SkippedRegion = {
   regionCode: string;
   reason: string;
-  code?: 'NO_PRICE' | 'OTHER_CURRENCY' | 'PRICE_CHANGED' | 'NOT_PREVIEWED' | 'CURRENCY_CHANGED';
+  code?: 'NO_PRICE' | 'OTHER_CURRENCY' | 'PRICE_CHANGED' | 'NOT_PREVIEWED' | 'CURRENCY_CHANGED' | 'BELOW_STORE_MINIMUM';
+};
+
+/** A region that is written, with something to know about its new price */
+type RegionWarning = {
+  regionCode: string;
+  code: typeof ABOVE_STORE_MAXIMUM | typeof RANGE_NOT_CHECKED;
+  message: string;
 };
 
 /** A region Play now bills in another currency than its stored price's */
@@ -148,6 +162,7 @@ function formatMoney(money: Money): string {
 interface RegionPlan {
   changes: Array<{ regionCode: string; oldPrice: string; newPrice: string; price: Money; current: Money }>;
   skippedRegions: SkippedRegion[];
+  warnings: RegionWarning[];
 }
 
 /** The billing currency Play has moved the region to, if its stored price is in another one */
@@ -167,7 +182,17 @@ function planRegions(
   operation: BulkOperation,
   live: LiveRegions | undefined
 ): RegionPlan {
-  const plan: RegionPlan = { changes: [], skippedRegions: [] };
+  const plan: RegionPlan = { changes: [], skippedRegions: [], warnings: [] };
+  /** Plans the new price, unless it is below Google's published minimum for the region */
+  const change = (regionCode: string, current: Money, price: Money) => {
+    const range = checkPlayPriceRange(regionCode, price.currencyCode, moneyToDecimal(price.units, price.nanos));
+    if (range.status === 'belowMinimum') {
+      plan.skippedRegions.push({ regionCode, reason: `${range.message}, so it isn't sent`, code: 'BELOW_STORE_MINIMUM' });
+      return;
+    }
+    if (range.status === 'aboveMaximum' || range.status === 'otherCurrency') plan.warnings.push({ regionCode, code: range.code, message: range.message });
+    plan.changes.push({ regionCode, oldPrice: formatMoney(current), newPrice: formatMoney(price), price, current });
+  };
   for (const regionCode of targetRegions) {
     const current = prices[regionCode];
     if (!current) {
@@ -178,8 +203,7 @@ function planRegions(
     if (billedIn) {
       if (operation.type === 'fixed' && operation.currency === billedIn) {
         // A fixed price in the currency Play bills the region in now replaces the old currency's price
-        const price = calculateNewPrice({ ...current, currencyCode: billedIn }, operation);
-        plan.changes.push({ regionCode, oldPrice: formatMoney(current), newPrice: formatMoney(price), price, current });
+        change(regionCode, current, calculateNewPrice({ ...current, currencyCode: billedIn }, operation));
       } else {
         plan.skippedRegions.push({
           regionCode,
@@ -199,21 +223,22 @@ function planRegions(
       });
       continue;
     }
-    const price = calculateNewPrice(current, operation);
-    plan.changes.push({ regionCode, oldPrice: formatMoney(current), newPrice: formatMoney(price), price, current });
+    change(regionCode, current, calculateNewPrice(current, operation));
   }
   return plan;
 }
 
 /** Keeps only regions whose current price is still what the preview showed */
 function confirmedAgainst(plan: RegionPlan, expected: Record<string, string> | undefined): RegionPlan {
-  const out: RegionPlan = { changes: [], skippedRegions: [...plan.skippedRegions] };
+  const out: RegionPlan = { changes: [], skippedRegions: [...plan.skippedRegions], warnings: [] };
   for (const change of plan.changes) {
     const previewed = expected?.[change.regionCode];
     if (previewed === undefined) out.skippedRegions.push({ regionCode: change.regionCode, reason: NOT_PREVIEWED, code: 'NOT_PREVIEWED' });
     else if (previewed !== change.oldPrice) out.skippedRegions.push({ regionCode: change.regionCode, reason: PRICE_CHANGED, code: 'PRICE_CHANGED' });
     else out.changes.push(change);
   }
+  const written = new Set(out.changes.map((c) => c.regionCode));
+  out.warnings = plan.warnings.filter((w) => written.has(w.regionCode));
   return out;
 }
 
@@ -226,6 +251,8 @@ type BulkResult = {
   changes?: Array<{ regionCode: string; oldPrice: string; newPrice: string }>;
   /** Target regions left unchanged, with the reason */
   skippedRegions?: SkippedRegion[];
+  /** Regions written (or previewed) with a warning about their new price */
+  warnings?: RegionWarning[];
   /** Regions (targeted or not) whose stored price is in a currency Play no longer bills them in */
   currencyChanges?: CurrencyChange[];
 };
@@ -336,7 +363,10 @@ export async function POST(request: NextRequest) {
       const planned = planRegions(prices, targetRegions, operation, live);
       const plan = dryRun ? planned : confirmedAgainst(planned, expectedPrices?.[key]);
       const changes = plan.changes.map(({ regionCode, oldPrice, newPrice }) => ({ regionCode, oldPrice, newPrice }));
-      const skipped = plan.skippedRegions.length > 0 ? { skippedRegions: plan.skippedRegions } : {};
+      const skipped = {
+        ...(plan.skippedRegions.length > 0 ? { skippedRegions: plan.skippedRegions } : {}),
+        ...(plan.warnings.length > 0 ? { warnings: plan.warnings } : {}),
+      };
       if (!firstTime(key)) {
         // already handled in this request (a subscription item and one of its base plans)
         duplicates.push({ type: head.basePlanId ? 'subscription' : 'product', ...head, reason: 'BASE_PLAN_COVERED' });

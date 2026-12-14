@@ -128,7 +128,9 @@ export interface PlanSkip {
     /** Play percentOfCurrent: Play's price is further from the target than the deviation threshold */
     | 'DEVIATION_ABOVE_THRESHOLD'
     /** Strategy targets: the reference data (e.g. PPP) is older than the spec allows and can't be adjusted */
-    | 'STALE_REFERENCE_DATA';
+    | 'STALE_REFERENCE_DATA'
+    /** Google Play: the price is below Google's published minimum for the region (play-price-ranges.ts) */
+    | 'BELOW_STORE_MINIMUM';
   detail?: string;
 }
 
@@ -260,7 +262,7 @@ const skipSchema = z
     product: productRefSchema,
     territory: z.string(),
     offerKey: z.string().optional(),
-    reason: z.enum(['OFFER_CONFLICT', 'ALREADY_AT_TARGET', 'NOT_CONFIGURED', 'CURRENCY_MISMATCH', 'UNRESOLVED_PRICE_POINT', 'NO_TARGET', 'INVALID_TARGET', 'AMBIGUOUS_STATE', 'DEVIATION_ABOVE_THRESHOLD', 'STALE_REFERENCE_DATA']),
+    reason: z.enum(['OFFER_CONFLICT', 'ALREADY_AT_TARGET', 'NOT_CONFIGURED', 'CURRENCY_MISMATCH', 'UNRESOLVED_PRICE_POINT', 'NO_TARGET', 'INVALID_TARGET', 'AMBIGUOUS_STATE', 'DEVIATION_ABOVE_THRESHOLD', 'STALE_REFERENCE_DATA', 'BELOW_STORE_MINIMUM']),
     detail: z.string().optional(),
   })
   .strict();

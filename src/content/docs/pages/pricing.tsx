@@ -364,16 +364,37 @@ export const plans: DocPage = {
       body: (
         <>
           <p>
-            Google Play accepts prices only within a range in each country. PricingKit doesn&apos;t check those ranges before sending: the Google
-            Play Developer API doesn&apos;t report them, and Google publishes them only in{' '}
-            <a href="https://support.google.com/googleplay/android-developer/table/3541286">Play Console help</a>. A strategy can therefore produce a
-            price Google Play refuses, for example a PPP price in a low-income country.
+            Google Play accepts prices only within a range in each country, the same range for one-time products and subscriptions. The Google Play
+            Developer API doesn&apos;t report them; Google publishes them on its{' '}
+            <a href="https://play.google.com/supported-locations">supported locations</a> page (linked from{' '}
+            <a href="https://support.google.com/googleplay/android-developer/table/3541286">Play Console help</a>). PricingKit carries a copy of
+            that table: the version Google dates 2026-09-28, transcribed on 2026-12-14 (see{' '}
+            <DocLink to="reference-data#built-in-data">reference data</DocLink>). Each new Google Play base price is checked against it before
+            anything is sent:
           </p>
+          <ul>
+            <li>
+              <strong>Below the minimum:</strong> the country is skipped (<code>BELOW_STORE_MINIMUM</code>, naming the minimum and its currency). The
+              bulk pricing dialogs leave it out of the review, the bulk update lists it as skipped, <code>pricingkit plan</code> lists it in{' '}
+              <code>skipped</code>, and the product and base plan editors refuse the save (422) without sending it. A price you don&apos;t change is
+              never judged.
+            </li>
+            <li>
+              <strong>Above the maximum:</strong> a warning, and the price is still sent. Eligible developers can ask Google for a higher maximum
+              (USD 10,000 or the local equivalent), which PricingKit can&apos;t see.
+            </li>
+            <li>
+              <strong>Another currency:</strong> if Google Play now bills a country in a different currency from the table, that country isn&apos;t
+              checked (nothing is converted), and the bulk flows and plans say so. Countries without a listed range (where purchases aren&apos;t
+              available, or the &quot;rest of the world&quot; countries that can&apos;t have their own price) aren&apos;t checked either.
+            </li>
+          </ul>
           <p>
-            When Google Play refuses a price as out of range, PricingKit reports it as <code>PRICE_OUT_OF_RANGE</code> (422), naming the region
-            when Google does and quoting Google&apos;s own message. Google Play refuses the whole write, so nothing in that product or base plan
-            changes. This applies to the product and base plan editors, the bulk update (shown as the item&apos;s error) and{' '}
-            <code>pricingkit apply</code>, base prices and offers alike. Change that region&apos;s price, or leave the region out, and try again.
+            Google&apos;s current ranges may differ from the copy. When Google Play refuses a price as out of range, PricingKit reports it as{' '}
+            <code>PRICE_OUT_OF_RANGE</code> (422), naming the region when Google does and quoting Google&apos;s own message. Google Play refuses
+            the whole write, so nothing in that product or base plan changes. This applies to the product and base plan editors, the bulk update
+            (shown as the item&apos;s error) and <code>pricingkit apply</code>, base prices and offers alike. Change that region&apos;s price, or
+            leave the region out, and try again. Offer prices aren&apos;t checked against the table before sending.
           </p>
         </>
       ),
@@ -629,6 +650,7 @@ export const referenceData: DocPage = {
             ['Live exchange rates', 'When fetched', '7 days'],
             ['App Store price tier table (web previews)', '2026-02-02', '180 days'],
             ['App Store price increase thresholds (existing subscribers)', '2026-10-27', '180 days'],
+            ['Google Play price ranges (Google’s version of 2026-09-28)', '2026-12-14 (transcribed)', '180 days'],
           ]}
         />
       ),
@@ -642,7 +664,9 @@ export const referenceData: DocPage = {
             Plans record the data their strategy targets came from and its age (<code>dataFreshness</code>). <code>pricingkit diff</code> lists it, and
             stale data is a plan warning. The existing-subscriber notes count too: an App Store increase with{' '}
             <code>preserveCurrentPrice: false</code> is judged against Apple&apos;s threshold table (<code>priceIncreaseThresholds</code>), and a Google
-            Play migration check that converted 17 US cents a day with the fallback rates records <code>fallbackExchangeRates</code>. Spec exchange rates can carry <code>exchangeRatesAsOf</code>.
+            Play migration check that converted 17 US cents a day with the fallback rates records <code>fallbackExchangeRates</code>. A plan with
+            Google Play prices records <code>playPriceRanges</code>, the{' '}
+            <DocLink to="plans#google-play-price-ranges">price range table</DocLink> they were checked against. Spec exchange rates can carry <code>exchangeRatesAsOf</code>.
           </p>
           <CodeBlock
             example

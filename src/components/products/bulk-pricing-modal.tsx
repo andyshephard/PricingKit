@@ -30,6 +30,7 @@ import {
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { ReviewDialog } from '@/components/pricing/review-dialog';
 import { priceWarnings } from '@/components/pricing/price-warnings';
+import { dropBelowPlayMinimum, playPriceRangeWarnings } from '@/components/pricing/play-price-range';
 import { RegionPriceWarnings } from '@/components/pricing/region-price-warnings';
 import { isReviewStale, selectedRegionPrices, STALE_REVIEW_MESSAGE, takeReviewSnapshot, type ReviewSnapshot } from '@/components/pricing/review-snapshot';
 import { Badge } from '@/components/ui/badge';
@@ -428,6 +429,10 @@ export function BulkPricingModal({
   }, [custom, basePriceNum, targetRegions, strategy, rounding, pppData, actualCurrencies, exchangeRates, platform, baseCurrency, baseRegion]);
 
   // Get current price for a region
+  // Google Play: a price below the region's published minimum is left out, never sent
+  const sendablePrices = (prices: Record<string, Money>) =>
+    platform === 'google' ? dropBelowPlayMinimum(prices) : { kept: prices, skipped: [] as Array<{ regionCode: string; message: string }> };
+
   const getCurrentPrice = useCallback((regionCode: string): Money | null => {
     return normalizedPrices[regionCode] || null;
   }, [normalizedPrices]);
@@ -634,8 +639,17 @@ export function BulkPricingModal({
       );
     }
 
+    // Google Play: a price below the region's published minimum is never sent
+    const { kept, skipped: belowMinimum } = sendablePrices(selectedRegionPrices(previewPrices, selectedRegions, appleBaseRegion));
+    if (belowMinimum.length > 0) {
+      toast.warning(
+        `${belowMinimum.length} region${belowMinimum.length !== 1 ? 's' : ''} will be skipped: below Google Play's minimum price`,
+        { description: belowMinimum.map((s) => s.message).join('; ') }
+      );
+    }
+
     // The review lists, and Apply sends, exactly this snapshot
-    const snapshot = takeReviewSnapshot(selectedRegionPrices(previewPrices, selectedRegions, appleBaseRegion));
+    const snapshot = takeReviewSnapshot(kept);
 
     // Google Play refuses the whole update while a region it moved to a new
     // currency keeps its old currency's price
@@ -680,7 +694,7 @@ export function BulkPricingModal({
   // live preview no longer matches the snapshot, the review is stale
   const reviewStale =
     showConfirmDialog &&
-    isReviewStale(updateSummary?.snapshot ?? null, selectedRegionPrices(previewPrices, selectedRegions, platform === 'apple' ? baseRegion : null));
+    isReviewStale(updateSummary?.snapshot ?? null, sendablePrices(selectedRegionPrices(previewPrices, selectedRegions, platform === 'apple' ? baseRegion : null)).kept);
 
   const executeApply = async () => {
     if (!updateSummary || reviewStale) {
@@ -1278,7 +1292,7 @@ export function BulkPricingModal({
                               </TooltipContent>
                             </Tooltip>
                             )}
-                            <RegionPriceWarnings warnings={priceWarnings(calculated)} />
+                            <RegionPriceWarnings warnings={[...priceWarnings(calculated), ...(platform === 'google' ? playPriceRangeWarnings(calculated) : [])]} />
                           </TableCell>
                           {platform === 'apple' && (
                             <TableCell className="text-right text-xs">

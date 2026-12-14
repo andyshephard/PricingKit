@@ -231,6 +231,28 @@ describe('proceeds targets', () => {
   });
 });
 
+describe("Google Play's published price ranges", () => {
+  it('skips a territory below the minimum and warns above the maximum', async () => {
+    writeSpec(
+      [{ product: { platform: 'google', type: 'subscription', productId: 'pro', basePlanId: 'annual' }, targets: { type: 'fixed', prices: { US: '0.04', GB: '900' } } }],
+      {},
+      { packageName: 'com.example.app' }
+    );
+    expect((await plan(googleEnv)).code).toBe(2);
+    const changeSet = readPlan();
+    expect(changeSet.ops.map((op) => (op as BasePriceOp).target.territory)).toEqual(['GB']);
+    expect(changeSet.skipped).toContainEqual(
+      expect.objectContaining({ territory: 'US', reason: 'BELOW_STORE_MINIMUM', detail: "US: USD 0.04 is below Google Play's minimum of USD 0.05 there" })
+    );
+    expect(changeSet.warnings).toContainEqual({
+      opId: changeSet.ops[0].id,
+      message: expect.stringMatching(/^GB: GBP 900 is above Google Play's listed maximum of GBP 810; .*raised limit/),
+    });
+    expect(changeSet.dataFreshness?.map((f) => f.id)).toEqual(['playPriceRanges']);
+    expect(play.writes()).toEqual([]);
+  });
+});
+
 describe('custom multipliers from CSV', () => {
   const custom = (targets: object) => [{ product, targets: { type: 'strategy', strategy: 'custom', base: { territory: 'US', amount: '24.99' }, ...targets } }];
 
@@ -343,11 +365,15 @@ describe('reference data freshness', () => {
     expect((await plan(googleEnv)).code).toBe(2);
     const changeSet = readPlan();
     expect(changeSet.priceChanges?.[0]).toMatchObject({ territory: 'GB', classification: 'increase-to-new-subscribers-only' });
-    expect(changeSet.dataFreshness).toEqual([expect.objectContaining({ id: 'fallbackExchangeRates', asOf: '2026-02-01', stale: true })]);
+    // Play prices are also checked against Google's published price ranges
+    expect(changeSet.dataFreshness).toEqual([
+      expect.objectContaining({ id: 'fallbackExchangeRates', asOf: '2026-02-01', stale: true }),
+      expect.objectContaining({ id: 'playPriceRanges', asOf: '2026-12-14' }),
+    ]);
 
     // USD needs no rate
     writeSpec([{ product: sub, targets: { type: 'fixed', prices: { US: '34.99' } }, consent: { billingPeriod: 'P1Y' } }], {}, { packageName: 'com.example.app' });
     expect((await plan(googleEnv)).code).toBe(2);
-    expect(readPlan().dataFreshness).toBeUndefined();
+    expect(readPlan().dataFreshness?.map((f) => f.id)).toEqual(['playPriceRanges']);
   });
 });

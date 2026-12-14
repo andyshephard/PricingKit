@@ -18,6 +18,7 @@ const SHORT: Record<ReferenceDataId, string> = {
   exchangeRates: 'FX',
   appleTiers: 'Apple tiers',
   priceIncreaseThresholds: 'Consent thresholds',
+  playPriceRanges: 'Play price ranges',
 };
 
 /** The data sets a strategy uses (exchange rates always; Apple tiers in Apple previews) */

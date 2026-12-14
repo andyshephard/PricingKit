@@ -706,3 +706,59 @@ describe('POST /api/bulk: Google refuses the access token', () => {
     expect(body.code).toBeUndefined();
   });
 });
+
+describe("POST /api/bulk: Google Play's published price ranges", () => {
+  const ranged: InAppProduct = {
+    ...product,
+    prices: {
+      US: { currencyCode: 'USD', units: '0', nanos: 100_000_000 },
+      GB: { currencyCode: 'GBP', units: '800' },
+      AR: { currencyCode: 'USD', units: '2' },
+      AF: { currencyCode: 'USD', units: '0', nanos: 10_000_000 },
+    },
+  };
+  const request = {
+    items: [{ type: 'product', id: 'coins_100' }],
+    operation: { type: 'percentage', value: -60 },
+    targetRegions: ['US', 'GB', 'AR', 'AF'],
+  };
+
+  it('preview: skips a region below the minimum, warns above the maximum and for another currency', async () => {
+    getInAppProduct.mockResolvedValue({ ...ranged, prices: { ...ranged.prices, GB: { currencyCode: 'GBP', units: '2100' } } });
+    const body = await (await POST(bulkRequest({ ...request, dryRun: true }))).json();
+    const [result] = body.results;
+
+    expect(result.success).toBe(true);
+    // USD 0.10 -60% = USD 0.04, below USD 0.05
+    expect(result.skippedRegions).toEqual([
+      { regionCode: 'US', code: 'BELOW_STORE_MINIMUM', reason: "US: USD 0.04 is below Google Play's minimum of USD 0.05 there, so it isn't sent" },
+    ]);
+    // GBP 2100 -60% = GBP 840, above GBP 810: kept, with a warning; AR priced in USD isn't checked; AF has no range
+    expect(result.changes.map((c: { regionCode: string }) => c.regionCode)).toEqual(['GB', 'AR', 'AF']);
+    expect(result.warnings).toEqual([
+      { regionCode: 'GB', code: 'ABOVE_STORE_MAXIMUM', message: expect.stringMatching(/^GB: GBP 840 is above Google Play's listed maximum of GBP 810; .*raised limit/) },
+      { regionCode: 'AR', code: 'RANGE_NOT_CHECKED', message: "AR: priced in USD, but Google Play's published range is in ARS; its range wasn't checked" },
+    ]);
+    expect(updateInAppProductPrices).not.toHaveBeenCalled();
+  });
+
+  it('write: never sends the region below the minimum', async () => {
+    getInAppProduct.mockResolvedValue(ranged);
+    updateInAppProductPrices.mockResolvedValue({});
+    const body = await (
+      await POST(bulkRequest({ ...request, expectedPrices: { coins_100: { US: 'USD 0.1', GB: 'GBP 800', AR: 'USD 2', AF: 'USD 0.01' } } }))
+    ).json();
+
+    expect(body.results[0]).toMatchObject({ success: true, committed: true });
+    expect(Object.keys(updateInAppProductPrices.mock.calls[0][3])).toEqual(['GB', 'AR', 'AF']);
+    expect(body.skippedRegions).toBe(1);
+  });
+
+  it('an item whose only target is below the minimum writes nothing and fails', async () => {
+    getInAppProduct.mockResolvedValue(ranged);
+    const body = await (await POST(bulkRequest({ ...request, targetRegions: ['US'], dryRun: true }))).json();
+
+    expect(body.results[0]).toMatchObject({ success: false, error: 'None of the target regions can be changed' });
+    expect(body.results[0].skippedRegions[0].code).toBe('BELOW_STORE_MINIMUM');
+  });
+});

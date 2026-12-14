@@ -6,7 +6,7 @@ import { amountInCurrency, currencyScale, isZeroDecimalCurrency, roundDownToPric
 import { addDecimal, decimalFromNumber, decimalToMoney, divideDecimal, isNegativeDecimal, moneyToDecimal, multiplyDecimal } from '../pricing/decimal';
 import { assertExpectedPrices } from './expected-prices';
 import { assertRegionCurrencies, fetchLiveRegions, type LiveRegions } from './region-currencies';
-import { explainPlayPriceRefusal } from './price-range';
+import { assertPlayPriceMinimums, explainPlayPriceRefusal } from './price-range';
 import { ApiError } from '../utils/api-error';
 
 // Type for regional pricing config
@@ -248,8 +248,11 @@ export async function updateInAppProductPrices(
   }
 
   const existingConfigs = purchaseOptions[0].regionalPricingAndAvailabilityConfigs || [];
+  const currentPrices = Object.fromEntries(existingConfigs.filter((c) => c.regionCode).map((c) => [c.regionCode!, c.price as Money | undefined]));
   // With `expected`: nothing is written unless every one of those regions still has that price
-  assertExpectedPrices(Object.fromEntries(existingConfigs.filter((c) => c.regionCode).map((c) => [c.regionCode!, c.price as Money | undefined])), options.expected);
+  assertExpectedPrices(currentPrices, options.expected);
+  // A changed price below Google's published minimum: nothing is written (BELOW_STORE_MINIMUM)
+  assertPlayPriceMinimums(prices, currentPrices);
 
   // Only regions present in `prices` change. Every other region is re-sent
   // exactly as fetched (same object, same order). In particular a region that

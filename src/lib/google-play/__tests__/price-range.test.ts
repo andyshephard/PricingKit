@@ -11,6 +11,7 @@ import { updateBasePlanPrices } from '../subscriptions';
 import { updateInAppProductPrices } from '../products';
 import { explainPlayPriceRefusal, explainPriceOutOfRange, PRICE_OUT_OF_RANGE, PLAY_PRICE_RANGES_URL } from '../price-range';
 import { REGION_CURRENCY_CHANGED } from '../region-currencies';
+import { BELOW_STORE_MINIMUM } from '../../pricing/play-price-ranges';
 import { ApiError } from '../../utils/api-error';
 
 const fetchMock = vi.mocked(googlePlayFetch);
@@ -64,7 +65,7 @@ describe('explainPriceOutOfRange', () => {
     expect(text).toMatch(/^PRICE_OUT_OF_RANGE: Google Play refused the price for ID as outside the range it accepts there\./);
     expect(text).toContain(`Google said: "${message}"`);
     expect(text).toContain(PLAY_PRICE_RANGES_URL);
-    expect(text).toMatch(/PricingKit doesn't check Play's price ranges before sending/);
+    expect(text).toMatch(/PricingKit checks prices against Google's published ranges \(the version dated 2026-09-28; /);
   });
 
   it('still explains a refusal that names no region', () => {
@@ -111,18 +112,70 @@ describe('explainPlayPriceRefusal', () => {
 
 describe("Google's out-of-range refusal on a write", () => {
   it('base plan price edit: PRICE_OUT_OF_RANGE naming the region', async () => {
-    serve(subscription, refusal('Price for region ID is below the minimum allowed price.'));
-    const edit = updateBasePlanPrices(tokens, PKG, 'premium', 'monthly', [{ regionCode: 'ID', price: { currencyCode: 'IDR', units: '100' } }], {}, {
+    // Above Google's listed maximum (IDR 16230000) is sent (the account may have the raised limit), so Google's refusal is the backstop
+    serve(subscription, refusal('Price for region ID is above the maximum allowed price.'));
+    const edit = updateBasePlanPrices(tokens, PKG, 'premium', 'monthly', [{ regionCode: 'ID', price: { currencyCode: 'IDR', units: '20000000' } }], {}, {
       liveRegions: { version: LIVE.regionsVersion, currencies: LIVE.currencies },
     });
     await expect(edit).rejects.toMatchObject({ status: 422, code: PRICE_OUT_OF_RANGE, details: { regions: [{ region: 'ID' }] } });
   });
 
   it('one-time product price edit: PRICE_OUT_OF_RANGE naming the region', async () => {
-    serve(product, refusal('Price for region ID is below the minimum allowed price.'));
-    const edit = updateInAppProductPrices(tokens, PKG, 'coins', { ID: { currencyCode: 'IDR', units: '100' } }, undefined, {}, {
+    serve(product, refusal('Price for region ID is above the maximum allowed price.'));
+    const edit = updateInAppProductPrices(tokens, PKG, 'coins', { ID: { currencyCode: 'IDR', units: '20000000' } }, undefined, {}, {
       liveRegions: { version: LIVE.regionsVersion, currencies: LIVE.currencies },
     });
     await expect(edit).rejects.toMatchObject({ status: 422, code: PRICE_OUT_OF_RANGE });
+  });
+});
+
+describe("Google's published minimum, before sending (BELOW_STORE_MINIMUM)", () => {
+  const live = { liveRegions: { version: LIVE.regionsVersion, currencies: LIVE.currencies } };
+  const methods = () => fetchMock.mock.calls.map(([, , options]) => (options as Options | undefined)?.method ?? 'GET');
+
+  it('base plan price edit below the minimum: refused, no PATCH', async () => {
+    serve(subscription, new Error('must not be sent'));
+    const edit = updateBasePlanPrices(tokens, PKG, 'premium', 'monthly', [{ regionCode: 'ID', price: { currencyCode: 'IDR', units: '999' } }], {}, live);
+    await expect(edit).rejects.toMatchObject({
+      status: 422,
+      code: BELOW_STORE_MINIMUM,
+      platform: 'google',
+      retryable: false,
+      details: { regions: [{ region: 'ID', currency: 'IDR', minimum: '1000' }] },
+    });
+    await expect(edit).rejects.toThrow(/^BELOW_STORE_MINIMUM: ID: IDR 999 is below Google Play's minimum of IDR 1000 there\. .*Nothing was sent\.$/);
+    expect(methods()).not.toContain('PATCH');
+  });
+
+  it('one-time product price edit below the minimum: refused, no PATCH; regions sorted', async () => {
+    const twoRegions = {
+      ...product,
+      purchaseOptions: [{ ...product.purchaseOptions[0], regionalPricingAndAvailabilityConfigs: [...product.purchaseOptions[0].regionalPricingAndAvailabilityConfigs, { regionCode: 'US', availability: 'AVAILABLE', price: { currencyCode: 'USD', units: '1' } }] }],
+    };
+    serve(twoRegions, new Error('must not be sent'));
+    const edit = updateInAppProductPrices(tokens, PKG, 'coins', { US: { currencyCode: 'USD', units: '0', nanos: 40_000_000 }, ID: { currencyCode: 'IDR', units: '500' } }, undefined, {}, live);
+    await expect(edit).rejects.toMatchObject({ code: BELOW_STORE_MINIMUM, details: { regions: [{ region: 'ID' }, { region: 'US', minimum: '0.05' }] } });
+    expect(methods()).not.toContain('PATCH');
+  });
+
+  it('the minimum itself is accepted and sent', async () => {
+    serve(subscription, refusal('Some other refusal'));
+    const edit = updateBasePlanPrices(tokens, PKG, 'premium', 'monthly', [{ regionCode: 'ID', price: { currencyCode: 'IDR', units: '1000' } }], {}, live);
+    await expect(edit).rejects.not.toMatchObject({ code: BELOW_STORE_MINIMUM });
+    expect(methods()).toContain('PATCH');
+  });
+
+  it('judges only changed regions: a price re-sent as fetched is never refused', async () => {
+    const legacy = { ...subscription, basePlans: [{ basePlanId: 'monthly', regionalConfigs: [{ regionCode: 'ID', newSubscriberAvailability: true, price: { currencyCode: 'IDR', units: '500' } }] }] };
+    serve(legacy, refusal('Some other refusal'));
+    const edit = updateBasePlanPrices(tokens, PKG, 'premium', 'monthly', [{ regionCode: 'ID', price: { currencyCode: 'IDR', units: '500' } }], {}, live);
+    await expect(edit).rejects.not.toMatchObject({ code: BELOW_STORE_MINIMUM });
+    expect(methods()).toContain('PATCH');
+  });
+
+  it('a price in another currency than the table lists is not checked (never converted)', async () => {
+    serve(product, refusal('Some other refusal'));
+    const edit = updateInAppProductPrices(tokens, PKG, 'coins', { ID: { currencyCode: 'USD', units: '0', nanos: 10_000_000 } }, undefined, {});
+    await expect(edit).rejects.not.toMatchObject({ code: BELOW_STORE_MINIMUM });
   });
 });
