@@ -37,7 +37,7 @@ import {
   describeResolvedMismatch,
   isReviewStale,
   RESOLVED_MISMATCH_MESSAGE,
-  resolvedMismatches,
+  blockingMismatches,
   selectedTierTargets,
   STALE_REVIEW_MESSAGE,
   takeReviewSnapshot,
@@ -731,14 +731,16 @@ export function AppleSubscriptionBulkPricingModal({
       // Phase 1: Resolve price points server-side in a single request
       const territories: Record<string, TierTarget> = { ...snapshot.prices };
 
-      const { resolved, skipped, skippedReasons, warnings } = await resolveMutation.mutateAsync({
+      const { resolved, skipped, skippedReasons, warnings, warningCodes } = await resolveMutation.mutateAsync({
         subscriptionId: subscription.id,
         territories,
       });
 
       // Write only the reviewed prices: if Apple's live ladder resolved any
-      // territory to another price or currency, send nothing at all
-      const mismatches = resolvedMismatches(snapshot.prices, resolved);
+      // other territory to another price or currency, send nothing at all.
+      // Territories the server converted into Apple's live currency
+      // (CURRENCY_CONVERTED) are written with that warning, never left out.
+      const mismatches = blockingMismatches(snapshot.prices, resolved, warningCodes);
       if (mismatches.length > 0) {
         toast.error(RESOLVED_MISMATCH_MESSAGE, {
           description:

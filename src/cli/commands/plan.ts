@@ -75,19 +75,22 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
   const noteInputs: PriceNoteProductInput[] = [];
   const now = new Date(createdAt);
   let checkedPlayRanges = false;
+  // Rates fixed / percentOfCurrent targets converted a moved territory's price with
+  const conversionData = new Set<'exchangeRates' | 'fallbackExchangeRates'>();
 
   for (const entry of spec.products) {
     const state = await reader.fetchState(entry.product);
     states.push(state);
     let result = specTargets(entry, state, { now });
-    // A strategy currency with no rate in the spec or the fallback table: ask the store's own conversion (read-only) and price again
+    // A currency with no rate in the spec or the fallback table (a strategy's, or a moved territory's): ask the store's own conversion (read-only) and price again
     if (result.needsStoreRates && reader.fetchStoreExchangeRates) {
       const storeRates = await reader.fetchStoreExchangeRates(state);
       if (storeRates) result = specTargets(entry, state, { now, storeRates });
     }
-    const { targets: raw, skipped, warnings, filled, pppPastLimit } = result;
+    const { targets: raw, skipped, warnings, filled, pppPastLimit, referenceData } = result;
     if (pppPastLimit) pppPastLimitByProduct.push(`${productKey(entry.product)} ${pppPastLimit.join(', ')}`);
     unresolvedSkips.push(...skipped);
+    for (const id of referenceData ?? []) conversionData.add(id);
     for (const w of warnings ?? []) strategyWarnings.push({ product: entry.product, ...w });
     if (filled && entry.targets.type === 'strategy') {
       const list = Object.entries(filled).map(([territory, m]) => `${territory} ${m}`).join(', ');
@@ -203,8 +206,13 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
   }
   const { notes: priceChanges, referenceData: noteData } = priceChangeNotesWithData(basePriceOps(changeSet), noteInputs, createdAt);
   // A custom table's PPP fills read the static PPP index: record its age (only then, so a full table can't trip refuseStale)
-  const extraData: Array<PriceChangeReferenceData | 'playPriceRanges' | 'ppp'> = [...noteData, ...(checkedPlayRanges ? (['playPriceRanges'] as const) : []), ...(filledWarnings.length > 0 ? (['ppp'] as const) : [])];
-  const dataFreshness = markPppPastLimit(specFreshness(spec, states, now, extraData), pppPastLimitByProduct);
+  const extraData: Array<PriceChangeReferenceData | 'playPriceRanges' | 'ppp'> = [
+    ...noteData,
+    ...(checkedPlayRanges ? (['playPriceRanges'] as const) : []),
+    ...(filledWarnings.length > 0 ? (['ppp'] as const) : []),
+    ...(conversionData.has('fallbackExchangeRates') ? (['fallbackExchangeRates'] as const) : []),
+  ];
+  const dataFreshness = markPppPastLimit(specFreshness(spec, states, now, extraData, conversionData.has('exchangeRates')), pppPastLimitByProduct);
   for (const f of dataFreshness) if (f.stale) warnings.push({ opId: '-', message: `Reference data: ${f.message}` });
   return {
     changeSet: {
@@ -224,14 +232,25 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
  * table, fallback rates for Play's migration check), plus Google Play's price
  * ranges when Play prices were checked against them, with their ages
  */
-export function specFreshness(spec: PricingSpec, states: ProductPriceState[], now: Date, noteData: Array<PriceChangeReferenceData | 'playPriceRanges' | 'ppp'> = []): FreshnessEntry[] {
+export function specFreshness(
+  spec: PricingSpec,
+  states: ProductPriceState[],
+  now: Date,
+  noteData: Array<PriceChangeReferenceData | 'playPriceRanges' | 'ppp'> = [],
+  /** A fixed / percentOfCurrent target converted a moved territory with the spec's own exchangeRates */
+  convertedWithSpecRates = false
+): FreshnessEntry[] {
   const maxAge = spec.freshness?.maxAgeDays ?? {};
   const entries = new Map<string, FreshnessEntry>();
   const add = (info: Parameters<typeof checkFreshness>[0]) => {
     if (!entries.has(info.id)) entries.set(info.id, checkFreshness(info, now, maxAge[info.id] ?? DEFAULT_MAX_AGE_DAYS[info.id]));
   };
   spec.products.forEach((entry, i) => {
-    if (entry.targets.type !== 'strategy') return;
+    if (entry.targets.type !== 'strategy') {
+      const t = entry.targets;
+      if (convertedWithSpecRates && t.exchangeRates) add({ id: 'exchangeRates', label: 'Exchange rates (spec)', ...(t.exchangeRatesAsOf ? { asOf: t.exchangeRatesAsOf } : {}) });
+      return;
+    }
     const t = entry.targets;
     for (const id of strategyReferenceData(t.strategy)) add(REFERENCE_DATA[id]);
     if (t.exchangeRates) add({ id: 'exchangeRates', label: 'Exchange rates (spec)', ...(t.exchangeRatesAsOf ? { asOf: t.exchangeRatesAsOf } : {}) });

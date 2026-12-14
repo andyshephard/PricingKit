@@ -83,7 +83,7 @@ interface BulkUpdateResult {
     newPrice: string;
   }>;
   skippedRegions?: Array<{ regionCode: string; reason: string }>;
-  /** Regions changed with a note on the new price: raised to Google Play's minimum, or above its listed maximum */
+  /** Regions changed with a note on the new price: raised to Google Play's minimum, above its listed maximum, or converted into a new billing currency */
   warnings?: Array<{ regionCode: string; code: string; message: string }>;
   /** Regions Google Play moved to a new billing currency; `priced` when this update prices them in it */
   currencyChanges?: Array<{ regionCode: string; billedIn: string; storedPrice: string; priced: boolean }>;
@@ -190,7 +190,10 @@ function PreviewWarnings({
       )}
       {currencyChanges.length > 0 && (
         <div>
-          <p>Google Play changed the billing currency of a region. A percentage or rounding never prices it; a fixed price in the new currency does:</p>
+          <p>
+            Google Play changed the billing currency of a region. This update converts its price into the new currency at the rate shown, then
+            applies the change:
+          </p>
           <ul className="mt-1 font-mono text-xs">
             {currencyChanges.map((line) => (
               <li key={line}>{line}</li>

@@ -762,21 +762,106 @@ describe('POST /api/bulk: a region Play moved to a new billing currency', () => 
     fetchLiveRegions.mockResolvedValue(live);
   });
 
-  it('flags AR in the preview, never prices it in ARS, and refuses the item without writing', async () => {
+  it('converts AR from ARS at the day\'s rate, applies the percentage and writes it in USD with a warning', async () => {
     getInAppProduct.mockResolvedValue(arProduct);
+    updateInAppProductPrices.mockResolvedValue({});
     const request = { items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'percentage', value: 10 }, targetRegions: ['US', 'AR'] };
 
     const preview = await (await POST(bulkRequest({ ...request, dryRun: true }))).json();
     const result = preview.results[0];
-    expect(result.success).toBe(false);
-    expect(result.error).toContain('REGION_CURRENCY_CHANGED');
-    expect(result.error).toContain('AR: billing now in USD (was ARS 9999)');
-    expect(result.currencyChanges).toEqual([{ regionCode: 'AR', billedIn: 'USD', storedPrice: 'ARS 9999', priced: false }]);
-    expect(result.skippedRegions).toEqual([expect.objectContaining({ regionCode: 'AR', code: 'CURRENCY_CHANGED', reason: expect.stringContaining('AR: billing now in USD (was ARS 9999)') })]);
-    expect(result.changes.map((c: { regionCode: string }) => c.regionCode)).toEqual(['US']);
+    // ARS 9999 at 1 USD = 1000 ARS = USD 9.999; +10% = USD 10.9989, rounded to USD 11
+    expect(result).toMatchObject({
+      success: true,
+      changes: [
+        { regionCode: 'US', oldPrice: 'USD 12', newPrice: 'USD 13.2' },
+        { regionCode: 'AR', oldPrice: 'ARS 9999', newPrice: 'USD 11' },
+      ],
+      currencyChanges: [{ regionCode: 'AR', billedIn: 'USD', storedPrice: 'ARS 9999', priced: true }],
+    });
+    expect(result.skippedRegions).toBeUndefined();
+    expect(result.warnings).toEqual([
+      {
+        regionCode: 'AR',
+        code: 'CURRENCY_CONVERTED',
+        message: 'AR: billing now in USD (was ARS 9999): converted to USD 9.999 at 0.001 USD per ARS (exchange rates of 2025-12-14), then the percentage applied: USD 11',
+        rate: 0.001,
+        source: 'live',
+        from: 'ARS',
+        to: 'USD',
+      },
+    ]);
+    expect(preview.exchangeRates).toEqual({ timestamp: RATES_TIMESTAMP, date: '2025-12-14', used: { 'AR:USD': `1000/1|ARS:live@${RATES_TIMESTAMP}|USD` } });
     expect(fetchLiveRegions).toHaveBeenCalledTimes(1);
+    expect(getExchangeRates).toHaveBeenCalledTimes(1);
 
-    const write = await (await POST(bulkRequest({ ...request, expectedPrices: { coins_100: { US: 'USD 12' } } }))).json();
+    const write = await (
+      await POST(bulkRequest({ ...request, expectedPrices: { coins_100: { US: 'USD 12', AR: 'ARS 9999' } }, exchangeRatesUsed: preview.exchangeRates.used }))
+    ).json();
+    expect(write.results[0]).toMatchObject({ success: true, committed: true, warnings: [expect.objectContaining({ regionCode: 'AR', code: 'CURRENCY_CONVERTED' })] });
+    const [, , , prices, , , options] = updateInAppProductPrices.mock.calls[0];
+    expect(prices.AR).toEqual({ currencyCode: 'USD', units: '11' });
+    expect(options.expected.AR).toEqual({ currencyCode: 'ARS', units: '9999' });
+    expect(options.liveRegions).toEqual(live);
+  });
+
+  it('refuses a write whose conversion of AR uses another rate than the preview\'s (RATES_CHANGED), writing nothing', async () => {
+    getInAppProduct.mockResolvedValue(arProduct);
+    updateInAppProductPrices.mockResolvedValue({});
+    const request = { items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'percentage', value: 10 }, targetRegions: ['US', 'AR'] };
+    const expectedPrices = { coins_100: { US: 'USD 12', AR: 'ARS 9999' } };
+    // Preview at 1000 ARS per USD
+    const used = (await (await POST(bulkRequest({ ...request, dryRun: true }))).json()).exchangeRates.used;
+
+    // The rates moved before Apply (a new day's table), or the live rates failed and the fallback ones would be used
+    getExchangeRates.mockResolvedValue({ ...rates, rates: { ...rates.rates, ARS: 1100 } });
+    let body = await (await POST(bulkRequest({ ...request, expectedPrices, exchangeRatesUsed: used }))).json();
+    expect(body.results[0]).toMatchObject({ success: false, committed: false, error: expect.stringMatching(/^RATES_CHANGED: .*preview again/) });
+    getExchangeRates.mockRejectedValue(new Error('upstream down'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    body = await (await POST(bulkRequest({ ...request, expectedPrices, exchangeRatesUsed: used }))).json();
+    expect(body.results[0]).toMatchObject({ success: false, committed: false, error: expect.stringMatching(/^RATES_CHANGED/) });
+    // Not sent back at all
+    body = await (await POST(bulkRequest({ ...request, expectedPrices }))).json();
+    expect(body.results[0]).toMatchObject({ success: false, error: expect.stringMatching(/^RATES_CHANGED/) });
+    expect(updateInAppProductPrices).not.toHaveBeenCalled();
+  });
+
+  it('without the live rates converts AR with the fallback rates, named in the warning', async () => {
+    getExchangeRates.mockRejectedValue(new Error('no key'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    getInAppProduct.mockResolvedValue(arProduct);
+    const body = await (
+      await POST(bulkRequest({ items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'percentage', value: 10 }, targetRegions: ['AR'], dryRun: true }))
+    ).json();
+    const [result] = body.results;
+    // ARS 9999 at the fallback 1456.11... ARS per USD = USD 6.8669...; +10% = USD 7.55
+    expect(result).toMatchObject({ success: true, changes: [{ regionCode: 'AR', oldPrice: 'ARS 9999', newPrice: 'USD 7.55' }] });
+    expect(result.warnings[0]).toMatchObject({ code: 'CURRENCY_CONVERTED', source: 'fallback' });
+    expect(result.warnings[0].message).toContain("no live exchange rate for ARS; PricingKit's built-in fallback rate");
+  });
+
+  it('converts AR with Google Play\'s own conversion when the new currency has no live or fallback rate', async () => {
+    fetchLiveRegions.mockResolvedValue({ ...live, currencies: { ...live.currencies, AR: 'XYZ' }, usdRates: { AR: { currency: 'XYZ', unitsPerUsd: 2 } } });
+    getInAppProduct.mockResolvedValue(arProduct);
+    const body = await (
+      await POST(bulkRequest({ items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'percentage', value: 10 }, targetRegions: ['AR'], dryRun: true }))
+    ).json();
+    // ARS 9999 / 1000 x 2 = XYZ 19.998; +10% = XYZ 22
+    expect(body.results[0]).toMatchObject({ success: true, changes: [{ regionCode: 'AR', oldPrice: 'ARS 9999', newPrice: 'XYZ 22' }] });
+    expect(body.results[0].warnings[0]).toMatchObject({ code: 'CURRENCY_CONVERTED', source: 'store', from: 'ARS', to: 'XYZ' });
+    expect(body.results[0].warnings[0].message).toContain("no live exchange rate for XYZ; Google Play's own price conversion");
+  });
+
+  it('refuses the item, never skipping AR or using a rate of 1, only when no source has a rate (MISSING_EXCHANGE_RATE)', async () => {
+    fetchLiveRegions.mockResolvedValue({ ...live, currencies: { ...live.currencies, AR: 'XYZ' } });
+    getInAppProduct.mockResolvedValue(arProduct);
+    updateInAppProductPrices.mockResolvedValue({});
+    const request = { items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'percentage', value: 10 }, targetRegions: ['US', 'AR'] };
+    const preview = await (await POST(bulkRequest({ ...request, dryRun: true }))).json();
+    expect(preview.results[0]).toMatchObject({ success: false, committed: false, error: expect.stringMatching(/^MISSING_EXCHANGE_RATE: no exchange rate to convert ARS for AR \(XYZ\).*Nothing was written/) });
+    expect(preview.results[0].skippedRegions).toBeUndefined();
+
+    const write = await (await POST(bulkRequest({ ...request, expectedPrices: { coins_100: { US: 'USD 12', AR: 'ARS 9999' } } }))).json();
     expect(write.results[0]).toMatchObject({ success: false, committed: false });
     expect(updateInAppProductPrices).not.toHaveBeenCalled();
   });
@@ -788,6 +873,8 @@ describe('POST /api/bulk: a region Play moved to a new billing currency', () => 
     ).json();
     expect(body.results[0].success).toBe(false);
     expect(body.results[0].currencyChanges).toEqual([{ regionCode: 'AR', billedIn: 'USD', storedPrice: 'ARS 9999', priced: false }]);
+    // No target region needed converting: no exchange rates read
+    expect(getExchangeRates).not.toHaveBeenCalled();
   });
 
   it('prices AR with a fixed price in the live currency, and writes it with the live regions passed on', async () => {
@@ -828,7 +915,7 @@ describe('POST /api/bulk: a region Play moved to a new billing currency', () => 
     expect(body.results[0].skippedRegions).toBeUndefined();
   });
 
-  it('flags a base plan the same way', async () => {
+  it('converts a base plan the same way (rounding)', async () => {
     getSubscription.mockResolvedValue({
       productId: 'premium',
       basePlans: [
@@ -844,7 +931,17 @@ describe('POST /api/bulk: a region Play moved to a new billing currency', () => 
     const body = await (
       await POST(bulkRequest({ items: [{ type: 'subscription', id: 'premium' }], operation: { type: 'round', roundTo: 0.99 }, targetRegions: ['US', 'AR'], dryRun: true }))
     ).json();
-    expect(body.results[0]).toMatchObject({ basePlanId: 'monthly', success: false, currencyChanges: [{ regionCode: 'AR', billedIn: 'USD', priced: false }] });
+    // ARS 9999 = USD 9.999, rounded down to a .99 ending: USD 9.99
+    expect(body.results[0]).toMatchObject({
+      basePlanId: 'monthly',
+      success: true,
+      changes: [
+        { regionCode: 'US', oldPrice: 'USD 10', newPrice: 'USD 9.99' },
+        { regionCode: 'AR', oldPrice: 'ARS 9999', newPrice: 'USD 9.99' },
+      ],
+      currencyChanges: [{ regionCode: 'AR', billedIn: 'USD', priced: true }],
+      warnings: [expect.objectContaining({ regionCode: 'AR', code: 'CURRENCY_CONVERTED', message: expect.stringContaining('then the rounding applied') })],
+    });
     expect(updateBasePlanPrices).not.toHaveBeenCalled();
   });
 

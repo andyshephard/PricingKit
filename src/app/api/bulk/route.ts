@@ -18,10 +18,17 @@ import { RequestBudget } from '@/lib/utils/request-budget';
 import { rejectCrossSite, readJsonBody, LARGE_BODY_LIMIT } from '@/lib/request-guard';
 import {
   amountInCurrency,
+  convertAmount,
   convertFixedAmount,
   CONVERTED_FIXED_PRICE,
+  CURRENCY_CONVERTED,
   CONVERTED_PRICE_ADJUSTED,
   decimalToMoney,
+  moneyToDecimal,
+  normalizeDecimal,
+  roundDecimal,
+  currencyScale,
+  type Decimal,
   exchangeRateFor,
   exchangeRateSourceLabel,
   exchangeRateSourcesLabel,
@@ -86,10 +93,15 @@ import { currencyCodeSchema, googlePlayBasePlanIdSchema, googlePlaySkuSchema, re
 // Play's live billing currency per region is read once per request (one
 // read-only price conversion). A region whose stored price is in a currency
 // Play no longer bills it in (AR: ARS -> USD) is flagged in the preview
-// (`currencyChanges`): a percentage or rounding of the old price would stay in
-// the old currency, so only a fixed price in the new currency prices it. An
-// item that keeps such a region in the old currency is refused up front
-// (REGION_CURRENCY_CHANGED), since Play refuses every write that sends it back.
+// (`currencyChanges`) and never skipped (board decision 2026-12-14): for a
+// percentage or rounding its stored old-currency price is converted into the
+// new currency through the same rates as a fixed price (live, Play's
+// conversion, fallback), then the operation applies; the region carries a
+// CURRENCY_CONVERTED warning and joins `exchangeRates.used`, so a write at
+// other rates is refused (RATES_CHANGED). With no rate anywhere the item is
+// refused (MISSING_EXCHANGE_RATE). An item that keeps such a region in the old
+// currency (not a target region) is refused up front (REGION_CURRENCY_CHANGED),
+// since Play refuses every write that sends it back.
 //
 // Each new price is checked against Google Play's published price range for
 // its region (lib/pricing/play-price-ranges.ts): below the minimum it is
@@ -109,7 +121,7 @@ import { currencyCodeSchema, googlePlayBasePlanIdSchema, googlePlaySkuSchema, re
 type SkippedRegion = {
   regionCode: string;
   reason: string;
-  code?: 'NO_PRICE' | 'CURRENCY_CHANGED';
+  code?: 'NO_PRICE';
 };
 
 /** A region of a held-back item that has to be reviewed again before it is written */
@@ -124,12 +136,16 @@ type ReviewRegion = {
   newPrice: string;
 };
 
-/** A fixed price converted into the region's billing currency */
+/**
+ * A price converted into the region's billing currency: a fixed price
+ * (CONVERTED_FIXED_PRICE), or the stored old-currency price of a region Play
+ * moved to a new currency before a percentage or rounding (CURRENCY_CONVERTED)
+ */
 type ConversionWarning = {
   regionCode: string;
-  code: typeof CONVERTED_FIXED_PRICE;
+  code: typeof CONVERTED_FIXED_PRICE | typeof CURRENCY_CONVERTED;
   message: string;
-  /** Units of the region's currency per unit of the fixed price's currency */
+  /** Units of the region's currency per unit of the converted price's currency */
   rate: number;
   /** Where the rates came from: the live exchange rates, Play's own conversion, or the fallback table (the least direct of the two currencies') */
   source: ExchangeRateSource;
@@ -171,11 +187,17 @@ const SKIPPED_AFTER_FAILURE = 'Skipped due to earlier failure (stopOnFailure)';
 const SKIPPED_AFTER_REFUSAL = 'Skipped: Google Play refused the access token';
 const RATES_CHANGED = 'RATES_CHANGED: the exchange rates changed since the preview, so converted prices would differ from it; preview again. Nothing was written.';
 
-/** The refusal for an item with regions a fixed price can't be converted for */
-function missingRateError(from: string, regions: RegionPlan['unconvertible'], options: ExchangeRateOptions): string {
-  return `${MISSING_EXCHANGE_RATE}: no exchange rate to convert ${from} for ${regions
-    .map((r) => `${r.regionCode} (${r.currency})`)
-    .join(', ')} in ${exchangeRateSourcesLabel(options)}. Set those prices in their own currency. Nothing was written.`;
+/** The refusal for an item with regions a price can't be converted for (grouped by the currency converted from) */
+function missingRateError(regions: RegionPlan['unconvertible'], options: ExchangeRateOptions): string {
+  const froms = [...new Set(regions.map((r) => r.from))];
+  const parts = froms.map(
+    (from) =>
+      `${from} for ${regions
+        .filter((r) => r.from === from)
+        .map((r) => `${r.regionCode} (${r.currency})`)
+        .join(', ')}`
+  );
+  return `${MISSING_EXCHANGE_RATE}: no exchange rate to convert ${parts.join('; ')} in ${exchangeRateSourcesLabel(options)}. Set those prices in their own currency. Nothing was written.`;
 }
 
 /**
@@ -254,11 +276,11 @@ interface RegionPlan {
   changes: Array<{ regionCode: string; oldPrice: string; newPrice: string; price: Money; current: Money; converted?: RateUsed }>;
   skippedRegions: SkippedRegion[];
   warnings: RegionWarning[];
-  /** Regions a fixed price can't be converted for (no exchange rate): the item is refused */
-  unconvertible: Array<{ regionCode: string; currency: string }>;
+  /** Regions a price can't be converted for (no exchange rate; `currency` is the one without): the item is refused */
+  unconvertible: Array<{ regionCode: string; currency: string; from: string }>;
 }
 
-/** Exchange rates for converting a fixed price, when the operation is "fixed" */
+/** Exchange rates for converting a fixed price, or the old-currency price of a region Play moved to a new currency */
 interface Conversion {
   /** The day's live rates, when they could be read */
   rates?: ExchangeRatesData;
@@ -299,6 +321,14 @@ function changedCurrency(regionCode: string, current: Money | undefined, live: L
   return current?.currencyCode && billedIn && billedIn !== current.currencyCode ? billedIn : undefined;
 }
 
+/** Money for an exact Decimal amount (at most 9 fraction digits, Play's nanos) */
+function moneyOf(currencyCode: string, amount: Decimal): Money {
+  return { currencyCode, ...decimalToMoney(roundDecimal(amount, 9, 'half-up')) };
+}
+
+/** A converted amount for a warning: the currency's decimals, at least 4 ("USD 9.999") */
+const normalizeShown = (amount: Decimal, currency: string) => normalizeDecimal(roundDecimal(amount, Math.max(currencyScale(currency), 4), 'half-up'));
+
 /** "AR: billing now in USD (was ARS 9999)" */
 const billingNowIn = (regionCode: string, billedIn: string, current: Money) =>
   `${regionCode}: billing now in ${billedIn} (was ${formatMoney(current)})`;
@@ -320,29 +350,22 @@ function planRegions(
     if (warning) plan.warnings.push(warning);
     plan.changes.push({ regionCode, oldPrice: formatMoney(current), newPrice: formatMoney(price), price, current, ...(rateUsed ? { converted: rateUsed } : {}) });
   };
-  /** The fixed price in `billedIn`: the amount itself, or converted with the day's rates */
-  const fixed = (regionCode: string, current: Money, billedIn: string) => {
-    const from = operation.currency!;
-    if (billedIn === from) {
-      change(regionCode, current, calculateNewPrice({ ...current, currencyCode: billedIn }, operation));
-      return;
-    }
-    const amount = amountInCurrency(operation.value!, from);
-    if ('error' in amount) throw new Error(amount.error); // refused by the schema already
-    // Each currency's rate on its own: live, else Play's conversion, else the fallback table
+  /**
+   * Each currency's rate on its own (live, else Play's conversion, else the
+   * fallback table): the rates, how the warning names them and what
+   * `exchangeRates.used` pins. Undefined (and the region unconvertible) when a
+   * currency has no rate anywhere.
+   */
+  const rates = (regionCode: string, from: string, to: string) => {
     const fromRate = exchangeRateFor(from, undefined, conversion.rates, conversion.options);
-    const toRate = exchangeRateFor(billedIn, regionCode, conversion.rates, conversion.options);
-    const result =
-      fromRate && toRate
-        ? convertFixedAmount(amount.amount, from, billedIn, { [from]: fromRate.rate, [billedIn]: toRate.rate }, conversion.rounding)
-        : ({ error: MISSING_EXCHANGE_RATE, currency: fromRate ? billedIn : from } as const);
-    if ('error' in result) {
-      plan.unconvertible.push({ regionCode, currency: result.currency });
-      return;
+    const toRate = exchangeRateFor(to, regionCode, conversion.rates, conversion.options);
+    if (!fromRate || !toRate) {
+      plan.unconvertible.push({ regionCode, currency: fromRate ? to : from, from });
+      return undefined;
     }
     const used = [
-      { currency: from, ...fromRate! },
-      { currency: billedIn, ...toRate! },
+      { currency: from, ...fromRate },
+      { currency: to, ...toRate },
     ].filter((r) => r.currency !== 'USD');
     const live = used.some((r) => r.source === 'live');
     /** "exchange rates of 2025-12-14", "no live exchange rate for BRL; Google Play's own price conversion" */
@@ -354,6 +377,31 @@ function planRegions(
     ];
     const tag = (currency: string, source: ExchangeRateSource) =>
       currency === 'USD' ? 'USD' : `${currency}:${source === 'live' ? `live@${conversion.rates?.timestamp}` : source}`;
+    return {
+      fromRate,
+      toRate,
+      sources: sources.join('; '),
+      source: [fromRate.source, toRate.source].reduce((a, b) => (SOURCE_RANK[b] > SOURCE_RANK[a] ? b : a)),
+      rateUsed: {
+        key: `${regionCode}:${to}`,
+        value: `${fromRate.rate}/${toRate.rate}|${tag(from, fromRate.source)}|${tag(to, toRate.source)}`,
+        live,
+      } satisfies RateUsed,
+    };
+  };
+  /** The fixed price in `billedIn`: the amount itself, or converted with the day's rates */
+  const fixed = (regionCode: string, current: Money, billedIn: string) => {
+    const from = operation.currency!;
+    if (billedIn === from) {
+      change(regionCode, current, calculateNewPrice({ ...current, currencyCode: billedIn }, operation));
+      return;
+    }
+    const amount = amountInCurrency(operation.value!, from);
+    if ('error' in amount) throw new Error(amount.error); // refused by the schema already
+    const r = rates(regionCode, from, billedIn);
+    if (!r) return;
+    const result = convertFixedAmount(amount.amount, from, billedIn, { [from]: r.fromRate.rate, [billedIn]: r.toRate.rate }, conversion.rounding);
+    if ('error' in result) throw new Error(result.error); // both rates resolved above
     const computed: Money = { currencyCode: billedIn, ...decimalToMoney(result.amount) };
     const converted = `${regionCode}: ${from} ${amount.amount} converted to ${billedIn}`;
     const adjusted: ConversionAdjustedWarning | undefined =
@@ -373,18 +421,47 @@ function planRegions(
       {
         regionCode,
         code: CONVERTED_FIXED_PRICE,
-        message: `${regionCode}: ${from} ${amount.amount} converted to ${billedIn} at ${formatRate(result.rate)} ${billedIn} per ${from} (${sources.join('; ')}), ${ROUNDING_LABEL[conversion.rounding]}: ${formatMoney(computed)}`,
+        message: `${regionCode}: ${from} ${amount.amount} converted to ${billedIn} at ${formatRate(result.rate)} ${billedIn} per ${from} (${r.sources}), ${ROUNDING_LABEL[conversion.rounding]}: ${formatMoney(computed)}`,
         rate: result.rate,
-        source: [fromRate!.source, toRate!.source].reduce((a, b) => (SOURCE_RANK[b] > SOURCE_RANK[a] ? b : a)),
+        source: r.source,
         from,
         to: billedIn,
       },
-      {
-        key: `${regionCode}:${billedIn}`,
-        value: `${fromRate!.rate}/${toRate!.rate}|${tag(from, fromRate!.source)}|${tag(billedIn, toRate!.source)}`,
-        live,
-      },
+      r.rateUsed,
       adjusted
+    );
+  };
+  /**
+   * A percentage or rounding of a region Play moved to `billedIn` (board
+   * decision 2026-12-14: never skipped): the stored old-currency price
+   * converted exactly, then the operation applied in the new currency
+   */
+  const moved = (regionCode: string, current: Money, billedIn: string) => {
+    const from = current.currencyCode;
+    const r = rates(regionCode, from, billedIn);
+    if (!r) return;
+    const exact = convertAmount(moneyToDecimal(current.units, current.nanos), from, billedIn, [
+      { rates: { [from]: r.fromRate.rate, [billedIn]: r.toRate.rate }, source: r.sources },
+    ]);
+    if (!exact) throw new Error(MISSING_EXCHANGE_RATE); // both rates resolved above
+    const computed = calculateNewPrice(moneyOf(billedIn, exact.converted), operation);
+    const rate = r.toRate.rate / r.fromRate.rate;
+    change(
+      regionCode,
+      current,
+      computed,
+      {
+        regionCode,
+        code: CURRENCY_CONVERTED,
+        message: `${billingNowIn(regionCode, billedIn, current)}: converted to ${billedIn} ${normalizeShown(exact.converted, billedIn)} at ${formatRate(rate)} ${billedIn} per ${from} (${r.sources}), then the ${
+          operation.type === 'round' ? 'rounding' : 'percentage'
+        } applied: ${formatMoney(computed)}`,
+        rate,
+        source: r.source,
+        from,
+        to: billedIn,
+      },
+      r.rateUsed
     );
   };
   for (const regionCode of targetRegions) {
@@ -400,13 +477,7 @@ function planRegions(
       continue;
     }
     if (billedIn) {
-      plan.skippedRegions.push({
-        regionCode,
-        reason: `${billingNowIn(regionCode, billedIn, current)}: a ${operation.type === 'round' ? 'rounding' : 'percentage'} of the old price would stay in ${
-          current.currencyCode
-        }. Set its price in ${billedIn}.`,
-        code: 'CURRENCY_CHANGED',
-      });
+      moved(regionCode, current, billedIn);
       continue;
     }
     change(regionCode, current, calculateNewPrice(current, operation));
@@ -526,19 +597,23 @@ export async function POST(request: NextRequest) {
     const liveOption = live?.version ? { liveRegions: live } : {};
 
     // The day's exchange rates, read once, for a fixed price in regions billed
-    // in another currency; then Play's own conversion (read above), then the fallback table
+    // in another currency or a region Play moved to a new currency; then
+    // Play's own conversion (read above), then the fallback table
     const conversion: Conversion = {
       rounding: operation.rounding ?? 'nearest-99',
       options: live?.usdRates ? { store: { store: 'google-play', regions: live.usdRates } } : {},
     };
-    if (operation.type === 'fixed') {
-      try {
-        conversion.rates = await getExchangeRates();
-      } catch (error) {
-        // Play's conversion and the fallback rates still convert; only a currency nobody has a rate for is refused
-        console.error('Bulk update: no exchange rates:', error instanceof Error ? error.name : 'unknown error');
-      }
-    }
+    let ratesRead: Promise<void> | undefined;
+    const readRates = () =>
+      (ratesRead ??= (async () => {
+        try {
+          conversion.rates = await getExchangeRates();
+        } catch (error) {
+          // Play's conversion and the fallback rates still convert; only a currency nobody has a rate for is refused
+          console.error('Bulk update: no exchange rates:', error instanceof Error ? error.name : 'unknown error');
+        }
+      })());
+    if (operation.type === 'fixed') await readRates();
     /** Every conversion this request made, reported as exchangeRates.used */
     const ratesUsed: Record<string, string> = {};
     let liveRatesUsed = false;
@@ -578,6 +653,8 @@ export async function POST(request: NextRequest) {
       prices: Record<string, Money | undefined>,
       write: (plan: RegionPlan) => Promise<unknown>
     ) => {
+      // A percentage or rounding reads the rates only when a target region Play moved needs converting
+      if (targetRegions.some((regionCode) => changedCurrency(regionCode, prices[regionCode], live))) await readRates();
       const plan = planRegions(prices, targetRegions, operation, live, conversion);
       const changes = plan.changes.map(({ regionCode, oldPrice, newPrice }) => ({ regionCode, oldPrice, newPrice }));
       const skipped = {
@@ -591,7 +668,7 @@ export async function POST(request: NextRequest) {
       }
       if (plan.unconvertible.length > 0) {
         // Never a skipped region and never a 1.0 rate: say which regions have no rate, send nothing
-        results.push({ ...head, success: false, committed: false, error: missingRateError(operation.currency!, plan.unconvertible, conversion.options), changes, ...skipped });
+        results.push({ ...head, success: false, committed: false, error: missingRateError(plan.unconvertible, conversion.options), changes, ...skipped });
         if (stopOnFailure) stopped = true;
         return;
       }
@@ -739,7 +816,7 @@ export async function POST(request: NextRequest) {
       ...(stopped ? { stoppedEarly: true, skipped } : {}),
       // Items and base plans dropped because the request already covers them
       ...(duplicates.length > 0 ? { duplicates } : {}),
-      // The rates fixed prices were converted with; a write sends `used` back as exchangeRatesUsed
+      // The rates prices were converted with; a write sends `used` back as exchangeRatesUsed
       ...(Object.keys(ratesUsed).length > 0
         ? {
             exchangeRates: {

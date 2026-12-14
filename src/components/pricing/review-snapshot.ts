@@ -147,6 +147,24 @@ export function resolvedMismatches(
   return out.sort((a, b) => a.territory.localeCompare(b.territory));
 }
 
+/**
+ * The mismatches that stop Apply: every resolved point that isn't exactly the
+ * reviewed price (`resolvedMismatches`), except territories the server
+ * converted into Apple's live currency (`CURRENCY_CONVERTED` in the batch
+ * route's `warningCodes`; board decision 2026-12-14: never skip a region).
+ * Those are written at the converted, snapped price, and the apply toast shows
+ * the warning. Only a territory the review priced can be exempted, and only
+ * by that code.
+ */
+export function blockingMismatches(
+  reviewed: Readonly<Record<string, { targetPrice: number; currency: string }>>,
+  resolved: Readonly<Record<string, ResolvedTierPoint>>,
+  warningCodes: Readonly<Record<string, string>> | undefined
+): ResolvedMismatch[] {
+  const converted = (territory: string) => warningCodes?.[territory] === 'CURRENCY_CONVERTED' && Object.hasOwn(reviewed, territory);
+  return resolvedMismatches(reviewed, resolved).filter((m) => !converted(m.territory));
+}
+
 /** "BG: reviewed BGN 9.99, Apple's price point is EUR 9.99" */
 export function describeResolvedMismatch(m: ResolvedMismatch): string {
   if (!m.reviewed.currency) return `${m.territory}: not in the review`;

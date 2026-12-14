@@ -24,6 +24,11 @@ vi.mock('@/lib/apple-connect/territory-currencies', () => ({
 const assertSubscriptionInApp = vi.fn(async (..._args: unknown[]) => {});
 vi.mock('@/lib/apple-connect/ownership', () => ({ assertSubscriptionInApp: (...args: unknown[]) => assertSubscriptionInApp(...args) }));
 
+const getExchangeRates = vi.fn();
+vi.mock('@/lib/exchange-rates/client', () => ({ getExchangeRates: (...args: unknown[]) => getExchangeRates(...args) }));
+const subscriptionStoreRates = vi.fn();
+vi.mock('@/lib/apple-connect/store-rates', () => ({ subscriptionStoreRates: (...args: unknown[]) => subscriptionStoreRates(...args) }));
+
 import { POST } from '../route';
 
 async function events(response: Response) {
@@ -44,6 +49,9 @@ beforeEach(() => {
   listSubscriptionPricePointsByTerritory.mockReset();
   assertSubscriptionInApp.mockReset();
   assertSubscriptionInApp.mockResolvedValue(undefined);
+  getExchangeRates.mockReset();
+  subscriptionStoreRates.mockReset();
+  subscriptionStoreRates.mockResolvedValue({ store: 'app-store', regions: {} });
   listTerritoryCurrencies.mockReset();
   listTerritoryCurrencies.mockResolvedValue(new Map());
 });
@@ -106,7 +114,17 @@ describe('POST price-points/batch', () => {
     expect(done.data.resolved.US).toEqual({ pricePointId: 'USA-1', tierPrice: 5.99, customerPrice: '5.99', currency: 'USD' });
   });
 
-  it('skips a territory Apple bills in another currency than the review (BGR in EUR, reviewed in BGN), never snapping across currencies', async () => {
+  it('reads no exchange rates when every territory is billed in the reviewed currency', async () => {
+    listSubscriptionPricePointsByTerritory.mockResolvedValue(ladder('USA', 'USD', ['9.99']));
+    const done = (await events(await POST(request({ US: { targetPrice: 9.99, currency: 'USD' } }), { params: Promise.resolve({ id: '123' }) }))).at(-1);
+    expect(done.data.resolved.US.pricePointId).toBe('USA-0');
+    expect(done.data.warnings).toEqual({});
+    expect(getExchangeRates).not.toHaveBeenCalled();
+    expect(subscriptionStoreRates).not.toHaveBeenCalled();
+  });
+
+  it("converts a territory Apple bills in another currency than the review (BGR in EUR, reviewed in BGN) at the day's rate, snaps it in EUR and warns", async () => {
+    getExchangeRates.mockResolvedValue({ base: 'USD', rates: { BGN: 2, EUR: 1 }, timestamp: Date.UTC(2026, 11, 14) / 1000, fetchedAt: '2026-12-14T00:00:00.000Z' });
     listSubscriptionPricePointsByTerritory.mockImplementation(async (_c: unknown, _id: string, [t]: string[]) =>
       t === 'BGR' ? ladder('BGR', 'EUR', ['4.99', '9.99', '19.99']) : ladder(t, 'USD', ['9.99'])
     );
@@ -116,11 +134,51 @@ describe('POST price-points/batch', () => {
     );
     const done = (await events(response)).at(-1);
     expect(done.type).toBe('done');
-    expect(done.data.resolved.BG).toBeUndefined();
+    // 9.99 BGN at 2 BGN per EUR is 4.995 EUR: never snapped to the BGN-looking 9.99
+    expect(done.data.resolved.BG).toEqual({ pricePointId: 'BGR-0', tierPrice: 4.99, customerPrice: '4.99', currency: 'EUR' });
     expect(done.data.resolved.US.pricePointId).toBe('USA-0');
-    expect(done.data.skipped).toEqual(['BG']);
+    expect(done.data.skipped).toEqual([]);
+    expect(done.data.warningCodes).toEqual({ BG: 'CURRENCY_CONVERTED' });
+    expect(done.data.warnings.BG).toBe(
+      "BG is billed in EUR now, not BGN as reviewed: converted BGN 9.99 to EUR 4.995 at 1 EUR = 2 BGN (exchange rates of 2026-12-14), then snapped to Apple's nearest EUR price point"
+    );
+    expect(getExchangeRates).toHaveBeenCalledTimes(1);
+    // Both currencies had a live rate: the App Store's conversion isn't read
+    expect(subscriptionStoreRates).not.toHaveBeenCalled();
+  });
+
+  it('converts with the built-in rates, and names them, when the live rates are unavailable', async () => {
+    getExchangeRates.mockRejectedValue(new Error('no key'));
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    listSubscriptionPricePointsByTerritory.mockResolvedValue(ladder('BGR', 'EUR', ['4.99', '9.99', '19.99']));
+    const done = (await events(await POST(request({ BG: { targetPrice: 9.99, currency: 'BGN' } }), { params: Promise.resolve({ id: '123' }) }))).at(-1);
+    warnSpy.mockRestore();
+    expect(done.data.resolved.BG.currency).toBe('EUR');
+    expect(done.data.resolved.BG.pricePointId).toBe('BGR-0');
+    expect(done.data.warnings.BG).toMatch(/no live exchange rate for BGN; PricingKit's built-in fallback rate \(\d{4}-\d{2}-\d{2}\); no live exchange rate for EUR; PricingKit's built-in fallback rate/);
+  });
+
+  it("converts with the App Store's own conversion when a currency has no live or fallback rate", async () => {
+    getExchangeRates.mockResolvedValue({ base: 'USD', rates: { BGN: 2 }, timestamp: Date.UTC(2026, 11, 14) / 1000, fetchedAt: '2026-12-14T00:00:00.000Z' });
+    subscriptionStoreRates.mockResolvedValue({ store: 'app-store', regions: { XQ: { currency: 'XQQ', unitsPerUsd: 4 } } });
+    listSubscriptionPricePointsByTerritory.mockResolvedValue(ladder('XQ', 'XQQ', ['10', '20', '30']));
+    const done = (await events(await POST(request({ XQ: { targetPrice: 9.99, currency: 'BGN' } }), { params: Promise.resolve({ id: '123' }) }))).at(-1);
+    // 9.99 BGN / 2 x 4 = XQQ 19.98 -> 20
+    expect(done.data.resolved.XQ).toMatchObject({ customerPrice: '20', currency: 'XQQ' });
+    expect(done.data.warningCodes.XQ).toBe('CURRENCY_CONVERTED');
+    expect(done.data.warnings.XQ).toContain("no live exchange rate for XQQ; the App Store's price equalizations");
+    expect(subscriptionStoreRates).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips a converted territory only when no exchange rate covers both currencies', async () => {
+    getExchangeRates.mockResolvedValue({ base: 'USD', rates: { EUR: 1 }, timestamp: 0, fetchedAt: '2026-12-14T00:00:00.000Z' });
+    listSubscriptionPricePointsByTerritory.mockResolvedValue(ladder('BGR', 'EUR', ['4.99']));
+    const done = (await events(await POST(request({ BG: { targetPrice: 9.99, currency: 'XXX' } }), { params: Promise.resolve({ id: '123' }) }))).at(-1);
+    expect(done.data.resolved.BG).toBeUndefined();
     expect(done.data.skippedCodes.BG).toBe('CURRENCY_MISMATCH');
-    expect(done.data.skippedReasons.BG).toBe('BG is billed in EUR now, but the review priced it in BGN');
+    expect(done.data.skippedReasons.BG).toBe(
+      "BG is billed in EUR now, but the review priced it in XXX, and no exchange rate from XXX to EUR was found in the live exchange rates, the App Store's price equalizations or PricingKit's built-in fallback rates"
+    );
   });
 
   it("never reads Apple's territory list when every ladder carries its currency", async () => {
@@ -197,13 +255,17 @@ describe("POST price-points/batch: a ladder without its territory's currency", (
     expect((await events(response)).at(-1).type).toBe('error');
   });
 
-  it("still refuses to snap across currencies when the territory's currency differs from the review's", async () => {
+  it("converts, never snapping across currencies, when the territory's filled-in currency differs from the review's", async () => {
+    getExchangeRates.mockResolvedValue({ base: 'USD', rates: { BGN: 2, EUR: 1 }, timestamp: Date.UTC(2026, 11, 14) / 1000, fetchedAt: '2026-12-14T00:00:00.000Z' });
     listSubscriptionPricePointsByTerritory.mockImplementation(unreported);
     listTerritoryCurrencies.mockResolvedValue(new Map([['BGR', 'EUR']]));
     const response = await POST(request({ BG: { targetPrice: 9.99, currency: 'BGN' } }), { params: Promise.resolve({ id: '123' }) });
     const done = (await events(response)).at(-1);
-    expect(done.data.resolved).toEqual({});
-    expect(done.data.skippedCodes.BG).toBe('CURRENCY_MISMATCH');
+    expect(done.data.resolved.BG.currency).toBe('EUR');
+    expect(done.data.skipped).toEqual([]);
+    expect(done.data.warningCodes.BG).toBe('CURRENCY_CONVERTED');
+    // Both caveats: where the currency came from, and the conversion
+    expect(done.data.warnings.BG).toMatch(/Apple's territory list gives for BG; BG is billed in EUR now, not BGN as reviewed: converted BGN 9.99 to EUR 4.995/);
   });
 
   it("prices in the review's currency, with a warning, when neither Apple nor the table names one", async () => {

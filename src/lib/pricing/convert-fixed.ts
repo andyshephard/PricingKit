@@ -9,6 +9,8 @@ export type FixedConversionRounding = 'nearest-99' | 'round-up' | 'none';
 export const FIXED_CONVERSION_ROUNDINGS = ['nearest-99', 'round-up', 'none'] as const satisfies readonly FixedConversionRounding[];
 
 export const CONVERTED_FIXED_PRICE = 'CONVERTED_FIXED_PRICE';
+/** A region the store moved to a new billing currency: its old-currency price was converted into the new one before the change applied */
+export const CURRENCY_CONVERTED = 'CURRENCY_CONVERTED';
 export const MISSING_EXCHANGE_RATE = 'MISSING_EXCHANGE_RATE';
 /** A converted amount that isn't the plain rounding of the conversion (FixedConversionAdjustment) */
 export const CONVERTED_PRICE_ADJUSTED = 'CONVERTED_PRICE_ADJUSTED';

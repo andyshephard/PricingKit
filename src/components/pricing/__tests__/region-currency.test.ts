@@ -62,4 +62,20 @@ describe('currencyChangeLines', () => {
       'coins_100 · AR: billing now in USD (was ARS 500), priced in USD by this update',
     ]);
   });
+
+  it('shows how a converted region was priced (both currencies and the rate)', () => {
+    const message = 'AR: billing now in USD (was ARS 9999); converted ARS 9999 to USD 9.999 at 1 USD = 1000 ARS (Open Exchange Rates of 2026-12-14), then applied the percentage';
+    expect(
+      currencyChangeLines([
+        {
+          id: 'coins_100',
+          currencyChanges: [{ regionCode: 'AR', billedIn: 'USD', storedPrice: 'ARS 9999', priced: true }],
+          warnings: [
+            { regionCode: 'AR', code: 'CURRENCY_CONVERTED', message },
+            { regionCode: 'AR', code: 'RAISED_TO_STORE_MINIMUM', message: 'AR: raised' },
+          ],
+        },
+      ])
+    ).toEqual([`coins_100 · ${message}`]);
+  });
 });
