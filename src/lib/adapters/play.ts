@@ -456,12 +456,6 @@ export class PlayAdapter implements PlatformAdapter {
   }
 
   /**
-   * The regionsVersion.version to send with offer creates and patches. Play's
-   * subscription resource has no regionsVersion field (discovery document),
-   * so it is read from a price conversion's regionVersion (one read-only
-   * request, once per adapter). Undefined when Play doesn't report one.
-   */
-  /**
    * Google Play's own conversion out of US dollars, for a strategy currency
    * without an exchange rate: the rates of the live-regions price conversion
    * (read-only, shared with the regions version read).
@@ -471,6 +465,12 @@ export class PlayAdapter implements PlatformAdapter {
     return rates ? { store: 'google-play', regions: rates } : undefined;
   }
 
+  /**
+   * The regionsVersion.version to send with offer creates and patches. Play's
+   * subscription resource has no regionsVersion field (discovery document),
+   * so it is read from a price conversion's regionVersion (one read-only
+   * request, once per adapter). Undefined when Play doesn't report one.
+   */
   async fetchRegionsVersion(): Promise<string | undefined> {
     return (await this.liveRegions()).version;
   }

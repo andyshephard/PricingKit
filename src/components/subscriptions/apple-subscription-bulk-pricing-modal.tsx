@@ -4,7 +4,8 @@ import { pppSourceLabel, pppSourceSummary, type PppSourceInfo } from '@/componen
 import { ReferenceDataBadges, referenceDataFor } from '@/components/pricing/reference-data-badges';
 import type { FreshnessEntry } from '@/lib/pricing';
 import { ExistingSubscribersCell } from '@/components/pricing/existing-subscribers';
-import { CustomMultipliersInput, CustomStrategyOption, useCustomMultipliers } from '@/components/pricing/custom-multipliers';
+import { CustomMultipliersInput, CustomStrategyOption, FilledMarker, useCustomMultipliers } from '@/components/pricing/custom-multipliers';
+import { customPricing } from '@/components/pricing/custom-fill';
 import { useState, useMemo, useEffect } from 'react';
 import { Calculator, Globe, DollarSign, TrendingDown, RefreshCw, Hamburger, Tv, AlertTriangle, Loader2, ArrowUpDown, ChevronUp, ChevronDown } from 'lucide-react';
 import { toast } from 'sonner';
@@ -79,6 +80,7 @@ import {
   type RoundingMode,
   type DynamicPPPData,
   type DynamicExchangeRates,
+  pppFillMultiplier,
 } from '@/lib/pricing';
 import { useUpdateAppleSubscriptionPrices, useResolveAppleSubscriptionPricePoints } from '@/hooks/use-subscriptions';
 import { apiFetch } from '@/lib/web/client';
@@ -190,7 +192,7 @@ export function AppleSubscriptionBulkPricingModal({
 
   const [basePrice, setBasePrice] = useState<string>('');
   const [baseRegion, setBaseRegion] = useState<string>('USA'); // alpha-3
-  const custom = useCustomMultipliers(baseRegion);
+  const custom = useCustomMultipliers();
   const [userTouchedRegion, setUserTouchedRegion] = useState(false);
   const [inputMode, setInputMode] = useState<'tier' | 'manual'>('tier');
   const [strategy, setStrategy] = useState<PricingStrategy>('ppp');
@@ -385,6 +387,16 @@ export function AppleSubscriptionBulkPricingModal({
   const storeRates = useAppleStoreRates(subscription.id, needsStoreRates).data;
   const rateOptions = useMemo(() => (storeRates ? { store: storeRates } : {}), [storeRates]);
 
+  // Custom strategy: the table's multipliers, plus each territory it leaves out filled with its PPP multiplier
+  const customPrices = useMemo(
+    () =>
+      strategy === 'custom'
+        ? customPricing(custom.table, baseRegion, targetRegions, (code) =>
+            pppFillMultiplier(code, baseRegion, pppData ?? undefined, actualCurrencies, exchangeRates ?? undefined, baseCurrency, rateOptions)
+          )
+        : undefined,
+    [strategy, custom.table, baseRegion, targetRegions, pppData, actualCurrencies, exchangeRates, baseCurrency, rateOptions]
+  );
   // Calculate preview prices with Apple tier matching
   const previewPrices = useMemo((): PreviewPrice[] => {
     if (basePriceNum <= 0) return [];
@@ -393,10 +405,10 @@ export function AppleSubscriptionBulkPricingModal({
     // calculateBulkPrices accepts baseRegion as alpha-2 OR alpha-3; for Apple we pass alpha-3.
     const calculatedPrices = calculateBulkPrices(
       basePriceNum,
-      strategy === 'custom' ? custom.filterRegions(targetRegions) : targetRegions,
+      customPrices ? customPrices.regions : targetRegions,
       strategy,
       rounding,
-      strategy === 'custom' ? custom.relative : undefined, // customMultipliers
+      customPrices?.relative, // customMultipliers
       pppData ?? undefined,
       actualCurrencies,
       exchangeRates ?? undefined,
@@ -466,7 +478,7 @@ export function AppleSubscriptionBulkPricingModal({
         warnings: calculated.warnings,
       };
     });
-  }, [custom, basePriceNum, targetRegions, strategy, rounding, pppData, actualCurrencies, exchangeRates, subscription.prices, baseRegion, baseCurrency, rateOptions]);
+  }, [customPrices, basePriceNum, targetRegions, strategy, rounding, pppData, actualCurrencies, exchangeRates, subscription.prices, baseRegion, baseCurrency, rateOptions]);
 
   const sortedPreviewPrices = useMemo(() => {
     const items = [...previewPrices];
@@ -719,7 +731,7 @@ export function AppleSubscriptionBulkPricingModal({
       // Phase 1: Resolve price points server-side in a single request
       const territories: Record<string, TierTarget> = { ...snapshot.prices };
 
-      const { resolved, skipped, skippedReasons } = await resolveMutation.mutateAsync({
+      const { resolved, skipped, skippedReasons, warnings } = await resolveMutation.mutateAsync({
         subscriptionId: subscription.id,
         territories,
       });
@@ -765,9 +777,19 @@ export function AppleSubscriptionBulkPricingModal({
       });
 
       const successCount = Object.keys(resolved).length;
+      // Territories priced with a caveat (e.g. a currency Apple's price points didn't report)
+      const warned = Object.entries(warnings ?? {}).filter(([code]) => code in resolved);
+      const warningDetails = warned
+        .slice(0, 3)
+        .map(([code, message]) => `${code}: ${message}`)
+        .join('; ') + (warned.length > 3 ? ` and ${warned.length - 3} more` : '');
       if (skipCount > 0) {
         toast.warning(`Updated ${successCount} regions, ${skipCount} skipped`, {
-          description: skipDetails,
+          description: warned.length > 0 ? `${skipDetails}. Warnings: ${warningDetails}` : skipDetails,
+        });
+      } else if (warned.length > 0) {
+        toast.warning(`Updated ${successCount} regions, ${warned.length} with a warning`, {
+          description: warningDetails,
         });
       } else {
         toast.success(`Updated prices for ${successCount} regions`);
@@ -1042,8 +1064,8 @@ export function AppleSubscriptionBulkPricingModal({
                   <CustomStrategyOption checked={strategy === 'custom'} onSelect={() => setStrategy('custom')} />
                 </div>
               </TooltipProvider>
-              {strategy === 'custom' && <CustomMultipliersInput custom={custom} baseRegion={baseRegion} />}
-            <ReferenceDataBadges entries={pppMetadata?.freshness} only={referenceDataFor(strategy, { appleTiers: true })} />
+              {strategy === 'custom' && <CustomMultipliersInput custom={custom} baseRegion={baseRegion} pricing={customPrices} />}
+            <ReferenceDataBadges entries={pppMetadata?.freshness} only={referenceDataFor(strategy, { pppFills: Object.keys(customPrices?.filled ?? {}).length > 0, appleTiers: true })} />
             </div>
 
             {/* Rounding mode */}
@@ -1249,6 +1271,7 @@ export function AppleSubscriptionBulkPricingModal({
                                         : 'text-muted-foreground cursor-help'
                                     }>
                                       {preview.multiplier.toFixed(2)}×
+                                      <FilledMarker note={customPrices?.fillNote(preview.territoryAlpha3)} />
                                     </span>
                                   </TooltipTrigger>
                                   <TooltipContent side="top">
@@ -1257,7 +1280,7 @@ export function AppleSubscriptionBulkPricingModal({
                                       {preview.multiplierSource === 'big-mac' && 'Big Mac Index'}
                                       {preview.multiplierSource === 'netflix' && 'Netflix Price Index'}
                                       {preview.multiplierSource === 'static' && 'Static fallback data'}
-                                      {preview.multiplierSource === 'custom' && 'Custom multiplier'}
+                                      {preview.multiplierSource === 'custom' && (customPrices?.fillNote(preview.territoryAlpha3) ?? 'Custom multiplier')}
                                       {preview.multiplierSource === 'direct' && 'Direct conversion (1:1)'}
                                     </p>
                                     <p className="text-xs text-muted-foreground">
@@ -1393,6 +1416,7 @@ export function AppleSubscriptionBulkPricingModal({
             after: item.new,
             beforeAmount: item.oldAmount,
             afterAmount: item.newAmount,
+            note: customPrices?.fillNote(item.regionCode),
           }))}
           unchangedCount={updateSummary?.staying.length}
           warning={

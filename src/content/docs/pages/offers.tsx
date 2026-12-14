@@ -92,8 +92,10 @@ pricingkit apply offers-plan.json --confirm <hash from diff>`}
             <code>basis</code> out. A pay-up-front promotional offer&apos;s price is the total for its whole duration.
           </li>
           <li>
-            The preview flags a territory where the offer isn&apos;t below the current price, no price point fits, or snapping moves the price by more
-            than 5%.
+            The preview flags a territory where the offer isn&apos;t below the current price, or snapping moves the price by more than 5%. When{' '}
+            <code>snap</code> is <code>floor</code> or <code>ceil</code> and the territory has no price point on that side of the target (for example a
+            target below its lowest point), the territory isn&apos;t skipped: the offer takes the nearest price point it has, and the plan warns with the
+            difference from the target.
           </li>
         </ul>
       ),

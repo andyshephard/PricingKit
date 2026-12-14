@@ -129,7 +129,7 @@ export const pricingStrategies: DocPage = {
               The built-in indexes and fallback exchange rates make a plan reproducible offline. <code>exchangeRates</code> (units per US dollar, for
               example <code>{'{ "EUR": "0.92" }'}</code>) overrides rates, and <code>exchangeRatesAsOf</code> dates them. A currency missing from{' '}
               <code>exchangeRates</code> uses the fallback rate; one missing from both uses the store&apos;s own conversion, read at plan time
-              (Google Play&apos;s price conversion, or the App Store&apos;s equalizations of the subscription&apos;s current US price point). Each
+              (Google Play&apos;s price conversion, or the App Store&apos;s equalizations of the subscription&apos;s USA price point nearest USD 100, as in the bulk dialog). Each
               such territory gets a plan warning naming the source and the rate. Only with no rate anywhere is it skipped, as needing a manual price.
             </li>
             <li>
@@ -159,8 +159,12 @@ export const pricingStrategies: DocPage = {
           />
           <ul>
             <li>
-              Without <code>territories</code> it prices the territories in its table. With <code>&quot;all&quot;</code> or a list, territories without
-              a multiplier are skipped, never priced at 1.0.
+              Without <code>territories</code> it prices the territories in its table. With <code>&quot;all&quot;</code> or a list, a territory without a
+              multiplier gets its PPP multiplier relative to the base territory (the built-in index, as the <code>ppp</code> strategy), never 1.0, and
+              the plan warns, listing the filled territories and their multipliers. The fill is PPP&apos;s own ratio whatever the table gives the base
+              territory. The plan then records the PPP index&apos;s age (so <code>freshness.refuseStale</code> applies), and{' '}
+              <code>pppStaleness</code> may be given: <code>inflate</code> carries the filled multipliers forward with <code>cpi</code>; under the
+              default cap, PPP data that is too old is still used for the fill, with a warning, rather than leaving the territory unpriced.
             </li>
             <li>
               <code>&quot;multipliersFile&quot;: &quot;multipliers.csv&quot;</code> reads the table from a CSV next to the spec (inside the working
@@ -169,7 +173,10 @@ export const pricingStrategies: DocPage = {
               skipped and so are its offer rows. Rows with an empty multiplier are skipped. Errors name the file&apos;s line numbers.
             </li>
             <li>
-              The web app&apos;s bulk pricing dialogs take the same table: one <code>GB=0.9</code> per line, or the CSV.
+              The web app&apos;s bulk pricing dialogs take the same table: one <code>GB=0.9</code> per line, or the CSV. Territories the table leaves
+              out are priced with their PPP multiplier (the same data as the PPP strategy) and marked &quot;PPP fill&quot; in the preview and the review;
+              <strong>Copy into the table to edit</strong> adds them to your table so you can change them before reviewing (except a fill that would be
+              outside 0.01 to 10 in your table&apos;s units, which stays priced from PPP and says so). The PPP data badge is shown while there are fills.
             </li>
           </ul>
         </>
@@ -362,7 +369,9 @@ export const plans: DocPage = {
           <p>
             The App Store subscription bulk pricing dialog prices each territory in the currency its current price is in (the built-in table only
             for a territory with no price yet). On Apply, a territory Apple now bills in another currency than the review is skipped with{' '}
-            <code>CURRENCY_MISMATCH</code>, and if any territory&apos;s live price point isn&apos;t exactly the price the review showed (another
+            <code>CURRENCY_MISMATCH</code>. If Apple&apos;s price points come back without their territory&apos;s currency, the territory isn&apos;t
+            skipped: PricingKit takes the currency from Apple&apos;s territory list, else its built-in territory table, else the review&apos;s
+            currency, and the Apply message warns naming the source. If any territory&apos;s live price point isn&apos;t exactly the price the review showed (another
             amount or currency), nothing is sent: deselect those territories and apply again. Reviewing again doesn&apos;t help, since the review
             takes its prices from the built-in price table, not Apple&apos;s live price points.
           </p>
@@ -699,7 +708,8 @@ export const referenceData: DocPage = {
         <>
           <p>
             PPP conversion factors are annual and lag. For high-inflation currencies an old factor against today&apos;s exchange rate prices badly. With
-            the <code>ppp</code> strategy:
+            the <code>ppp</code> strategy (and the territories a <code>custom</code> table fills from PPP, except that cap never leaves them
+            unpriced; see Custom multipliers):
           </p>
           <ul>
             <li>

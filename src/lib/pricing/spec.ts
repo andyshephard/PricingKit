@@ -33,7 +33,10 @@
 // "GB": "0.9" } }. A territory's price is the base price converted to its
 // currency times multipliers[territory] / multipliers[base territory] (the
 // base territory's multiplier defaults to 1). Without "territories" it prices
-// the territories in the table. The CLI also reads the table from a CSV file
+// the territories in the table. A territory "territories" names that the
+// table leaves out is filled with its PPP multiplier relative to the base
+// (static index, as the ppp strategy) and listed in a plan warning; never a
+// silent 1.0, never skipped. The CLI also reads the table from a CSV file
 // ("multipliersFile", see src/cli/spec-file.ts).
 //
 // Phase 8 options:
@@ -47,6 +50,8 @@
 //   refuses a plan in which any territory would need subscribers' consent.
 // - "pppStaleness" (ppp strategy): cap (default; skip PPP data older than
 //   maxAgeYears) or inflate (carry it forward with the "cpi" ratios given).
+//   Also allowed on custom, for the territories it fills from PPP: inflate
+//   works the same; data cap would refuse is used anyway, with a warning.
 // - "freshness": maximum ages of the reference data (freshness.ts); stale
 //   data is a warning, or refuses the plan with "refuseStale".
 //
@@ -63,8 +68,9 @@ import { isCalendarDate, type AppRef, type ProductPriceState, type ProductRef } 
 import type { ResolveTarget } from './adapter';
 import { currencyScale } from './rounding';
 import type { SnapMode } from './snap';
-import { calculateRegionalPrice, type DynamicExchangeRates, type DynamicPPPData, type ExchangeRateOptions, type StoreExchangeRates } from './strategies';
+import { calculateRegionalPrice, pppFillMultiplier, type DynamicExchangeRates, type DynamicPPPData, type ExchangeRateOptions, type StoreExchangeRates } from './strategies';
 import { FALLBACK_EXCHANGE_RATES } from './indexes/exchange-rates';
+import { fillMissingMultipliers } from './multipliers';
 import type { TargetMeasure } from './adapter';
 import { DEFAULT_PPP_MAX_AGE_YEARS, pppStalenessAdjustment, REFERENCE_DATA, REFERENCE_DATA_IDS, type ReferenceDataId } from './freshness';
 import { getPricingIndexEntry } from './indexes/ppp';
@@ -111,7 +117,7 @@ export interface StrategyTargets {
   exchangeRatesAsOf?: string;
   /** custom strategy: multiplier per territory, relative to the base territory (whose own defaults to 1) */
   multipliers?: Record<string, Decimal>;
-  /** ppp strategy: what to do with PPP data older than maxAgeYears */
+  /** ppp strategy (and custom's PPP fills): what to do with PPP data older than maxAgeYears */
   pppStaleness?: {
     mode?: 'cap' | 'inflate';
     maxAgeYears?: number;
@@ -222,7 +228,7 @@ const targetsSchema = z.discriminatedUnion('type', [
       } else if (t.multipliers) {
         ctx.addIssue({ code: 'custom', message: 'multipliers go with the custom strategy only', path: ['multipliers'] });
       }
-      if (t.pppStaleness && t.strategy !== 'ppp') ctx.addIssue({ code: 'custom', message: 'pppStaleness goes with the ppp strategy only', path: ['pppStaleness'] });
+      if (t.pppStaleness && t.strategy !== 'ppp' && t.strategy !== 'custom') ctx.addIssue({ code: 'custom', message: 'pppStaleness goes with the ppp strategy, or custom (for the territories it fills from PPP)', path: ['pppStaleness'] });
       if (t.exchangeRatesAsOf && !t.exchangeRates) ctx.addIssue({ code: 'custom', message: 'exchangeRatesAsOf goes with exchangeRates', path: ['exchangeRatesAsOf'] });
     }),
   z.object({ type: z.literal('fixed'), prices: z.record(territorySchema, specPriceSchema) }).strict(),
@@ -275,10 +281,6 @@ const specProductSchema = z
     }
     if (t.base.territory && entry.baseTerritory && t.base.territory !== entry.baseTerritory) {
       ctx.addIssue({ code: 'custom', message: `targets.base.territory (${t.base.territory}) and the product's baseTerritory (${entry.baseTerritory}) differ; give one`, path: ['targets', 'base', 'territory'] });
-    }
-    if (t.strategy === 'custom' && t.multipliers && Array.isArray(t.territories)) {
-      const missing = t.territories.filter((x) => !(x in t.multipliers!) && x !== base);
-      if (missing.length > 0) ctx.addIssue({ code: 'custom', message: `no multiplier for ${missing.join(', ')}`, path: ['targets', 'territories'] });
     }
     if (t.pppStaleness?.mode === 'inflate' && !t.pppStaleness.cpi?.[base]) {
       ctx.addIssue({ code: 'custom', message: `the inflate policy needs cpi for the base territory ${base}`, path: ['targets', 'pppStaleness', 'cpi'] });
@@ -382,6 +384,8 @@ export interface SpecTargetResult {
    * (`options.storeRates`) and asks again. Set only when none were given.
    */
   needsStoreRates?: string[];
+  /** custom strategy: territories the table left out and priced with their PPP multiplier (static index), shown in table units */
+  filled?: Record<string, Decimal>;
 }
 
 /**
@@ -504,6 +508,24 @@ function strategyTargets(
   // PPP data older than the policy allows: skip (cap) or inflate by relative CPI
   const ppp = t.strategy === 'ppp' ? pppAdjustments(t, now) : undefined;
   const baseMultiplier = custom ? decimalToNumber(custom[t.base.territory] ?? '1') : 1;
+  // Territories the custom table leaves out are priced from their PPP multiplier (static index), never skipped.
+  // The spec's PPP staleness policy applies to them as to the ppp strategy: inflate by relative CPI, and data
+  // the cap policy would refuse is still used (no skips), with a warning saying so.
+  const fillStaleness = custom ? pppAdjustments(t, now) : undefined;
+  const fillNotes: Record<string, string> = {};
+  const filled = custom
+    ? fillMissingMultipliers(custom, t.base.territory, wanted, (territory) => {
+        const currency = state.territories[territory]?.currency || undefined;
+        const relative = pppFillMultiplier(territory, t.base.territory, undefined, currency ? { [territory]: currency } : undefined, rates, baseCurrency, rateOptions);
+        const adjustment = fillStaleness!(territory);
+        if (!adjustment.ok) {
+          fillNotes[territory] = `${adjustment.reason}; the PPP fill uses it anyway (no skips)`;
+          return relative;
+        }
+        if (adjustment.stale) fillNotes[territory] = `PPP fill: ${adjustment.note}`;
+        return relative * adjustment.factorRatio;
+      })
+    : {};
 
   for (const territory of [...new Set(wanted)].sort()) {
     const current = state.territories[territory];
@@ -514,12 +536,10 @@ function strategyTargets(
     }
     let customMultiplier: number | undefined;
     if (custom) {
-      const m = custom[territory] ?? (territory === t.base.territory ? '1' : undefined);
-      if (m === undefined) {
-        skip(territory, 'NO_TARGET', `no multiplier for ${territory} in the custom table`);
-        continue;
-      }
-      customMultiplier = decimalToNumber(m) / baseMultiplier;
+      // A filled territory is priced with its unclamped PPP ratio; only the base territory falls to 1
+      const fill = filled[territory];
+      customMultiplier = fill ? fill.relative : decimalToNumber(custom[territory] ?? '1') / baseMultiplier;
+      if (fill && fillNotes[territory]) warnings.push({ territory, message: fillNotes[territory] });
     }
     let dynamicPPP: DynamicPPPData | undefined;
     if (ppp) {
@@ -546,7 +566,8 @@ function strategyTargets(
     // The plan names the territory itself: drop the strategy's own "XX: " prefix
     for (const message of price.warnings ?? []) warnings.push({ territory, message: message.startsWith(`${territory}: `) ? message.slice(territory.length + 2) : message });
   }
-  return { targets, skipped, ...(warnings.length > 0 ? { warnings } : {}), ...(needsStoreRates.length > 0 ? { needsStoreRates } : {}) };
+  const usedFills = Object.fromEntries(Object.entries(filled).filter(([territory]) => territory in targets).map(([territory, fill]) => [territory, fill.table]));
+  return { targets, skipped, ...(warnings.length > 0 ? { warnings } : {}), ...(Object.keys(usedFills).length > 0 ? { filled: usedFills } : {}), ...(needsStoreRates.length > 0 ? { needsStoreRates } : {}) };
 }
 
 /** Per territory: may the static PPP data be used (and scaled by how much) under the spec's staleness policy? */

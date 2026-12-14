@@ -69,6 +69,7 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
   const products: Parameters<typeof buildChangeSet>[0]['products'] = [];
   const unresolvedSkips: PlanSkip[] = [];
   const strategyWarnings: Array<{ product: ProductRef; territory: string; message: string }> = [];
+  const filledWarnings: string[] = [];
   const states: ProductPriceState[] = [];
   const noteInputs: PriceNoteProductInput[] = [];
   const now = new Date(createdAt);
@@ -83,9 +84,15 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
       const storeRates = await reader.fetchStoreExchangeRates(state);
       if (storeRates) result = specTargets(entry, state, { now, storeRates });
     }
-    const { targets: raw, skipped, warnings } = result;
+    const { targets: raw, skipped, warnings, filled } = result;
     unresolvedSkips.push(...skipped);
     for (const w of warnings ?? []) strategyWarnings.push({ product: entry.product, ...w });
+    if (filled && entry.targets.type === 'strategy') {
+      const list = Object.entries(filled).map(([territory, m]) => `${territory} ${m}`).join(', ');
+      filledWarnings.push(
+        `${productKey(entry.product)}: no multiplier in the custom table for ${Object.keys(filled).join(', ')}; priced with their PPP multiplier relative to ${entry.targets.base.territory} (static index), in table units: ${list}`
+      );
+    }
 
     const measure = entry.measure ?? 'customerPrice';
     const resolveOptions = {
@@ -173,6 +180,7 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
       return op ? { opId: op.id, message: `${w.territory}: ${w.message}` } : { opId: '-', message: `${productKey(w.product)} ${w.territory} (no change): ${w.message}` };
     }),
   ];
+  for (const message of filledWarnings) warnings.push({ opId: '-', message });
   // Territories the store moved to a new billing currency: the op (if any) already says so; name the others
   for (const state of states) {
     for (const change of currencyChanges(state)) {
@@ -186,7 +194,9 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
     }
   }
   const { notes: priceChanges, referenceData: noteData } = priceChangeNotesWithData(basePriceOps(changeSet), noteInputs, createdAt);
-  const dataFreshness = specFreshness(spec, states, now, checkedPlayRanges ? [...noteData, 'playPriceRanges'] : noteData);
+  // A custom table's PPP fills read the static PPP index: record its age (only then, so a full table can't trip refuseStale)
+  const extraData: Array<PriceChangeReferenceData | 'playPriceRanges' | 'ppp'> = [...noteData, ...(checkedPlayRanges ? (['playPriceRanges'] as const) : []), ...(filledWarnings.length > 0 ? (['ppp'] as const) : [])];
+  const dataFreshness = specFreshness(spec, states, now, extraData);
   for (const f of dataFreshness) if (f.stale) warnings.push({ opId: '-', message: `Reference data: ${f.message}` });
   return {
     changeSet: {
@@ -206,7 +216,7 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
  * table, fallback rates for Play's migration check), plus Google Play's price
  * ranges when Play prices were checked against them, with their ages
  */
-export function specFreshness(spec: PricingSpec, states: ProductPriceState[], now: Date, noteData: Array<PriceChangeReferenceData | 'playPriceRanges'> = []): FreshnessEntry[] {
+export function specFreshness(spec: PricingSpec, states: ProductPriceState[], now: Date, noteData: Array<PriceChangeReferenceData | 'playPriceRanges' | 'ppp'> = []): FreshnessEntry[] {
   const maxAge = spec.freshness?.maxAgeDays ?? {};
   const entries = new Map<string, FreshnessEntry>();
   const add = (info: Parameters<typeof checkFreshness>[0]) => {

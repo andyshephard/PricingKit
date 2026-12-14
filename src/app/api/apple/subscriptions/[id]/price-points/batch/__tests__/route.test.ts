@@ -16,6 +16,11 @@ function ladder(alpha3: string, currency: string | undefined, prices: string[]) 
   return new Map([[alpha3, prices.map((customerPrice, i) => ({ id: `${alpha3}-${i}`, territory: alpha3, currency, customerPrice, proceeds: '1' }))]]);
 }
 
+const listTerritoryCurrencies = vi.fn();
+vi.mock('@/lib/apple-connect/territory-currencies', () => ({
+  listTerritoryCurrencies: (...args: unknown[]) => listTerritoryCurrencies(...args),
+}));
+
 const assertSubscriptionInApp = vi.fn(async (..._args: unknown[]) => {});
 vi.mock('@/lib/apple-connect/ownership', () => ({ assertSubscriptionInApp: (...args: unknown[]) => assertSubscriptionInApp(...args) }));
 
@@ -39,6 +44,8 @@ beforeEach(() => {
   listSubscriptionPricePointsByTerritory.mockReset();
   assertSubscriptionInApp.mockReset();
   assertSubscriptionInApp.mockResolvedValue(undefined);
+  listTerritoryCurrencies.mockReset();
+  listTerritoryCurrencies.mockResolvedValue(new Map());
 });
 
 describe('POST price-points/batch: the subscription', () => {
@@ -116,11 +123,98 @@ describe('POST price-points/batch', () => {
     expect(done.data.skippedReasons.BG).toBe('BG is billed in EUR now, but the review priced it in BGN');
   });
 
-  it("skips a territory whose currency Apple didn't report", async () => {
-    listSubscriptionPricePointsByTerritory.mockResolvedValue(ladder('USA', undefined, ['9.99']));
+  it("never reads Apple's territory list when every ladder carries its currency", async () => {
+    listSubscriptionPricePointsByTerritory.mockResolvedValue(ladder('USA', 'USD', ['9.99']));
     const response = await POST(request({ US: { targetPrice: 9.99, currency: 'USD' } }), { params: Promise.resolve({ id: '123' }) });
     const done = (await events(response)).at(-1);
+    expect(done.data.resolved.US.currency).toBe('USD');
+    expect(done.data.warnings).toEqual({});
+    expect(listTerritoryCurrencies).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST price-points/batch: a ladder without its territory's currency", () => {
+  const unreported = async (_c: unknown, _id: string, [t]: string[]) => ladder(t, undefined, ['4.99', '9.99']);
+
+  it("takes the currency from Apple's territory list, read once per request with the run's budget, and warns", async () => {
+    listSubscriptionPricePointsByTerritory.mockImplementation(unreported);
+    listTerritoryCurrencies.mockResolvedValue(new Map([['USA', 'USD'], ['GBR', 'GBP']]));
+    const response = await POST(
+      request({ US: { targetPrice: 9.99, currency: 'USD' }, GB: { targetPrice: 4.99, currency: 'GBP' } }),
+      { params: Promise.resolve({ id: '123' }) }
+    );
+    const done = (await events(response)).at(-1);
+    expect(done.type).toBe('done');
+    expect(done.data.skipped).toEqual([]);
+    expect(done.data.resolved.US).toEqual({ pricePointId: 'USA-1', tierPrice: 9.99, customerPrice: '9.99', currency: 'USD' });
+    expect(done.data.resolved.GB).toMatchObject({ pricePointId: 'GBR-0', currency: 'GBP' });
+    expect(listTerritoryCurrencies).toHaveBeenCalledTimes(1);
+    expect(listTerritoryCurrencies.mock.calls[0][1].budget).toBe(listSubscriptionPricePointsByTerritory.mock.calls[0][3].budget);
+    expect(done.data.warningCodes).toEqual({ US: 'CURRENCY_FROM_APPLE_TERRITORY', GB: 'CURRENCY_FROM_APPLE_TERRITORY' });
+    expect(done.data.warnings.US).toBe(
+      "Apple didn't report US's currency with its price points; priced in USD, the currency Apple's territory list gives for US"
+    );
+  });
+
+  it("falls back to PricingKit's territory table when Apple's territory list can't be read, and says so", async () => {
+    listSubscriptionPricePointsByTerritory.mockImplementation(unreported);
+    listTerritoryCurrencies.mockRejectedValue(new ApiError('Service unavailable', { status: 503, platform: 'apple' }));
+    const response = await POST(request({ US: { targetPrice: 9.99, currency: 'USD' } }), { params: Promise.resolve({ id: '123' }) });
+    const done = (await events(response)).at(-1);
+    expect(done.type).toBe('done');
+    expect(done.data.resolved.US).toMatchObject({ pricePointId: 'USA-1', currency: 'USD' });
+    expect(done.data.warningCodes.US).toBe('CURRENCY_FROM_TERRITORY_TABLE');
+    expect(done.data.warnings.US).toBe(
+      "Apple didn't report US's currency with its price points and its territory list couldn't be read; priced in USD, the currency PricingKit's territory table gives for US"
+    );
+  });
+
+  it("falls back to PricingKit's territory table when Apple's list doesn't name the territory", async () => {
+    listSubscriptionPricePointsByTerritory.mockImplementation(unreported);
+    listTerritoryCurrencies.mockResolvedValue(new Map([['GBR', 'GBP']]));
+    const response = await POST(request({ US: { targetPrice: 9.99, currency: 'USD' } }), { params: Promise.resolve({ id: '123' }) });
+    const done = (await events(response)).at(-1);
+    expect(done.data.resolved.US.currency).toBe('USD');
+    expect(done.data.warningCodes.US).toBe('CURRENCY_FROM_TERRITORY_TABLE');
+    expect(done.data.warnings.US).toContain("Apple's territory list doesn't name US");
+  });
+
+  it('falls back to the table when the budget is spent before the territory read, without failing the run', async () => {
+    listSubscriptionPricePointsByTerritory.mockImplementation(unreported);
+    listTerritoryCurrencies.mockRejectedValue(
+      new ApiError('Request budget exceeded', { status: 429, code: 'BUDGET_EXCEEDED', platform: 'apple', retryable: false })
+    );
+    const response = await POST(request({ US: { targetPrice: 9.99, currency: 'USD' } }), { params: Promise.resolve({ id: '123' }) });
+    const done = (await events(response)).at(-1);
+    expect(done.type).toBe('done');
+    expect(done.data.warningCodes.US).toBe('CURRENCY_FROM_TERRITORY_TABLE');
+  });
+
+  it('aborts the run when Apple refuses the token on the territory read', async () => {
+    listSubscriptionPricePointsByTerritory.mockImplementation(unreported);
+    listTerritoryCurrencies.mockRejectedValue(new ApiError('Unauthorized', { status: 401, platform: 'apple' }));
+    const response = await POST(request({ US: { targetPrice: 9.99, currency: 'USD' } }), { params: Promise.resolve({ id: '123' }) });
+    expect((await events(response)).at(-1).type).toBe('error');
+  });
+
+  it("still refuses to snap across currencies when the territory's currency differs from the review's", async () => {
+    listSubscriptionPricePointsByTerritory.mockImplementation(unreported);
+    listTerritoryCurrencies.mockResolvedValue(new Map([['BGR', 'EUR']]));
+    const response = await POST(request({ BG: { targetPrice: 9.99, currency: 'BGN' } }), { params: Promise.resolve({ id: '123' }) });
+    const done = (await events(response)).at(-1);
     expect(done.data.resolved).toEqual({});
-    expect(done.data.skippedCodes.US).toBe('CURRENCY_UNKNOWN');
+    expect(done.data.skippedCodes.BG).toBe('CURRENCY_MISMATCH');
+  });
+
+  it("prices in the review's currency, with a warning, when neither Apple nor the table names one", async () => {
+    listSubscriptionPricePointsByTerritory.mockImplementation(unreported);
+    const response = await POST(request({ ZZ: { targetPrice: 9.99, currency: 'USD' } }), { params: Promise.resolve({ id: '123' }) });
+    const done = (await events(response)).at(-1);
+    expect(done.data.skipped).toEqual([]);
+    expect(done.data.resolved.ZZ).toMatchObject({ pricePointId: 'ZZ-1', currency: 'USD' });
+    expect(done.data.warningCodes.ZZ).toBe('CURRENCY_FROM_REVIEW');
+    expect(done.data.warnings.ZZ).toBe(
+      "Apple didn't report ZZ's currency with its price points, and neither Apple's territory list nor PricingKit's territory table names one; priced in USD, the review's currency"
+    );
   });
 });

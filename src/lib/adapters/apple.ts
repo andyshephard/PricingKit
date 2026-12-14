@@ -78,7 +78,8 @@ import {
   updateWinBackOffer,
   type OfferPriceInput,
 } from '@/lib/apple-connect/offer-writes';
-import { ratesFromEqualizedProceeds, type StoreExchangeRates } from '@/lib/pricing/store-rates';
+import type { StoreExchangeRates } from '@/lib/pricing/store-rates';
+import { subscriptionStoreRates } from '@/lib/apple-connect/store-rates';
 import { AppleApiError } from '@/lib/apple-connect/client';
 import { SubscriptionOwnership } from '@/lib/apple-connect/ownership';
 import { getSubscriptionById } from '@/lib/apple-connect/subscriptions';
@@ -336,22 +337,14 @@ export class AppleAdapter implements PlatformAdapter {
 
   /**
    * The App Store's own conversion out of US dollars, for a strategy currency
-   * without an exchange rate (read-only, one equalizations read): the
-   * equalizations of the product's current US price point (else another
-   * territory's), as each territory's proceeds over the US proceeds.
-   * Undefined when the product has no current price point to start from.
+   * without an exchange rate (read-only, two reads): the equalizations of the
+   * subscription's USA price point nearest USD 100 (`subscriptionStoreRates`,
+   * the same as the web dialog's), as each territory's proceeds over the US
+   * proceeds. A low point (USD 0.99) would skew the ratio by several percent.
    */
   async fetchStoreExchangeRates(state: ProductPriceState): Promise<StoreExchangeRates | undefined> {
-    const territories = Object.keys(state.territories).sort();
-    const source = ['US', ...territories].find((t) => state.territories[t]?.current?.pricePointId);
-    const current = source ? state.territories[source].current : undefined;
-    if (!source || !current?.pricePointId) return undefined;
-    const equalized = await this.equalize(current.pricePointId);
-    const points = [
-      { territory: source, currency: current.currency, proceeds: current.proceeds },
-      ...Object.entries(equalized).map(([territory, point]) => ({ territory, currency: point.currency, proceeds: point.proceeds })),
-    ];
-    return { store: 'app-store', regions: ratesFromEqualizedProceeds(points) };
+    if (state.product.platform !== 'apple' || state.product.type !== 'subscription') return undefined;
+    return subscriptionStoreRates(this.connection, subscriptionId(state.product), this.ctx);
   }
 
   /** A scheduled-price replacement is two requests (create, then delete); everything else one. */

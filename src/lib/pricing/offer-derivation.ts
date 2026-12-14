@@ -37,14 +37,14 @@ export type OfferFlagCode =
   | 'CURRENT_PRICE_UNREADABLE'
   | 'NO_PRICE_LADDER'
   | 'CURRENCY_MISMATCH'
-  | 'NO_PRICE_POINT'
+  | 'NEAREST_PRICE_POINT'
   | 'NOT_BELOW_CURRENT'
   | 'SPAN_NOT_COMPARABLE'
   | 'DEVIATION_ABOVE_THRESHOLD';
 
 export interface OfferFlag {
   code: OfferFlagCode;
-  /** error: no usable offer price for this territory; warning: usable, but look at it */
+  /** error: no usable offer price for this territory; warning: usable, but look at it (e.g. NEAREST_PRICE_POINT: the rule's snap side had no point) */
   severity: 'error' | 'warning';
   message: string;
 }
@@ -242,9 +242,13 @@ export function deriveOfferPrices(input: OfferDerivationInput): OfferDerivation 
         const customerPrice = normalizeDecimal(p.customerPrice);
         return { original: { ...p, customerPrice }, id: p.id, customerPrice: multiplyDecimal(customerPrice, D) };
       });
-    const snapped = snapToPricePoints(N, points, rule.snap);
+    // No point on the rule's side of the target (floor below the lowest point, ceil above the
+    // highest): use the nearest point the store has and say so, never skip the territory.
+    let snapped = snapToPricePoints(N, points, rule.snap);
+    const usedNearest = !snapped;
+    if (!snapped) snapped = snapToPricePoints(N, points, 'nearest');
     if (!snapped) {
-      row.flags.push(flag('NO_PRICE_POINT', 'error', `No ${rule.snap} price point for ${row.exactTarget} ${row.currency}`));
+      row.flags.push(flag('NO_PRICE_LADDER', 'error', `No readable price points for ${territory}`));
       return row;
     }
     const point = snapped.point.original;
@@ -254,6 +258,16 @@ export function deriveOfferPrices(input: OfferDerivationInput): OfferDerivation 
     const scaledDeviation = subtractDecimal(snapped.point.customerPrice, N);
     row.deviation = divideDecimal(scaledDeviation, D, TARGET_SCALE);
     row.deviationRatio = snapped.deviationRatio; // |point x D - N| / N, exact up to its 4 places
+    if (usedNearest) {
+      const side = rule.snap === 'floor' ? 'at or below' : 'at or above';
+      row.flags.push(
+        flag(
+          'NEAREST_PRICE_POINT',
+          'warning',
+          `No price point ${side} the target ${row.exactTarget} ${row.currency}; used the nearest one, ${row.snappedPrice} (${row.deviation} from the target, ratio ${row.deviationRatio})`
+        )
+      );
+    }
 
     if (!spanRatio) {
       row.flags.push(
