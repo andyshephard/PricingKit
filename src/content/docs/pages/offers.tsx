@@ -238,6 +238,9 @@ pricingkit apply play-plan.json --confirm <hash>`}
             still required. With <code>basis</code> <code>totalOverDuration</code> the price is prorated over the phase (phase duration / billing
             period: a 1-month phase on a yearly base plan at 120 and 50% is 5); with <code>perPeriod</code> it isn&apos;t (60). A phase in weeks on a
             base plan in months, or the reverse, needs <code>perPeriod</code>. <code>snap</code> has no effect on Play (it has no price ladder).
+            Fixed prices, <code>percentOfCurrent</code> results and the price an absolute discount leaves are checked against{' '}
+            <DocLink to="plans#google-play-price-ranges">Google Play&apos;s price ranges</DocLink>: below a country&apos;s minimum they are raised to
+            it (an absolute discount takes less off), with a warning.
           </li>
           <li>
             <strong>Eligibility:</strong> <code>{'{ "type": "developerDetermined" }'}</code>,{' '}
