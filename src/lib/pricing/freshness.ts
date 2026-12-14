@@ -2,7 +2,9 @@
 //
 // Strategy prices rest on static tables (PPP, Big Mac, Netflix indexes, the
 // fallback exchange rates) and, in the web app, on the static Apple tier
-// ladder. Each records the date it describes here; plans and the UI compare
+// ladder; existing-subscriber notes on the App Store price increase
+// threshold table (and, for Play, the fallback rates); Play price writes on
+// Google's published price ranges. Each records the date it describes here; plans and the UI compare
 // it with a maximum age and warn (or, if asked, refuse) when it is older.
 //
 // A stale PPP factor is the worst case: PPP conversion factors are annual
@@ -20,8 +22,10 @@
 // Framework-free: no network. Pure functions over dates passed in.
 
 import { PRICE_TIER_DATA_GENERATED_AT } from '../apple-connect/price-tier-meta';
+import { PRICE_INCREASE_RULES_RETRIEVED } from './price-increase';
+import { PLAY_PRICE_RANGES_PUBLISHED, PLAY_PRICE_RANGES_SOURCE_URL, PLAY_PRICE_RANGES_TRANSCRIBED } from './play-price-ranges';
 
-export const REFERENCE_DATA_IDS = ['ppp', 'bigmac', 'netflix', 'fallbackExchangeRates', 'exchangeRates', 'appleTiers'] as const;
+export const REFERENCE_DATA_IDS = ['ppp', 'pppImf', 'bigmac', 'netflix', 'fallbackExchangeRates', 'exchangeRates', 'appleTiers', 'priceIncreaseThresholds', 'playPriceRanges'] as const;
 export type ReferenceDataId = (typeof REFERENCE_DATA_IDS)[number];
 
 export interface ReferenceDataInfo {
@@ -40,6 +44,8 @@ export interface ReferenceDataInfo {
 export const DEFAULT_MAX_AGE_DAYS: Record<ReferenceDataId, number> = {
   // PPP factors are annual and published with a lag of a year or more: warn after ~2.5 years
   ppp: 913,
+  // Live IMF WEO PPP (/api/ppp): the IMF publishes each April and October, so an edition over ~8 months old means one was missed
+  pppImf: 240,
   // The Economist publishes the Big Mac index twice a year
   bigmac: 400,
   netflix: 400,
@@ -49,14 +55,39 @@ export const DEFAULT_MAX_AGE_DAYS: Record<ReferenceDataId, number> = {
   exchangeRates: 7,
   // Apple re-prices territories for tax and currency changes several times a year
   appleTiers: 180,
+  // Apple: the thresholds "are subject to change based on changes in tax or foreign exchange rates"
+  priceIncreaseThresholds: 180,
+  // Google re-prices ranges with currency and tax changes; the page is versioned by publication date
+  playPriceRanges: 180,
 };
 
 /** The static tables built into PricingKit, and their dates */
-export const REFERENCE_DATA: Record<Exclude<ReferenceDataId, 'exchangeRates'>, ReferenceDataInfo> = {
+/**
+ * Live PPP sources the web app's /api/ppp reads (not built-in tables, so not
+ * in REFERENCE_DATA; their freshness is judged from each response). Order per
+ * region: IMF WEO, then World Bank, then the static index (ppp-sources.ts).
+ */
+export const LIVE_PPP_SOURCES = {
+  imfWeo: {
+    id: 'pppImf',
+    label: 'PPP (IMF World Economic Outlook, live)',
+    source:
+      'IMF DataMapper API v2, indicator PPPEX "Implied PPP conversion rate" (national currency per international dollar): https://www.imf.org/external/datamapper/api/v2/PPPEX; docs https://www.imf.org/external/datamapper/api/help (checked 2026-12-12)',
+    published: 'twice a year (April and October); includes a current-year estimate',
+  },
+  worldBank: {
+    id: 'ppp',
+    label: 'PPP (World Bank, live)',
+    source: 'World Bank API v2, indicator PA.NUS.PPP (PPP conversion factor, GDP, LCU per international $), most recent non-empty value per country',
+    published: 'yearly, usually 1-2 years behind',
+  },
+} as const;
+
+export const REFERENCE_DATA: Record<Exclude<ReferenceDataId, 'exchangeRates' | 'pppImf'>, ReferenceDataInfo> = {
   ppp: {
     id: 'ppp',
     label: 'PPP index (World Bank PA.NUS.PPP, static)',
-    source: 'src/lib/pricing/indexes/ppp.ts, synced from the World Bank API on 2026-02-01',
+    source: 'src/lib/pricing/indexes/ppp.ts, synced from the World Bank API on 2026-02-01; SL, LR and SO corrected and VE removed on 2026-12-12',
     asOf: '2024-12-31',
     dataYear: 2024,
     caveat: 'the snapshot did not record each country\'s data year; 2024 (the latest year the World Bank published at the sync date) is assumed',
@@ -85,6 +116,19 @@ export const REFERENCE_DATA: Record<Exclude<ReferenceDataId, 'exchangeRates'>, R
     label: 'Apple price tier ladder (static, web previews)',
     source: 'src/lib/apple-connect/price-tier-data.json (scripts/fetch-apple-price-tiers.ts)',
     asOf: PRICE_TIER_DATA_GENERATED_AT,
+  },
+  priceIncreaseThresholds: {
+    id: 'priceIncreaseThresholds',
+    label: 'App Store price increase thresholds (static)',
+    source: 'src/lib/pricing/price-increase.ts APPLE_PRICE_INCREASE_THRESHOLDS (transcribed from Apple\'s page)',
+    asOf: PRICE_INCREASE_RULES_RETRIEVED,
+  },
+  playPriceRanges: {
+    id: 'playPriceRanges',
+    label: 'Google Play price ranges (static)',
+    source: `src/lib/pricing/play-price-ranges.ts PLAY_PRICE_RANGE_ROWS (transcribed from ${PLAY_PRICE_RANGES_SOURCE_URL})`,
+    asOf: PLAY_PRICE_RANGES_TRANSCRIBED,
+    caveat: `transcribed by hand from the version Google dates ${PLAY_PRICE_RANGES_PUBLISHED}`,
   },
 };
 
@@ -127,7 +171,7 @@ export function checkFreshness(
 }
 
 /** The reference data a strategy reads, besides exchange rates */
-export function strategyReferenceData(strategy: string): Array<Exclude<ReferenceDataId, 'exchangeRates' | 'fallbackExchangeRates' | 'appleTiers'>> {
+export function strategyReferenceData(strategy: string): Array<Exclude<ReferenceDataId, 'exchangeRates' | 'pppImf' | 'fallbackExchangeRates' | 'appleTiers' | 'priceIncreaseThresholds' | 'playPriceRanges'>> {
   if (strategy === 'ppp') return ['ppp'];
   if (strategy === 'bigmac') return ['bigmac'];
   if (strategy === 'netflix') return ['netflix'];

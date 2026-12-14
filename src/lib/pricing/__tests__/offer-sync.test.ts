@@ -23,6 +23,8 @@ import {
   type ProductPriceState,
   type StoreOffer,
   type TargetPrice,
+  type BasePriceOp,
+  productKey,
 } from '..';
 import { FakeStore } from './fixtures/fake-store';
 import { RequestBudget } from '@/lib/utils/request-budget';
@@ -218,6 +220,28 @@ describe('planOfferSync', () => {
     const op = result.changeSet.ops[0] as OfferOp;
     expect(op.after!.prices.GB).toEqual(price('GBP', '24.99', 'gb-2499'));
     expect(result.changeSet.skipped).toEqual([expect.objectContaining({ territory: 'GB', reason: 'AMBIGUOUS_STATE', offerKey: 'example_half' })]);
+    expect(result.entries[0].action).toBe('updatePrices');
+    expect(result.manualActions).toEqual([expect.objectContaining({ code: 'RULE_NOT_APPLICABLE', territories: ['GB'] })]);
+  });
+
+  it('an offer with a territory it could not price is not reported in step (PRI-48)', () => {
+    const base = baseState({ GB: { territory: 'GB', currency: 'GBP', current: price('GBP', '49.99', 'gb-4999'), problems: { current: 'two prices' } } });
+    const result = planOfferSync({
+      app,
+      rules: [rule()],
+      products: [productData([offer('apple.promo', 'example_half', { US: ['USD', '29.99', 'us-2999'], GB: ['GBP', '19.99', 'gb-1999'] })], base)],
+      createdAt: '2030-01-01T00:00:00Z',
+    });
+    expect(result.changeSet.ops).toEqual([]);
+    expect(result.changeSet.skipped).toEqual([
+      expect.objectContaining({ territory: 'GB', reason: 'AMBIGUOUS_STATE' }),
+      expect.objectContaining({ territory: 'US', reason: 'ALREADY_AT_TARGET' }),
+    ]);
+    expect(result.entries[0]).toMatchObject({ action: 'manual', manual: { code: 'RULE_NOT_APPLICABLE', territories: ['GB'] } });
+    expect(result.manualActions).toEqual([
+      expect.objectContaining({ code: 'RULE_NOT_APPLICABLE', territories: ['GB'], message: expect.stringMatching(/GB current price can't be read: two prices.*may be out of step/) }),
+    ]);
+    expect(result.changeSet.manualActions).toEqual(result.manualActions);
   });
 
   describe('scheduled base prices', () => {
@@ -459,6 +483,67 @@ describe('undoing a sync run', () => {
     expect(resumed.status).toBe('completed');
     expect(store.writes[0]).toBe('offer:example_half');
     expect(store.state(product).territories.US.current?.amount).toBe('59.99');
+  });
+
+  /**
+   * Give the store a batched write that works like a Google base plan PATCH: read the
+   * product, wait, then write back every territory as read with only its own ops changed.
+   * Records the most writes to one product in flight at once.
+   */
+  function readModifyWrite(store: SyncStore) {
+    const seen = { overlap: 0, inFlight: 0, batches: [] as string[][] };
+    store.batchKey = (op) => productKey(op.target.product);
+    store.applyMany = async (ops: BasePriceOp[]) => {
+      const key = productKey(ops[0].target.product);
+      seen.inFlight++;
+      seen.overlap = Math.max(seen.overlap, seen.inFlight);
+      seen.batches.push(ops.map((op) => op.target.territory).sort());
+      try {
+        const read = structuredClone(store.products.get(key)!);
+        await new Promise((r) => setTimeout(r, 5));
+        for (const op of ops) read.territories[op.target.territory].current = op.after;
+        store.products.set(key, read);
+        store.writes.push(`batch:${ops.map((op) => op.target.territory).sort().join(',')}`);
+        return ops.map(() => ({ response: {} }));
+      } finally {
+        seen.inFlight--;
+      }
+    };
+    return seen;
+  }
+
+  it('batches base reverts that wait for the same offer op into one write per product', async () => {
+    const { store, undo } = await appliedSync();
+    const seen = readModifyWrite(store);
+    const run = await applyChangeSet(undo, { adapter: store, confirm: changeSetHashOf(undo), concurrency: 2 });
+    expect(run.status).toBe('completed');
+    expect(seen.batches).toEqual([['GB', 'US']]);
+    expect(store.state(product).territories.US.current?.amount).toBe('59.99');
+    expect(store.state(product).territories.GB.current?.amount).toBe('49.99');
+  });
+
+  it('never writes one product from two units at once, even when its reverts wait for different offer ops', async () => {
+    const offers = [offer('apple.promo', 'example_half'), offer('apple.promo', 'example_other')];
+    const plan = sync([rule(), rule({ key: 'example_other' })], offers, { base: basePlan() });
+    const store = new SyncStore(baseState(), offers);
+    const applied = await applyChangeSet(plan.changeSet, { adapter: store, confirm: plan.hash });
+    expect(applied.status).toBe('completed');
+    const undo = buildUndoChangeSet(plan.changeSet, applied, { createdAt: '2030-01-02T00:00:00Z' });
+    // Each base revert waits for a different offer revert, so they can't share a batch
+    const offerReverts = undo.ops.filter((op) => op.kind === 'updateOfferPrices').map((op) => op.id);
+    const baseReverts = undo.ops.filter((op) => op.kind === 'setPrice');
+    expect(offerReverts).toHaveLength(2);
+    baseReverts.forEach((op, i) => (op.dependsOn = [offerReverts[i]]));
+    expect(checkChangeSetRules(undo)).toEqual([]);
+
+    const seen = readModifyWrite(store);
+    const run = await applyChangeSet(undo, { adapter: store, confirm: changeSetHashOf(undo), concurrency: 2 });
+    expect(run.status).toBe('completed');
+    expect(seen.batches).toHaveLength(2);
+    expect(seen.overlap).toBe(1);
+    // Neither revert was put back by the other's write
+    expect(store.state(product).territories.US.current?.amount).toBe('59.99');
+    expect(store.state(product).territories.GB.current?.amount).toBe('49.99');
   });
 
   it('dependsOn changes the plan hash, so a reviewer confirms the order too', async () => {

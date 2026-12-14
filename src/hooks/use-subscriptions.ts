@@ -8,6 +8,7 @@ import { useAuthStore } from '@/store/auth-store';
 import { normalizeAppleSubscriptionList } from '@/lib/base-territory';
 import { useStreamingMutation } from './use-streaming-mutation';
 import { apiFetch } from '@/lib/web/client';
+import { toastPlayPriceRangeWarnings } from '@/components/pricing/play-price-range';
 
 const EMPTY_BASES: Record<string, string> = {};
 
@@ -131,7 +132,8 @@ export function useUpdateBasePlanPrices(platformOverride?: 'google' | 'apple') {
 
       return response.json();
     },
-    onSuccess: (_, variables) => {
+    onSuccess: (data, variables) => {
+      if (platform === 'google') toastPlayPriceRangeWarnings(data);
       queryClient.invalidateQueries({ queryKey: ['subscriptions', platform] });
       queryClient.invalidateQueries({
         queryKey: ['subscriptions', platform, variables.productId],
@@ -145,9 +147,10 @@ export function useUpdateBasePlanPrices(platformOverride?: 'google' | 'apple') {
   });
 }
 
-export function useDeleteBasePlanRegionPrice() {
+export function useDeleteBasePlanRegionPrice(platformOverride?: 'google' | 'apple') {
   const queryClient = useQueryClient();
-  const platform = useAuthStore((state) => state.platform);
+  const storePlatform = useAuthStore((state) => state.platform);
+  const platform = platformOverride ?? storePlatform;
 
   return useMutation({
     mutationFn: async ({
@@ -300,10 +303,17 @@ export class AppleSubscriptionUpdateError extends Error {
 
 // Hook to resolve Apple subscription price points in batch (server-side)
 export interface BatchResolvedPricePoints {
-  resolved: Record<string, { pricePointId: string; tierPrice: number }>;
+  /** Closest live price point per territory, with its exact amount and the territory's live currency */
+  resolved: Record<string, { pricePointId: string; tierPrice: number; customerPrice?: string; currency?: string }>;
   skipped: string[];
   /** Why each skipped territory couldn't be resolved */
   skippedReasons?: Record<string, string>;
+  /** CURRENCY_MISMATCH (Apple bills it in another currency than the review) */
+  skippedCodes?: Record<string, string>;
+  /** Resolved territories with a caveat, e.g. whose currency Apple's price points didn't report */
+  warnings?: Record<string, string>;
+  /** CURRENCY_FROM_APPLE_TERRITORY | CURRENCY_FROM_TERRITORY_TABLE | CURRENCY_FROM_REVIEW */
+  warningCodes?: Record<string, string>;
 }
 
 export function useResolveAppleSubscriptionPricePoints() {

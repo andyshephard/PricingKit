@@ -16,7 +16,7 @@ beforeEach(() => {
 });
 
 describe('Google helpers charge every request to the caller budget', () => {
-  it('base plan price edit: read and PATCH', async () => {
+  it('base plan price edit: read, region currencies and PATCH', async () => {
     fetchMock.mockImplementation(async (_c, _p, options) => {
       if (options?.method === 'PATCH') return options.body as never;
       return {
@@ -29,21 +29,22 @@ describe('Google helpers charge every request to the caller budget', () => {
     await updateBasePlanPrices(tokens, 'com.example.app', 'premium', 'monthly', [
       { regionCode: 'GB', price: { currencyCode: 'GBP', units: '5' }, newSubscriberAvailability: true },
     ], { budget });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     for (const call of fetchMock.mock.calls) expect(call[2]?.budget).toBe(budget);
   });
 
-  it('one-time product price edit: read and PATCH', async () => {
+  it('one-time product price edit: read, region currencies and PATCH', async () => {
     fetchMock.mockImplementation(async (_c, _p, options) => {
       if (options?.method === 'PATCH') return options.body as never;
       return {
         productId: 'coins',
+        regionsVersion: { version: '2025/03' },
         purchaseOptions: [{ regionalPricingAndAvailabilityConfigs: [{ regionCode: 'GB', price: { currencyCode: 'GBP', units: '1' } }] }],
       } as never;
     });
     const budget = new RequestBudget();
     await updateInAppProductPrices(tokens, 'com.example.app', 'coins', { GB: { currencyCode: 'GBP', units: '2' } }, undefined, { budget });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     for (const call of fetchMock.mock.calls) expect(call[2]?.budget).toBe(budget);
   });
 });

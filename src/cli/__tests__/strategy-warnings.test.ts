@@ -1,6 +1,6 @@
-// Strategy targets pass the strategy's own warnings (e.g. a minimum price
-// not enforced) into the plan. The built-in data has no territory that
-// triggers one, so calculateRegionalPrice is wrapped to add a warning.
+// Strategy targets pass the strategy's own warnings (e.g. a suspect index
+// figure) into the plan. The built-in data has no territory that triggers
+// one for this spec, so calculateRegionalPrice is wrapped to add a warning.
 import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('@/lib/pricing/strategies', async (importOriginal) => {
@@ -9,7 +9,7 @@ vi.mock('@/lib/pricing/strategies', async (importOriginal) => {
     ...actual,
     calculateRegionalPrice: (...args: Parameters<typeof actual.calculateRegionalPrice>) => {
       const price = actual.calculateRegionalPrice(...args);
-      return args[1] === 'GB' || args[1] === 'US' ? { ...price, warnings: ['Minimum price not enforced: no exchange rate for XXX'] } : price;
+      return args[1] === 'GB' || args[1] === 'US' ? { ...price, warnings: ['Check this price (test note)'] } : price;
     },
   };
 });
@@ -31,8 +31,8 @@ const entry: PricingSpecProduct = { product, targets: { type: 'strategy', strate
 describe('strategy warnings', () => {
   it('specTargets returns them per territory', () => {
     expect(specTargets(entry, state).warnings).toEqual([
-      { territory: 'GB', message: 'Minimum price not enforced: no exchange rate for XXX' },
-      { territory: 'US', message: 'Minimum price not enforced: no exchange rate for XXX' },
+      { territory: 'GB', message: 'Check this price (test note)' },
+      { territory: 'US', message: 'Check this price (test note)' },
     ]);
   });
 
@@ -53,10 +53,12 @@ describe('strategy warnings', () => {
     );
     expect(changeSet.ops.map((op) => (op as { target: { territory: string } }).target.territory)).toEqual(['US']);
     expect(changeSet.warnings).toEqual([
-      { opId: '-', message: 'google:subscription:pro/annual GB (no change): Minimum price not enforced: no exchange rate for XXX' },
-      { opId: changeSet.ops[0].id, message: 'US: Minimum price not enforced: no exchange rate for XXX' },
+      { opId: '-', message: 'google:subscription:pro/annual GB (no change): Check this price (test note)' },
+      { opId: changeSet.ops[0].id, message: 'US: Check this price (test note)' },
       // The built-in fallback exchange rates are years old by 2030
       { opId: '-', message: expect.stringMatching(/^Reference data: Fallback exchange rates \(static\): as of 2026-02-01, \d+ days old \(older than 45 days; refresh it\)$/) },
+      // and so is the Google Play price range table the US price was checked against
+      { opId: '-', message: expect.stringMatching(/^Reference data: Google Play price ranges \(static\): as of 2026-12-14, \d+ days old \(older than 180 days; refresh it\)/) },
     ]);
   });
 });

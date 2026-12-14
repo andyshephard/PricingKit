@@ -3,6 +3,7 @@ import { useAuthStore } from '@/store/auth-store';
 import type { Subscription, RegionalBasePlanConfig } from '@/lib/google-play/types';
 import type { NormalizedAppleSubscription } from '@/lib/apple-connect/types';
 import { apiFetch } from '@/lib/web/client';
+import { toastPlayPriceRangeWarnings } from '@/components/pricing/play-price-range';
 
 // Unified subscription type that works for both platforms
 export interface PlatformSubscription {
@@ -185,7 +186,8 @@ export function useUpdatePlatformSubscriptionPrices() {
 
       return response.json();
     },
-    onSuccess: (_, variables) => {
+    onSuccess: (data, variables) => {
+      if (platform === 'google') toastPlayPriceRangeWarnings(data);
       queryClient.invalidateQueries({ queryKey: ['platform-subscriptions', platform] });
       queryClient.invalidateQueries({
         queryKey: ['platform-subscriptions', platform, variables.productId],

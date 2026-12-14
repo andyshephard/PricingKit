@@ -116,6 +116,27 @@ describe('plan --workspace', () => {
     expect(new Set(requests.filter((q) => q.endpoint.includes(A)).map((q) => q.app))).toEqual(new Set([`apple:${MAIN}`]));
   });
 
+  it('exits 1 when the planned parity is NOT CHECKED and no plan changes anything, 2 for a gap or when plans have ops', async () => {
+    const apps = workspace().apps.slice(0, 2);
+    const { target: _target, ...noTarget } = parity;
+    const unchecked = await planWorkspace(workspace({ apps, parity: [{ ...noTarget, territories: ['JP'] }] }));
+    expect(unchecked.stderr).not.toMatch(/error/);
+    expect(unchecked.stdout).toMatch(/Parity \(prices once the plans are applied\): NOT CHECKED/);
+    expect(parseWorkspacePlan(read('pricingkit-plans/workspace-plan.json')).plans).toEqual([]);
+    expect(unchecked.code).toBe(1);
+
+    const gap = await planWorkspace(workspace({ apps, parity: [noTarget] }), ['--force']);
+    expect(gap.stdout).toMatch(/Parity \(prices once the plans are applied\): GAPS/);
+    expect(gap.code).toBe(2);
+
+    // Plans with ops win over an unchecked parity: still 2
+    const withOps = await planWorkspace(workspace({ parity: [{ ...parity, territories: ['JP'] }] }), ['--force']);
+    expect(withOps.stdout).toMatch(/Parity \(prices once the plans are applied\): NOT CHECKED/);
+    expect(parseWorkspacePlan(read('pricingkit-plans/workspace-plan.json')).plans.some((p) => p.ops > 0)).toBe(true);
+    expect(withOps.code).toBe(2);
+    expect(storeWrites()).toEqual([]);
+  });
+
   it("refuses a product that belongs to another app before reading its prices", async () => {
     const ws = workspace();
     ws.apps[2] = { id: 'other', app: { bundleId: OTHER }, products: [{ product: { platform: 'apple', type: 'subscription', id: A }, targets: { type: 'fixed', prices: { US: '54.99' } } }] };
@@ -235,9 +256,9 @@ describe('diff, apply and undo --workspace-plan', () => {
     expect(refused.stderr).toMatch(/ios\.run\.json, android\.run\.json, other\.run\.json/);
     const replanned = await planWorkspace(changed, ['--force']);
     expect(replanned.code).toBe(2);
-    expect(replanned.stdout).toMatch(/Moved aside the run logs and undo plans of the earlier plans .*other\.run\.json -> other\.run\.json\.stale-20300101000000/);
+    expect(replanned.stdout).toMatch(/Moved aside the earlier plans with their run logs and undo plans .*other\.run\.json -> other\.stale-20300101000000\.run\.json/);
     expect(existsSync(join(tmp.dir, 'pricingkit-plans', 'other.run.json'))).toBe(false);
-    expect(existsSync(join(tmp.dir, 'pricingkit-plans', 'other.run.json.stale-20300101000000'))).toBe(true);
+    expect(existsSync(join(tmp.dir, 'pricingkit-plans', 'other.stale-20300101000000.run.json'))).toBe(true);
     const second = parseWorkspacePlan(read('pricingkit-plans/workspace-plan.json'));
 
     const resumed = await run(['apply', '--workspace-plan', 'pricingkit-plans/workspace-plan.json', '--confirm', second.hash, '--allow-base-prices', '--resume-runs'], { env, cwd: tmp.dir });
@@ -249,8 +270,8 @@ describe('diff, apply and undo --workspace-plan', () => {
     const third = await planWorkspace(workspace(), ['--force']);
     expect(third.code).toBe(2);
     // The second run's log (a different plan for the same file) was moved aside under a free name
-    expect(third.stdout).toContain('other.run.json -> other.run.json.stale-20300101000000-2');
-    write('pricingkit-plans/other.run.json', read('pricingkit-plans/other.run.json.stale-20300101000000-2'));
+    expect(third.stdout).toContain('other.run.json -> other.stale-20300101000000-2.run.json');
+    write('pricingkit-plans/other.run.json', read('pricingkit-plans/other.stale-20300101000000-2.run.json'));
     const index = parseWorkspacePlan(read('pricingkit-plans/workspace-plan.json'));
     const before = requests.length;
     const mixed = await run(['apply', '--workspace-plan', 'pricingkit-plans/workspace-plan.json', '--confirm', index.hash, '--allow-base-prices', '--resume-runs', '--json'], { env, cwd: tmp.dir });
@@ -258,6 +279,39 @@ describe('diff, apply and undo --workspace-plan', () => {
     expect(JSON.parse(mixed.stdout).error).toMatchObject({ code: 'INVALID_RUN', message: expect.stringMatching(/other\.run\.json is the run log of a different plan than other\.json/) });
     expect(requests.length).toBe(before);
     expect(store.subs.get(C)!.base).toEqual({ USA: '9.99' });
+  });
+
+  it('keeps an applied run undoable after plan --workspace --force: the plan moves aside with its log', async () => {
+    const first = await planned();
+    const firstOther = read('pricingkit-plans/other.json');
+    const firstIndex = read('pricingkit-plans/workspace-plan.json');
+    expect((await run(['apply', '--workspace-plan', 'pricingkit-plans/workspace-plan.json', '--confirm', first.hash, '--allow-base-prices'], { env, cwd: tmp.dir })).code).toBe(0);
+    expect(store.subs.get(C)!.base).toEqual({ USA: '10.99' });
+    const changed = workspace();
+    changed.apps[2] = { id: 'other', app: { bundleId: OTHER }, products: [{ product: { platform: 'apple', type: 'subscription', id: C }, targets: { type: 'fixed', prices: { US: '9.99' } } }] };
+    const replanned = await planWorkspace(changed, ['--force']);
+    expect(replanned.code).toBe(2);
+    // The plan the moved-aside log belongs to is kept next to it, byte for byte, and so is the index naming it
+    expect(read('pricingkit-plans/other.stale-20300101000000.json')).toBe(firstOther);
+    expect(read('pricingkit-plans/workspace-plan.stale-20300101000000.json')).toBe(firstIndex);
+    expect(replanned.stdout).toContain(
+      'To undo the run of pricingkit-plans/other.stale-20300101000000.json: pricingkit undo pricingkit-plans/other.stale-20300101000000.json pricingkit-plans/other.stale-20300101000000.run.json'
+    );
+    const undo = await run(['undo', 'pricingkit-plans/other.stale-20300101000000.json', 'pricingkit-plans/other.stale-20300101000000.run.json', '--json'], { env: {}, cwd: tmp.dir });
+    expect(undo.code).toBe(2);
+    expect(existsSync(join(tmp.dir, 'pricingkit-plans', 'other.stale-20300101000000.undo.json'))).toBe(true);
+    const undoPlan = parseChangeSet(read('pricingkit-plans/other.stale-20300101000000.undo.json'));
+    const undoHash = changeSetHash(undoPlan);
+    expect((await run(['apply', 'pricingkit-plans/other.stale-20300101000000.undo.json', '--confirm', undoHash, '--allow-base-prices'], { env, cwd: tmp.dir })).code).toBe(0);
+    expect(store.subs.get(C)!.base).toEqual({ USA: '9.99' });
+  });
+
+  it('plan --workspace --force leaves plans without run logs in place (overwritten) and moves nothing', async () => {
+    await planned();
+    const again = await planWorkspace(workspace(), ['--force']);
+    expect(again.code).toBe(2);
+    expect(again.stdout).not.toMatch(/Moved aside/);
+    expect(existsSync(join(tmp.dir, 'pricingkit-plans', 'workspace-plan.stale-20300101000000.json'))).toBe(false);
   });
 
   it('undo writes its index next to the input, never over it', async () => {

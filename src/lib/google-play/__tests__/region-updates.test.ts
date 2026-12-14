@@ -13,7 +13,6 @@ import {
 import {
   updateInAppProductPrices,
   deleteRegionPrice,
-  FALLBACK_PRODUCT_REGIONS_VERSION,
 } from '../products';
 
 const fetchMock = vi.mocked(googlePlayFetch);
@@ -163,10 +162,19 @@ describe('updateBasePlanPrices', () => {
     expect(patchCall().query['regionsVersion.version']).toBe('2025/10');
   });
 
-  it('sends the regions version it is given (a reviewed plan records one), without asking Play', async () => {
+  it('sends the regions version it is given (a reviewed plan records one)', async () => {
     serve(subscriptionFixture({ regionsVersion: undefined }));
     await updateBasePlanPrices(tokens, 'com.example.app', 'premium', 'monthly', [{ regionCode: 'JP', price: { currencyCode: 'JPY', units: '1500' } }], {}, { regionsVersion: '2024/02' });
     expect(patchCall().query['regionsVersion.version']).toBe('2024/02');
+  });
+
+  it('asks Play nothing more when the caller passes its live regions', async () => {
+    serve(subscriptionFixture({ regionsVersion: undefined }));
+    await updateBasePlanPrices(tokens, 'com.example.app', 'premium', 'monthly', [{ regionCode: 'JP', price: { currencyCode: 'JPY', units: '1500' } }], {}, {
+      regionsVersion: '2025/03',
+      liveRegions: { version: '2025/03', currencies: { US: 'USD', DE: 'EUR', JP: 'JPY' } },
+    });
+    expect(patchCall().query['regionsVersion.version']).toBe('2025/03');
     expect(fetchMock.mock.calls.some((c) => String(c[1]).endsWith(':convertRegionPrices'))).toBe(false);
   });
 
@@ -291,12 +299,23 @@ describe('updateInAppProductPrices', () => {
     expect(inr.price).toEqual({ currencyCode: 'INR', nanos: 500000000 });
   });
 
-  it('falls back to the fallback regionsVersion only when the product has none', async () => {
-    serve(productFixture({ regionsVersion: undefined }));
+  it("sends Play's current regions version when the product has none (no hard-coded fallback)", async () => {
+    const resource = JSON.stringify(productFixture({ regionsVersion: undefined }));
+    fetchMock.mockImplementation(async (_creds, path, options) => {
+      if (options?.method === 'PATCH') return options.body as never;
+      if (path.endsWith('/pricing:convertRegionPrices')) return { regionVersion: { version: '2025/03' }, convertedRegionPrices: {} } as never;
+      return JSON.parse(resource);
+    });
     await updateInAppProductPrices(tokens, 'com.example.app', 'coins_100', {
       US: { currencyCode: 'USD', units: '2' },
     });
-    expect(patchCall().query['regionsVersion.version']).toBe(FALLBACK_PRODUCT_REGIONS_VERSION);
+    expect(patchCall().query['regionsVersion.version']).toBe('2025/03');
+  });
+
+  it('refuses, sending nothing, when neither the product nor Play has a regions version', async () => {
+    serve(productFixture({ regionsVersion: undefined }));
+    await expect(updateInAppProductPrices(tokens, 'com.example.app', 'coins_100', { US: { currencyCode: 'USD', units: '2' } })).rejects.toMatchObject({ code: 'NO_REGIONS_VERSION' });
+    expect(fetchMock.mock.calls.some((c) => (c as Call)[2]?.method === 'PATCH')).toBe(false);
   });
 });
 

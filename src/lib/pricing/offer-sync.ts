@@ -364,7 +364,7 @@ function skipReason(row: OfferPreviewRow): PlanSkip['reason'] {
   if (codes.includes('NO_CURRENT_PRICE')) return 'NOT_CONFIGURED';
   if (codes.includes('CURRENT_PRICE_UNREADABLE')) return 'AMBIGUOUS_STATE';
   if (codes.includes('CURRENCY_MISMATCH')) return 'CURRENCY_MISMATCH';
-  if (codes.includes('NO_PRICE_POINT') || codes.includes('NO_PRICE_LADDER')) return 'UNRESOLVED_PRICE_POINT';
+  if (codes.includes('NO_PRICE_LADDER')) return 'UNRESOLVED_PRICE_POINT';
   return 'INVALID_TARGET';
 }
 
@@ -498,11 +498,13 @@ export function planOfferSync(input: PlanOfferSyncInput): OfferSyncPlan {
     entry.derivation = derivation;
 
     const derived: Record<string, OfferTerritoryPrice> = {};
+    const unchecked: { territory: string; detail: string }[] = [];
     for (const row of derivation.rows) {
       for (const f of row.flags) if (f.severity === 'warning') entry.warnings.push(`${row.territory}: ${f.message}`);
       if (!row.ok || row.snappedPrice === null || !row.pricePointId) {
         const detail = row.flags.filter((f) => f.severity === 'error').map((f) => f.message).join('; ') || `${row.snappedPrice} ${row.currency} has no price point ID`;
         skipped.push({ product: rule.product, territory: row.territory, offerKey: rule.key, reason: row.ok ? 'UNRESOLVED_PRICE_POINT' : skipReason(row), detail: `${detail} (the offer keeps its current price here)` });
+        unchecked.push({ territory: row.territory, detail });
         continue;
       }
       derived[row.territory] = {
@@ -526,6 +528,16 @@ export function planOfferSync(input: PlanOfferSyncInput): OfferSyncPlan {
       const dates = [...new Set(scheduledOps.map((op) => op.after!.startDate!))].sort();
       entry.warnings.push(
         `Priced against base prices scheduled from ${listOf(dates, 3)} (${listOf(scheduledOps.map((op) => op.target.territory).sort())}). The offer's new prices apply as soon as this plan is applied, before the base prices change.`
+      );
+    }
+
+    // Territories the rule couldn't price were never compared with it: never "in step" (PRI-48)
+    if (unchecked.length > 0) {
+      const territories = unchecked.map((u) => u.territory).sort();
+      manual(
+        'RULE_NOT_APPLICABLE',
+        `The rule couldn't price ${territories.length} ${territories.length === 1 ? 'territory' : 'territories'} of the ${label} "${rule.key}" (${listOf(unchecked.map((u) => u.detail), 3)}). They keep their current offer price and weren't checked against the rule, so they may be out of step. Fix them (or leave them out of the rule's territories) and sync again.`,
+        territories
       );
     }
 

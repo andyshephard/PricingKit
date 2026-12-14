@@ -72,6 +72,17 @@ describe('parseWorkspace', () => {
     expect(() => parseWorkspace(ws())).not.toThrow();
   });
 
+  it('refuses the app id "workspace-plan": its plan file would be the workspace plan index', () => {
+    const named = (id: string) => {
+      const w = ws();
+      w.apps[2] = { id, app: IOS2, rules: 'r.json' } as never;
+      return w;
+    };
+    const reserved = issues(named('workspace-plan'));
+    expect(reserved).toEqual(['apps.2.id: "workspace-plan" is reserved for the workspace plan index (workspace-plan.json); choose another id']);
+    expect(() => parseWorkspace(named('workspace-plans'))).not.toThrow();
+  });
+
   it('checks paths stay inside the workspace and name spec files', () => {
     const bad = (spec: string) => issues({ ...ws(), apps: [{ id: 'ios', app: IOS, spec }] });
     expect(bad('../outside.json')[0]).toMatch(/stay inside the workspace/);
@@ -170,7 +181,8 @@ describe('per-product base territory', () => {
   it("checks custom multipliers and CPI against the product's base territory", () => {
     const custom = { type: 'strategy', strategy: 'custom', base: { amount: '10' }, multipliers: { IN: '0.4' }, territories: ['GB', 'IN'] };
     expect(() => parsePricingSpec(spec([{ product: subA, baseTerritory: 'GB', targets: custom }]))).not.toThrow();
-    expect(() => parsePricingSpec(spec([{ product: subA, baseTerritory: 'US', targets: custom }]))).toThrow(/no multiplier for GB/);
+    // GB missing from the table is filled from PPP at plan time, not refused
+    expect(() => parsePricingSpec(spec([{ product: subA, baseTerritory: 'US', targets: custom }]))).not.toThrow();
     const inflate = { type: 'strategy', strategy: 'ppp', base: { amount: '10' }, pppStaleness: { mode: 'inflate', cpi: { GB: '1.2' } } };
     expect(() => parsePricingSpec(spec([{ product: subA, baseTerritory: 'US', targets: inflate }]))).toThrow(/needs cpi for the base territory US/);
   });

@@ -4,42 +4,32 @@ import type { DynamicPPPData, DynamicExchangeRates } from '../../strategies';
 
 /**
  * PPP factor (LCU per int'l $) and ppp-vs-market multiplier for each region.
- * pppMultiplier in the new semantics = PPP_Factor / Market_Rate (clamped 0.1..2.0).
+ * pppMultiplier in the new semantics = PPP_Factor / Market_Rate, used as it is (never clamped).
  */
 export const TEST_PPP_DATA: DynamicPPPData = {
   US: {
     pppMultiplier: 1.0,
     pppConversionFactor: 1.0,
-    minPrice: 0.99,
-    suggestedRounding: 0.99,
     source: 'world-bank',
   },
   DE: {
     pppMultiplier: 0.7053 / 0.851,
     pppConversionFactor: 0.7053,
-    minPrice: 0.99,
-    suggestedRounding: 0.99,
     source: 'world-bank',
   },
   GB: {
     pppMultiplier: 0.6698 / 0.735,
     pppConversionFactor: 0.6698,
-    minPrice: 0.79,
-    suggestedRounding: 0.99,
     source: 'world-bank',
   },
   TR: {
     pppMultiplier: 15.1551 / 45.2557,
     pppConversionFactor: 15.1551,
-    minPrice: 0.99,
-    suggestedRounding: 0.99,
     source: 'world-bank',
   },
   IN: {
     pppMultiplier: 20.4220 / 94.668,
     pppConversionFactor: 20.4220,
-    minPrice: 0.99,
-    suggestedRounding: 0.99,
     source: 'world-bank',
   },
   AR: {
@@ -47,15 +37,11 @@ export const TEST_PPP_DATA: DynamicPPPData = {
     // when billing in USD (pppPriceInUsd > baseUsdPrice).
     pppMultiplier: 0.5,
     pppConversionFactor: 400,
-    minPrice: 0.99,
-    suggestedRounding: 0.99,
     source: 'world-bank',
   },
   JP: {
     pppMultiplier: 95.0 / 156.31,
     pppConversionFactor: 95.0,
-    minPrice: 99,
-    suggestedRounding: 0,
     source: 'world-bank',
   },
 };

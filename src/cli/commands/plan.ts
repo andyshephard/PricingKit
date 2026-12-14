@@ -30,11 +30,17 @@ import {
   type ProductRef,
   checkFreshness,
   DEFAULT_MAX_AGE_DAYS,
-  priceChangeNotes,
+  priceChangeNotesWithData,
+  type PriceChangeReferenceData,
   REFERENCE_DATA,
+  checkPlayPriceRange,
+  deviationRatio,
+  subtractDecimal,
   strategyReferenceData,
   type FreshnessEntry,
   type PriceNoteProductInput,
+  currencyChanges,
+  describeCurrencyChange,
 } from '@/lib/pricing';
 import { appSelection, sameApp, stringFlag } from '../args';
 import { appleAdapter, playAdapter, readOnly, writeOutputFile, type CommandContext, type CommandResult, type PriceReader } from '../context';
@@ -63,16 +69,24 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
   const products: Parameters<typeof buildChangeSet>[0]['products'] = [];
   const unresolvedSkips: PlanSkip[] = [];
   const strategyWarnings: Array<{ product: ProductRef; territory: string; message: string }> = [];
+  const filledWarnings: string[] = [];
   const states: ProductPriceState[] = [];
   const noteInputs: PriceNoteProductInput[] = [];
   const now = new Date(createdAt);
+  let checkedPlayRanges = false;
 
   for (const entry of spec.products) {
     const state = await reader.fetchState(entry.product);
     states.push(state);
-    const { targets: raw, skipped, warnings } = specTargets(entry, state, { now });
+    const { targets: raw, skipped, warnings, filled } = specTargets(entry, state, { now });
     unresolvedSkips.push(...skipped);
     for (const w of warnings ?? []) strategyWarnings.push({ product: entry.product, ...w });
+    if (filled && entry.targets.type === 'strategy') {
+      const list = Object.entries(filled).map(([territory, m]) => `${territory} ${m}`).join(', ');
+      filledWarnings.push(
+        `${productKey(entry.product)}: no multiplier in the custom table for ${Object.keys(filled).join(', ')}; priced with their PPP multiplier relative to ${entry.targets.base.territory} (static index), in table units: ${list}`
+      );
+    }
 
     const measure = entry.measure ?? 'customerPrice';
     const resolveOptions = {
@@ -85,13 +99,37 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
       unresolvedSkips.push({ product: entry.product, territory, reason: 'UNRESOLVED_PRICE_POINT', detail: reason });
     }
     const targets: Record<string, TargetPrice> = {};
-    for (const [territory, price] of Object.entries(resolved.resolved)) {
+    if (entry.product.platform === 'google' && Object.keys(resolved.resolved).length > 0) checkedPlayRanges = true;
+    for (const [territory, snapped] of Object.entries(resolved.resolved)) {
+      let price = snapped;
+      let raisedToMinimum = false;
+      // Google Play's published range: below the minimum, the price is raised to it; above the maximum it stays. Both warn.
+      if (entry.product.platform === 'google') {
+        const range = checkPlayPriceRange(territory, price.currency, price.amount);
+        if (range.status === 'raised') {
+          raisedToMinimum = true;
+          // Play's tax and the estimated proceeds were for the lower price: drop them rather than show wrong figures
+          const { tax: _tax, proceeds: _proceeds, ...rest } = price;
+          price = {
+            ...rest,
+            amount: range.amount,
+            ...(price.measure === 'proceeds' ? {} : { deviation: subtractDecimal(range.amount, price.target), deviationRatio: deviationRatio(price.target, range.amount) }),
+          };
+          resolved.resolved[territory] = price;
+        }
+        if (range.status === 'raised' || range.status === 'aboveMaximum') {
+          strategyWarnings.push({ product: entry.product, territory, message: range.message.slice(`${territory}: `.length) });
+        }
+      }
+      // A raised proceeds target: the deviation was measured on the lower price's estimated proceeds, so give none
       const note =
-        price.measure === 'proceeds'
-          ? `target proceeds ${price.target} ${price.currency}, proceeds ${price.proceeds ?? '?'}${price.proceedsEstimated ? ' (estimated)' : ''} at price ${price.amount} (${price.deviation}, ${price.deviationRatio})`
-          : price.deviation !== '0'
-            ? `target ${price.target} ${price.currency}, snapped by ${price.deviation} (${price.deviationRatio})`
-            : undefined;
+        price.measure === 'proceeds' && raisedToMinimum
+          ? `target proceeds ${price.target} ${price.currency}, price raised to Google Play's minimum ${price.amount}; proceeds not estimated`
+          : price.measure === 'proceeds'
+            ? `target proceeds ${price.target} ${price.currency}, proceeds ${price.proceeds ?? '?'}${price.proceedsEstimated ? ' (estimated)' : ''} at price ${price.amount} (${price.deviation}, ${price.deviationRatio})`
+            : price.deviation !== '0'
+              ? `target ${price.target} ${price.currency}, snapped by ${price.deviation} (${price.deviationRatio})`
+              : undefined;
       targets[territory] = {
         currency: price.currency,
         amount: price.amount,
@@ -133,7 +171,7 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
 
   const changeSet = buildChangeSet({ app: spec.app, ...(spec.description ? { description: spec.description } : {}), products, createdAt });
   const skipped = [...(changeSet.skipped ?? []), ...unresolvedSkips];
-  // Strategy notes (e.g. a minimum price not enforced) go on the op they concern, or on "-" when that territory needs no change
+  // Strategy notes (e.g. a suspect index figure) go on the op they concern, or on "-" when that territory needs no change
   const warnings = [
     ...(changeSet.warnings ?? []),
     ...strategyWarnings.map((w) => {
@@ -141,8 +179,23 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
       return op ? { opId: op.id, message: `${w.territory}: ${w.message}` } : { opId: '-', message: `${productKey(w.product)} ${w.territory} (no change): ${w.message}` };
     }),
   ];
-  const priceChanges = priceChangeNotes(basePriceOps(changeSet), noteInputs, createdAt);
-  const dataFreshness = specFreshness(spec, states, now);
+  for (const message of filledWarnings) warnings.push({ opId: '-', message });
+  // Territories the store moved to a new billing currency: the op (if any) already says so; name the others
+  for (const state of states) {
+    for (const change of currencyChanges(state)) {
+      const covered = basePriceOps(changeSet).some((o) => o.kind === 'setPrice' && o.target.territory === change.territory && productKey(o.target.product) === productKey(state.product));
+      if (!covered) {
+        warnings.push({
+          opId: '-',
+          message: `${productKey(state.product)} ${describeCurrencyChange(change)}. No price in ${change.to} is planned for it, and the store refuses other edits to this product until it has one: add a target for ${change.territory} (fixed with "currency": "${change.to}", or a strategy).`,
+        });
+      }
+    }
+  }
+  const { notes: priceChanges, referenceData: noteData } = priceChangeNotesWithData(basePriceOps(changeSet), noteInputs, createdAt);
+  // A custom table's PPP fills read the static PPP index: record its age (only then, so a full table can't trip refuseStale)
+  const extraData: Array<PriceChangeReferenceData | 'playPriceRanges' | 'ppp'> = [...noteData, ...(checkedPlayRanges ? (['playPriceRanges'] as const) : []), ...(filledWarnings.length > 0 ? (['ppp'] as const) : [])];
+  const dataFreshness = specFreshness(spec, states, now, extraData);
   for (const f of dataFreshness) if (f.stale) warnings.push({ opId: '-', message: `Reference data: ${f.message}` });
   return {
     changeSet: {
@@ -156,8 +209,13 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
   };
 }
 
-/** The reference data a spec's strategy targets read, with their ages */
-export function specFreshness(spec: PricingSpec, states: ProductPriceState[], now: Date): FreshnessEntry[] {
+/**
+ * The reference data a spec's strategy targets read, and the data the
+ * existing-subscriber notes rest on (`noteData`: the App Store threshold
+ * table, fallback rates for Play's migration check), plus Google Play's price
+ * ranges when Play prices were checked against them, with their ages
+ */
+export function specFreshness(spec: PricingSpec, states: ProductPriceState[], now: Date, noteData: Array<PriceChangeReferenceData | 'playPriceRanges' | 'ppp'> = []): FreshnessEntry[] {
   const maxAge = spec.freshness?.maxAgeDays ?? {};
   const entries = new Map<string, FreshnessEntry>();
   const add = (info: Parameters<typeof checkFreshness>[0]) => {
@@ -173,6 +231,7 @@ export function specFreshness(spec: PricingSpec, states: ProductPriceState[], no
     if (t.base.currency && t.base.currency !== 'USD') currencies.add(t.base.currency);
     if ([...currencies].some((c) => !t.exchangeRates?.[c])) add(REFERENCE_DATA.fallbackExchangeRates);
   });
+  for (const id of noteData) add(REFERENCE_DATA[id]);
   return [...entries.values()];
 }
 

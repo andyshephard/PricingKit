@@ -140,11 +140,15 @@ export interface PlanSkip {
  * OFFER_NOT_FOUND     - the rules file names an offer the product doesn't have (sync never creates offers)
  * OFFER_UNREADABLE    - the offer can't be read unambiguously (two offers share the key, a price without
  *                       a price point, an unknown mode or duration)
- * RULE_NOT_APPLICABLE - the rule can't price this offer (a free trial, weeks against months, ...)
+ * RULE_NOT_APPLICABLE - the rule can't price this offer (a free trial, weeks against months, ...), or
+ *                       some of its territories (`territories`: no readable base price, another
+ *                       currency, no price point); those weren't checked, so the offer isn't "in step"
  * BASE_SCHEDULED      - the plan schedules the base price change for a later date; held by default
  *                       because offer prices change as soon as they are applied
+ * REGION_CURRENCY_CHANGED - Play: the offer prices a region in a currency Play no longer bills it in
+ *                       (a patch sends every region, so Play would refuse it)
  */
-export const MANUAL_ACTION_CODES = ['PRICES_IMMUTABLE', 'OFFER_NOT_FOUND', 'OFFER_UNREADABLE', 'RULE_NOT_APPLICABLE', 'BASE_SCHEDULED'] as const;
+export const MANUAL_ACTION_CODES = ['PRICES_IMMUTABLE', 'OFFER_NOT_FOUND', 'OFFER_UNREADABLE', 'RULE_NOT_APPLICABLE', 'BASE_SCHEDULED', 'REGION_CURRENCY_CHANGED'] as const;
 export type ManualActionCode = (typeof MANUAL_ACTION_CODES)[number];
 
 /** An offer the planner looked at but can't change itself, and what to do instead */
@@ -403,7 +407,8 @@ export function checkChangeSetRules(changeSet: ChangeSet): string[] {
     if (base.platform === 'apple' && product.type !== 'subscription') {
       problems.push(`${where}: Apple in-app purchase prices aren't supported by the plan executor yet`);
     }
-    if (base.before && base.after && base.before.currency !== base.after.currency) {
+    // Only a Google Play price set may change currency: the store moved the region to a new billing currency
+    if (base.before && base.after && base.before.currency !== base.after.currency && !(base.platform === 'google' && base.kind === 'setPrice')) {
       problems.push(`${where}: before and after currencies differ`);
     }
     const expectedKey = computeIdempotencyKey(base);

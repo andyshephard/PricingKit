@@ -7,8 +7,8 @@
 // is only allowed under `next dev`, where React's dev tooling needs it.
 //
 // connect-src: the browser mints Google access tokens itself (Google's token
-// endpoint; the service account key never leaves the browser) and tests a
-// user's own Open Exchange Rates key directly. App Store Connect has no CORS,
+// endpoint; the service account key never leaves the browser). Nothing else:
+// exchange rates come from this server. App Store Connect has no CORS,
 // so Apple calls go through this server with a browser-signed token.
 
 export function contentSecurityPolicy(dev: boolean): string {
@@ -18,7 +18,7 @@ export function contentSecurityPolicy(dev: boolean): string {
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https://cdn.buymeacoffee.com",
     "font-src 'self' data:",
-    "connect-src 'self' https://oauth2.googleapis.com https://openexchangerates.org",
+    "connect-src 'self' https://oauth2.googleapis.com",
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",

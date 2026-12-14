@@ -27,6 +27,8 @@ const TERRITORIES: Record<string, { alpha3: string; currency: string; ladder: st
   US: { alpha3: 'USA', currency: 'USD', ladder: ['19.99', '24.99', '29.99', '34.99'] },
   GB: { alpha3: 'GBR', currency: 'GBP', ladder: ['19.99', '24.99', '26.99', '29.99'] },
   DE: { alpha3: 'DEU', currency: 'EUR', ladder: ['19.99', '27.99', '29.99', '31.99'] },
+  // Bulgaria bills in EUR in this fake's live data; PricingKit's built-in table (territories.ts) still says BGN
+  BG: { alpha3: 'BGR', currency: 'EUR', ladder: ['9.99', '10.99', '11.99'] },
 };
 
 export type Call = { method: string; endpoint: string; options: Record<string, unknown> };
@@ -44,6 +46,8 @@ export class FakeAppleServer {
   dropPointRelationship = new Set<string>();
   /** Fail every DELETE with this status */
   failDelete?: number;
+  /** Answer a successful POST /subscriptionPrices without `data.id` */
+  omitCreatedId = false;
 
   constructor() {
     for (const [, t] of Object.entries(TERRITORIES)) {
@@ -140,7 +144,7 @@ export class FakeAppleServer {
       const id = b64({ s: SUB_ID, c: alpha2, n: ++this.counter });
       this.prices.unshift({ id, alpha2, pricePointId: body.data.relationships.subscriptionPricePoint.data.id, startDate });
       if (ghost) throw new AppleApiError(ghost, 'UNEXPECTED_ERROR', 'Server error', 'Gateway timeout after the create');
-      return { data: { id, type: 'subscriptionPrices' } };
+      return { data: this.omitCreatedId ? { type: 'subscriptionPrices' } : { id, type: 'subscriptionPrices' } };
     }
 
     if (method === 'DELETE' && endpoint.startsWith('/subscriptionPrices/')) {

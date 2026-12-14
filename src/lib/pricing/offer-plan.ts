@@ -157,7 +157,9 @@ export type OfferRefusalCode =
   | 'UNSUPPORTED_PRICING'
   | 'NO_PRICES'
   /** Play: the spec leaves out a tag the offer has, without play.allowTagRemoval */
-  | 'TAG_REMOVAL';
+  | 'TAG_REMOVAL'
+  /** Play: the offer keeps a region priced in a currency Play no longer bills it in */
+  | 'REGION_CURRENCY_CHANGED';
 
 export interface OfferPlanEntry {
   product: ProductRef;
@@ -201,6 +203,8 @@ export interface PlanOffersInput {
 interface Derived {
   prices: Record<string, OfferTerritoryPrice>;
   skipped: PlanSkip[];
+  /** Warnings on territories that are priced (e.g. the nearest price point used), "<territory>: <message>" */
+  warnings?: string[];
   derivation?: OfferDerivation;
   refusal?: { code: OfferRefusalCode; message: string };
 }
@@ -210,7 +214,7 @@ function skipReason(row: OfferPreviewRow): PlanSkip['reason'] {
   if (codes.includes('NO_CURRENT_PRICE')) return 'NOT_CONFIGURED';
   if (codes.includes('CURRENT_PRICE_UNREADABLE')) return 'AMBIGUOUS_STATE';
   if (codes.includes('CURRENCY_MISMATCH')) return 'CURRENCY_MISMATCH';
-  if (codes.includes('NO_PRICE_POINT') || codes.includes('NO_PRICE_LADDER')) return 'UNRESOLVED_PRICE_POINT';
+  if (codes.includes('NO_PRICE_LADDER')) return 'UNRESOLVED_PRICE_POINT';
   return 'INVALID_TARGET';
 }
 
@@ -237,7 +241,9 @@ function derivePrices(input: OfferPlanInput): Derived {
         territories: spec.territories,
         deviationThreshold: input.deviationThreshold,
       });
+      const warnings: string[] = [];
       for (const row of derivation.rows) {
+        if (row.ok) for (const f of row.flags) if (f.severity === 'warning') warnings.push(`${row.territory}: ${f.message}`);
         if (!row.ok || row.snappedPrice === null) {
           skip(row.territory, skipReason(row), row.flags.filter((f) => f.severity === 'error').map((f) => f.message).join('; '));
         } else if (!row.pricePointId) {
@@ -251,7 +257,7 @@ function derivePrices(input: OfferPlanInput): Derived {
           };
         }
       }
-      return { prices, skipped, derivation };
+      return { prices, skipped, warnings, derivation };
     }
     case 'free':
       for (const territory of scopeTerritories(spec, base)) {
@@ -339,7 +345,7 @@ function settingsProblems(spec: OfferSpec): string[] {
 }
 
 /** Plan one offer: create it, re-price it, leave it, or refuse with the reason */
-function planOne(input: OfferPlanInput, today: string): { entry: OfferPlanEntry; op?: Omit<OfferOp, 'id'>; skipped: PlanSkip[] } {
+function planOne(input: OfferPlanInput, today: string, plannedPromoCreates = 0): { entry: OfferPlanEntry; op?: Omit<OfferOp, 'id'>; skipped: PlanSkip[] } {
   const { spec } = input;
   const product = spec.productRef;
   const kind = spec.kind as AppleOfferKind;
@@ -375,6 +381,7 @@ function planOne(input: OfferPlanInput, today: string): { entry: OfferPlanEntry;
 
   const derived = derivePrices(input);
   if (derived.derivation) entry.derivation = derived.derivation;
+  if (derived.warnings) entry.warnings.push(...derived.warnings);
   if (derived.refusal) return refuse(derived.refusal.code, derived.refusal.message);
   const target = targetState(spec, derived.prices);
   entry.key = target.key;
@@ -390,11 +397,14 @@ function planOne(input: OfferPlanInput, today: string): { entry: OfferPlanEntry;
     }
     if (kind === 'apple.promo') {
       const promos = input.existing.filter((o) => o.kind === 'apple.promo').length;
-      if (promos >= MAX_APPLE_PROMOTIONAL_OFFERS) {
+      if (promos + plannedPromoCreates >= MAX_APPLE_PROMOTIONAL_OFFERS) {
+        const already = plannedPromoCreates > 0
+          ? `The subscription has ${promos} promotional offers and this plan already creates ${plannedPromoCreates}`
+          : `The subscription already has ${promos} promotional offers`;
         return {
           ...refuse(
             'PROMO_OFFER_CAP',
-            `The subscription already has ${promos} promotional offers; Apple allows ${MAX_APPLE_PROMOTIONAL_OFFERS}. Delete one before creating "${spec.id}".`
+            `${already}; Apple allows ${MAX_APPLE_PROMOTIONAL_OFFERS}. Delete one before creating "${spec.id}".`
           ),
           skipped: derived.skipped,
         };
@@ -504,16 +514,23 @@ export function planOfferChanges(input: PlanOffersInput): OfferPlan {
   const skipped: PlanSkip[] = [];
   const warnings: Array<{ index: number; message: string }> = [];
   const keys = new Set<string>();
+  // Promotional offer creates already accepted in this plan, per product: the
+  // cap counts them along with the offers that exist now.
+  const promoCreates = new Map<string, number>();
 
   for (const item of input.inputs) {
-    const result = planOne(item, today);
-    const targetKey = `${productKey(item.spec.productRef)}|${item.spec.kind}|${result.entry.key}`;
+    const product = productKey(item.spec.productRef);
+    const result = planOne(item, today, promoCreates.get(product) ?? 0);
+    const targetKey = `${product}|${item.spec.kind}|${result.entry.key}`;
     if (keys.has(targetKey)) {
       result.entry.refusals.push({ code: 'AMBIGUOUS_OFFER', message: `Another offer in this plan already targets "${result.entry.key}" on this product` });
       result.entry.action = 'refused';
       delete result.op;
     }
     keys.add(targetKey);
+    if (result.op?.kind === 'createOffer' && item.spec.kind === 'apple.promo') {
+      promoCreates.set(product, (promoCreates.get(product) ?? 0) + 1);
+    }
     if (result.op) {
       result.entry.opId = `op-${String(ops.length + 1).padStart(4, '0')}`;
       for (const w of result.entry.warnings) warnings.push({ index: ops.length, message: w });

@@ -3,13 +3,15 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { NextRequest } from 'next/server';
 import { appleHeaders, googleHeaders } from '@/app/api/__tests__/helpers';
+import { GOOGLE_REFUSED_TOKEN_MESSAGE } from '@/app/api/_lib/google-error';
+import { GooglePlayApiError } from '@/lib/google-play/client';
 
 const mocks = vi.hoisted(() => ({
   getInAppProductRaw: vi.fn(),
   getGoogleSubscription: vi.fn(),
   getInAppPurchase: vi.fn(),
   getBaseTerritoryForProduct: vi.fn(),
-  getInAppPurchasePrices: vi.fn(),
+  listInAppPurchasePriceEntries: vi.fn(),
   getAppleSubscription: vi.fn(),
   getAppleSubscriptionById: vi.fn(),
   getAppleSubscriptionPrices: vi.fn(),
@@ -21,7 +23,7 @@ vi.mock('@/lib/google-play/subscriptions', () => ({ getSubscription: mocks.getGo
 vi.mock('@/lib/apple-connect', () => ({
   getInAppPurchase: mocks.getInAppPurchase,
   getBaseTerritoryForProduct: mocks.getBaseTerritoryForProduct,
-  getInAppPurchasePrices: mocks.getInAppPurchasePrices,
+  listInAppPurchasePriceEntries: mocks.listInAppPurchasePriceEntries,
   getSubscription: mocks.getAppleSubscription,
   getSubscriptionById: mocks.getAppleSubscriptionById,
   getSubscriptionPrices: mocks.getAppleSubscriptionPrices,
@@ -34,6 +36,21 @@ vi.mock('@/lib/apple-connect/ownership', () => ({
 }));
 
 import * as route from '../route';
+
+const usaEntries = {
+  entries: [
+    {
+      priceId: 'price-1',
+      territory: 'US',
+      startDate: null,
+      endDate: null,
+      manual: true,
+      pricePoint: { id: 'p', customerPrice: '0.99', proceeds: '0.84' },
+      currency: 'USD',
+    },
+  ],
+  warnings: [],
+};
 
 /** Which store token the request carries */
 let signedIn: 'google' | 'apple' | null = null;
@@ -71,11 +88,12 @@ describe('/api/export', () => {
       'getBaseTerritoryForProduct',
       'getInAppProductRaw',
       'getInAppPurchase',
-      'getInAppPurchasePrices',
       'getSubscription',
       'getSubscription',
       'getSubscriptionById',
       'getSubscriptionPrices',
+      'inAppPurchaseTerritoryStates',
+      'listInAppPurchasePriceEntries',
     ]);
   });
 
@@ -126,6 +144,31 @@ describe('/api/export', () => {
     expect(res.status).toBe(404);
   });
 
+  describe('a Google 401 answers STORE_REFUSED_TOKEN', () => {
+    const refused = () => new GooglePlayApiError({ code: 401, message: 'Request had invalid authentication credentials.' });
+
+    it.each([
+      ['in-app product', 'platform=google&type=inapp&id=coins', () => mocks.getInAppProductRaw.mockRejectedValue(refused())],
+      [
+        'subscription base plan',
+        'platform=google&type=subscription&id=premium&basePlanId=monthly',
+        () => mocks.getGoogleSubscription.mockRejectedValue(refused()),
+      ],
+    ])('%s', async (_name, query, arrange) => {
+      signedIn = 'google';
+      arrange();
+      const res = await route.GET(request(query));
+      expect(res.status).toBe(401);
+      expect(res.headers.get('Date')).toBeTruthy();
+      // A store refusal, not a precheck: only auth.ts sets the marker
+      expect(res.headers.get('X-PK-Auth-Stage')).toBeNull();
+      const json = await res.json();
+      expect(json.code).toBe('STORE_REFUSED_TOKEN');
+      expect(json.stage).toBeUndefined();
+      expect(json.error).toBe(GOOGLE_REFUSED_TOKEN_MESSAGE);
+    });
+  });
+
   it('exports a Google base plan as JSON', async () => {
     signedIn = 'google';
     mocks.getGoogleSubscription.mockResolvedValue({
@@ -154,9 +197,7 @@ describe('/api/export', () => {
     signedIn = 'apple';
     mocks.getInAppPurchase.mockResolvedValue({ id: '123', productId: 'com.example.app.coins', prices: {} });
     mocks.getBaseTerritoryForProduct.mockResolvedValue('USA');
-    mocks.getInAppPurchasePrices.mockResolvedValue({
-      USA: { territoryCode: 'USA', currency: 'USD', customerPrice: '0.99', proceeds: '0.84', pricePointId: 'p' },
-    });
+    mocks.listInAppPurchasePriceEntries.mockResolvedValue(usaEntries);
 
     const res = await route.GET(request('platform=apple&type=inapp&id=com.example.app.coins'));
     expect(res.status).toBe(200);
@@ -165,7 +206,7 @@ describe('/api/export', () => {
     expect(json.product.baseTerritory).toBe('US');
     expect(json.prices).toEqual([{ territory: 'US', currency: 'USD', amount: '0.99', proceeds: '0.84' }]);
 
-    mocks.getInAppPurchasePrices.mockResolvedValue({});
+    mocks.listInAppPurchasePriceEntries.mockResolvedValue({ entries: [], warnings: [] });
     const empty = await route.GET(request('platform=apple&type=inapp&id=com.example.app.coins'));
     expect(empty.status).toBe(502);
   });
@@ -174,9 +215,7 @@ describe('/api/export', () => {
     signedIn = 'apple';
     mocks.getInAppPurchase.mockResolvedValue({ id: '123', productId: 'com.example.app.coins', prices: {} });
     mocks.getBaseTerritoryForProduct.mockResolvedValue(null);
-    mocks.getInAppPurchasePrices.mockResolvedValue({
-      USA: { territoryCode: 'USA', currency: 'USD', customerPrice: '0.99', proceeds: '0.84', pricePointId: 'p' },
-    });
+    mocks.listInAppPurchasePriceEntries.mockResolvedValue(usaEntries);
 
     const res = await route.GET(request('platform=apple&type=inapp&id=com.example.app.coins'));
     expect(res.status).toBe(502);
@@ -187,7 +226,6 @@ describe('/api/export', () => {
     [500, 502],
     [503, 502],
     [404, 502],
-    [401, 401],
     [403, 403],
     [429, 429],
   ])('fails the whole export with a clear error when the base territory lookup throws %i', async (thrown, expected) => {
@@ -196,9 +234,7 @@ describe('/api/export', () => {
     mocks.getBaseTerritoryForProduct.mockRejectedValue(
       Object.assign(new Error('Apple failed'), { status: thrown })
     );
-    mocks.getInAppPurchasePrices.mockResolvedValue({
-      USA: { territoryCode: 'USA', currency: 'USD', customerPrice: '0.99', proceeds: '0.84', pricePointId: 'p' },
-    });
+    mocks.listInAppPurchasePriceEntries.mockResolvedValue(usaEntries);
 
     const res = await route.GET(request('platform=apple&type=inapp&id=com.example.app.coins'));
     expect(res.status).toBe(expected);
@@ -206,6 +242,18 @@ describe('/api/export', () => {
     expect(json.error).toBe(
       'Could not read the base territory for this product from App Store Connect. Nothing was exported.'
     );
+  });
+
+  it('answers a 401 from the base territory lookup with STORE_REFUSED_TOKEN and a Date header', async () => {
+    signedIn = 'apple';
+    mocks.getInAppPurchase.mockResolvedValue({ id: '123', productId: 'com.example.app.coins', prices: {} });
+    mocks.getBaseTerritoryForProduct.mockRejectedValue(Object.assign(new Error('Apple failed'), { status: 401 }));
+    mocks.listInAppPurchasePriceEntries.mockResolvedValue(usaEntries);
+
+    const res = await route.GET(request('platform=apple&type=inapp&id=com.example.app.coins'));
+    expect(res.status).toBe(401);
+    expect(res.headers.get('Date')).toBeTruthy();
+    expect((await res.json()).code).toBe('STORE_REFUSED_TOKEN');
   });
 
   it('exports an Apple subscription by numeric id with scheduled prices', async () => {
@@ -260,8 +308,8 @@ describe('/api/export', () => {
       mocks.getAppleSubscription.mockResolvedValue({ id: '1', productId: 'com.example.app.pro' });
     });
 
-    it.each([401, 403, 404, 429, 503])('maps a thrown %i to the same status', async (status) => {
-      mocks.getInAppPurchasePrices.mockRejectedValue(new StoreError('boom', status));
+    it.each([403, 404, 429, 503])('maps a thrown %i to the same status', async (status) => {
+      mocks.listInAppPurchasePriceEntries.mockRejectedValue(new StoreError('boom', status));
       const iap = await route.GET(request('platform=apple&type=inapp&id=com.example.app.coins'));
       expect(iap.status).toBe(status);
       expect(await iap.json()).toEqual({ error: 'Failed to export prices' });
@@ -269,6 +317,15 @@ describe('/api/export', () => {
       mocks.getAppleSubscriptionPrices.mockRejectedValue(new StoreError('boom', status));
       const sub = await route.GET(request('platform=apple&type=subscription&id=com.example.app.pro'));
       expect(sub.status).toBe(status);
+    });
+
+    it('answers a thrown 401 with STORE_REFUSED_TOKEN and a Date header', async () => {
+      mocks.listInAppPurchasePriceEntries.mockRejectedValue(new StoreError('boom', 401));
+      const iap = await route.GET(request('platform=apple&type=inapp&id=com.example.app.coins'));
+      expect(iap.status).toBe(401);
+      expect(iap.headers.get('Date')).toBeTruthy();
+      expect(iap.headers.get('X-PK-Auth-Stage')).toBeNull();
+      expect((await iap.json()).code).toBe('STORE_REFUSED_TOKEN');
     });
 
     it('maps a thrown lookup error and an AppleApiError statusCode', async () => {

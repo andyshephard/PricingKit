@@ -87,12 +87,15 @@ pricingkit apply offers-plan.json --confirm <hash from diff>`}
           </li>
           <li>
             <code>basis</code>: <code>perPeriod</code> (current price x percent) or <code>totalOverDuration</code> (the price over the offer&apos;s whole
-            duration, for example a 1-year pay-up-front offer on a monthly plan is 12 x price x percent). Without a basis, pay-up-front offers use{' '}
-            <code>totalOverDuration</code>. A pay-up-front promotional offer&apos;s price is the total for its whole duration.
+            duration, for example a 1-year pay-up-front offer on a monthly plan is 12 x price x percent). An offer plan spec needs both{' '}
+            <code>basis</code> and <code>snap</code> (<code>nearest</code>, <code>floor</code> or <code>ceil</code>); only a rules file may leave{' '}
+            <code>basis</code> out. A pay-up-front promotional offer&apos;s price is the total for its whole duration.
           </li>
           <li>
-            The preview flags a territory where the offer isn&apos;t below the current price, no price point fits, or snapping moves the price by more
-            than 5%.
+            The preview flags a territory where the offer isn&apos;t below the current price, or snapping moves the price by more than 5%. When{' '}
+            <code>snap</code> is <code>floor</code> or <code>ceil</code> and the territory has no price point on that side of the target (for example a
+            target below its lowest point), the territory isn&apos;t skipped: the offer takes the nearest price point it has, and the plan warns with the
+            difference from the target.
           </li>
         </ul>
       ),
@@ -114,7 +117,7 @@ pricingkit apply offers-plan.json --confirm <hash from diff>`}
               store resource per territory) resume territory by territory, and territories with an overlapping introductory offer are left out.
             </li>
             <li>
-              The planner refuses what App Store Connect would refuse: an 11th promotional offer, changing an existing offer&apos;s duration, mode or
+              The planner refuses what App Store Connect would refuse: an 11th promotional offer on a subscription (counting the ones the same plan creates), changing an existing offer&apos;s duration, mode or
               periods, or re-pricing an offer code or win-back offer.
             </li>
             <li>
@@ -229,8 +232,10 @@ pricingkit apply play-plan.json --confirm <hash>`}
           <li>
             <strong>Pricing:</strong> <code>play.relativeDiscount</code>, <code>play.absoluteDiscount</code> (<code>amounts</code> per region, in its
             currency), <code>fixed</code> (<code>prices</code> per region) or <code>percentOfCurrent</code> (each region&apos;s own base price times the
-            percent, prorated over the phase, made a valid price by Play&apos;s own price conversion and written as a fixed price). <code>snap</code>{' '}
-            doesn&apos;t apply on Play.
+            percent, made a valid price by Play&apos;s own price conversion and written as a fixed price). <code>basis</code> and <code>snap</code> are
+            still required. With <code>basis</code> <code>totalOverDuration</code> the price is prorated over the phase (phase duration / billing
+            period: a 1-month phase on a yearly base plan at 120 and 50% is 5); with <code>perPeriod</code> it isn&apos;t (60). A phase in weeks on a
+            base plan in months, or the reverse, needs <code>perPeriod</code>. <code>snap</code> has no effect on Play (it has no price ladder).
           </li>
           <li>
             <strong>Eligibility:</strong> <code>{'{ "type": "developerDetermined" }'}</code>,{' '}
@@ -369,8 +374,26 @@ pricingkit plan --spec pricing.json --rules offer-rules.json --out plan.json # b
           <p>
             <code>plan --rules</code> re-derives every <code>syncWithBase</code> offer against the current base prices and plans{' '}
             <code>updateOfferPrices</code> for the ones out of step, for example right after base prices changed.{' '}
-            <strong>A plan with no ops means every synced offer is in step.</strong>
+            <strong>
+              Every synced offer is in step only when the plan has no ops, no manual actions and no skipped territories or regions other than{' '}
+              <code>ALREADY_AT_TARGET</code>.
+            </strong>{' '}
+            Anything else shows in the plan and in <code>pricingkit plan</code>&apos;s exit code:
           </p>
+          <ul>
+            <li>
+              An offer that needs new prices but can&apos;t be re-priced (an offer code, a win-back or introductory offer, or one held for a scheduled
+              base price) is a manual action, not an op: the plan can have no ops and <code>pricingkit plan</code> exits 2 (see{' '}
+              <DocLink to="offers-in-step#manual-actions">Needs manual action</DocLink>). So is an App Store territory or Google Play region the rule
+              can&apos;t price (no readable base price, no price point or Play price for the target, price points in another currency, no price
+              point below the base): it keeps its offer price, is listed as skipped with the reason, and as a <code>RULE_NOT_APPLICABLE</code> manual
+              action naming it.
+            </li>
+            <li>
+              A Google Play region whose price is further from the target than the rule&apos;s <code>deviationThreshold</code> is still synced to
+              Play&apos;s price, with a plan warning; it doesn&apos;t change the exit code.
+            </li>
+          </ul>
           <p>
             With a base-price spec, one plan holds the base-price ops, then offer ops re-derived against the prices that plan sets (not today&apos;s).
             Each offer op lists the base ops of its product it depends on:

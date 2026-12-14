@@ -2,7 +2,7 @@
 
 import { use } from 'react';
 import Link from 'next/link';
-import { ArrowLeft, Loader2, Package } from 'lucide-react';
+import { AlertCircle, ArrowLeft, CalendarClock, Loader2, Package } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -199,6 +199,52 @@ export default function AppleProductDetailPage({
                 )}
               </CardContent>
             </Card>
+
+            {appleProduct?.priceProblems && appleProduct.priceProblems.length > 0 && (
+              <Card className="border-warn-border bg-warn">
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-lg flex items-center gap-2 text-warn-foreground">
+                    <AlertCircle className="h-5 w-5" aria-hidden="true" />
+                    Some prices could not be read
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="text-sm text-warn-foreground">
+                  <p className="mb-2">
+                    They are left out below rather than guessed. Check them in App Store Connect before editing.
+                  </p>
+                  <ul className="list-disc pl-5 space-y-1 font-mono text-xs">
+                    {appleProduct.priceProblems.map((problem) => (
+                      <li key={problem}>{problem}</li>
+                    ))}
+                  </ul>
+                </CardContent>
+              </Card>
+            )}
+
+            {appleProduct?.scheduledPrices && Object.keys(appleProduct.scheduledPrices).length > 0 && (
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-lg flex items-center gap-2">
+                    <CalendarClock className="h-5 w-5" aria-hidden="true" />
+                    Scheduled price changes
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <ul className="space-y-1 text-sm">
+                    {Object.values(appleProduct.scheduledPrices)
+                      .sort((a, b) => a.territoryCode.localeCompare(b.territoryCode))
+                      .map((price) => (
+                        <li key={price.territoryCode} className="flex items-center gap-2">
+                          <Badge variant="outline">{price.territoryCode}</Badge>
+                          <span>
+                            {price.customerPrice} {price.currency} from {price.startDate}
+                          </span>
+                        </li>
+                      ))}
+                  </ul>
+                </CardContent>
+              </Card>
+            )}
 
             <PricingEditor product={product} />
           </>

@@ -1,8 +1,10 @@
 'use client';
 
+import { pppSourceLabel, pppSourceSummary, type PppSourceInfo } from '@/components/pricing/ppp-source';
 import { ReferenceDataBadges, referenceDataFor } from '@/components/pricing/reference-data-badges';
 import type { FreshnessEntry } from '@/lib/pricing';
-import { CustomMultipliersInput, CustomStrategyOption, useCustomMultipliers } from '@/components/pricing/custom-multipliers';
+import { CustomMultipliersInput, CustomStrategyOption, FilledMarker, useCustomMultipliers } from '@/components/pricing/custom-multipliers';
+import { customPricing } from '@/components/pricing/custom-fill';
 import { useState, useMemo, useEffect, useCallback } from 'react';
 import { Calculator, Globe, TrendingDown, RefreshCw, Hamburger, Tv, Loader2, ArrowUpDown, ChevronUp, ChevronDown, AlertTriangle } from 'lucide-react';
 import { toast } from 'sonner';
@@ -28,6 +30,9 @@ import {
 } from '@/components/ui/table';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { ReviewDialog } from '@/components/pricing/review-dialog';
+import { priceWarnings } from '@/components/pricing/price-warnings';
+import { playPriceRangeWarnings, raiseToPlayMinimum } from '@/components/pricing/play-price-range';
+import { RegionPriceWarnings } from '@/components/pricing/region-price-warnings';
 import { isReviewStale, selectedRegionPrices, STALE_REVIEW_MESSAGE, takeReviewSnapshot, type ReviewSnapshot } from '@/components/pricing/review-snapshot';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -64,9 +69,13 @@ import {
   type RoundingMode,
   type DynamicPPPData,
   type DynamicExchangeRates,
+  pppFillMultiplier,
 } from '@/lib/pricing';
 import { useUpdateProductPrices } from '@/hooks/use-products';
 import { apiFetch } from '@/lib/web/client';
+import { useRegionCurrencies } from '@/hooks/use-region-currencies';
+import { RegionCurrencyBadge, RegionCurrencyNotice } from '@/components/pricing/region-currency-notice';
+import { billingCurrencies, describeStoredCurrencyChange, storedCurrencyChanges, unpricedCurrencyChanges } from '@/components/pricing/region-currency';
 
 // Re-exported from shared util for backwards compatibility within this module.
 const getCurrencySymbol = sharedGetCurrencySymbol;
@@ -85,6 +94,7 @@ interface PPPApiResponse {
     baseYear: number | null;
     fetchedAt: string;
     worldBankRegions: number;
+    pppSources?: PppSourceInfo[];
     totalRegions: number;
     fallback?: boolean;
     error?: string;
@@ -146,7 +156,7 @@ export function BulkPricingModal({
   }, [platform, appPrice?.baseTerritory, productBaseTerritory]);
 
   const [baseRegion, setBaseRegion] = useState<string>(initialBaseRegion);
-  const custom = useCustomMultipliers(baseRegion);
+  const custom = useCustomMultipliers();
   const [userTouchedRegion, setUserTouchedRegion] = useState(false);
   const [inputMode, setInputMode] = useState<'tier' | 'manual'>('tier');
   const [selectedTierId, setSelectedTierId] = useState<string | null>(null);
@@ -165,13 +175,20 @@ export function BulkPricingModal({
     }
   }, [open, platform, productBaseTerritory, appPrice?.baseTerritory, userTouchedRegion]);
 
-  // Currency derived from selected base region.
+  // Google Play: each region's billing currency now (live, shared with the
+  // product page). A region Play moved to a new currency (AR: ARS -> USD) is
+  // flagged and priced in the new one, never the stored price's.
+  const liveCurrencies = useRegionCurrencies(platform === 'google').data?.currencies;
+  const googleLive = platform === 'google' ? liveCurrencies : undefined;
+
+  // Currency derived from selected base region: Apple's territory table; on
+  // Google Play the region's live billing currency, else the region table's.
   const baseCurrency = useMemo(() => {
     if (platform === 'apple') {
       return getTerritoryByAlpha3(baseRegion)?.currency || 'USD';
     }
-    return 'USD'; // Google base is always 'US' for now
-  }, [platform, baseRegion]);
+    return googleLive?.[baseRegion] || GOOGLE_PLAY_REGIONS.find((r) => r.code === baseRegion)?.currency || 'USD';
+  }, [platform, baseRegion, googleLive]);
 
   // Available USD tiers for Apple tier mode (Phase 1: USD only).
   const availableTiers = useMemo(() => {
@@ -195,9 +212,11 @@ export function BulkPricingModal({
       }
       return null;
     }
+    // Only a price in the base currency: a stored price in another one (JPY,
+    // or ARS for a region Play now bills in USD) would be read as baseCurrency
     const m = product.prices[baseRegion] as Money | undefined;
-    return m ? moneyToNumber(m) : null;
-  }, [product.prices, baseRegion, platform]);
+    return m && m.currencyCode === baseCurrency ? moneyToNumber(m) : null;
+  }, [product.prices, baseRegion, platform, baseCurrency]);
 
   const [basePrice, setBasePrice] = useState<string>(() => {
     const initial = product.defaultPrice ? moneyToNumber(product.defaultPrice) : null;
@@ -323,11 +342,10 @@ export function BulkPricingModal({
     }
   };
 
-  const fetchExchangeRates = async (forceRefresh = false) => {
+  const fetchExchangeRates = async () => {
     setExchangeRatesLoading(true);
     try {
-      const url = forceRefresh ? '/api/exchange-rates?refresh=true' : '/api/exchange-rates';
-      const response = await apiFetch(url);
+      const response = await apiFetch('/api/exchange-rates');
       const data: ExchangeRatesApiResponse = await response.json();
 
       if (data.success) {
@@ -337,7 +355,7 @@ export function BulkPricingModal({
           fetchedAt: data.data.fetchedAt,
         });
       } else if (data.noApiKey) {
-        toast.info('Add an Open Exchange Rates API key in Settings for live exchange rates.');
+        toast.info('This server has no live exchange rates: prices use the built-in snapshot of rates.');
       }
     } catch (error) {
       console.error('Failed to fetch exchange rates:', error);
@@ -366,30 +384,34 @@ export function BulkPricingModal({
     return allRegions.map((r) => r.code);
   }, [allRegions]);
 
-  // Extract actual currencies from API (product.prices)
-  // This ensures we use the correct currency that the platform expects for each region
-  const actualCurrencies = useMemo(() => {
-    const currencies: Record<string, string> = {};
-    if (normalizedPrices) {
-      for (const [regionCode, money] of Object.entries(normalizedPrices)) {
-        if (money.currencyCode) {
-          currencies[regionCode] = money.currencyCode;
-        }
-      }
-    }
-    return currencies;
-  }, [normalizedPrices]);
+  const currencyChanges = useMemo(() => storedCurrencyChanges(normalizedPrices, googleLive), [normalizedPrices, googleLive]);
+  const changedTo = useMemo(() => new Map(currencyChanges.map((c) => [c.region, c.to])), [currencyChanges]);
 
+  // The currency each region is priced in: Play's live one (Google), else the
+  // stored price's (the strategy's table for regions without either)
+  const actualCurrencies = useMemo(() => billingCurrencies(normalizedPrices, googleLive), [normalizedPrices, googleLive]);
+
+
+  // Custom strategy: the table's multipliers, plus each territory it leaves out filled with its PPP multiplier
+  const customPrices = useMemo(
+    () =>
+      strategy === 'custom'
+        ? customPricing(custom.table, baseRegion, targetRegions, (code) =>
+            pppFillMultiplier(code, baseRegion, pppData ?? undefined, actualCurrencies, exchangeRates ?? undefined, baseCurrency)
+          )
+        : undefined,
+    [strategy, custom.table, baseRegion, targetRegions, pppData, actualCurrencies, exchangeRates, baseCurrency]
+  );
   // Calculate preview prices using the user-selected base region + currency.
   const previewPrices = useMemo(() => {
     if (basePriceNum < 0) return [];
 
     const calculatedPrices = calculateBulkPrices(
       basePriceNum,
-      strategy === 'custom' ? custom.filterRegions(targetRegions) : targetRegions,
+      customPrices ? customPrices.regions : targetRegions,
       strategy,
       rounding,
-      strategy === 'custom' ? custom.relative : undefined, // customMultipliers
+      customPrices?.relative, // customMultipliers
       pppData ?? undefined, // dynamicPPPData
       actualCurrencies, // Use actual currencies from Google Play
       exchangeRates ?? undefined, // Dynamic exchange rates from API
@@ -417,9 +439,12 @@ export function BulkPricingModal({
     }) : calculatedPrices;
 
     return finalPrices;
-  }, [custom, basePriceNum, targetRegions, strategy, rounding, pppData, actualCurrencies, exchangeRates, platform, baseCurrency, baseRegion]);
+  }, [customPrices, basePriceNum, targetRegions, strategy, rounding, pppData, actualCurrencies, exchangeRates, platform, baseCurrency, baseRegion]);
 
   // Get current price for a region
+  // Google Play: a price below the region's published minimum is raised to it (the review shows, and Apply sends, the raised price)
+  const sendablePrices = (prices: Record<string, Money>) => (platform === 'google' ? raiseToPlayMinimum(prices) : { prices, raised: [] });
+
   const getCurrentPrice = useCallback((regionCode: string): Money | null => {
     return normalizedPrices[regionCode] || null;
   }, [normalizedPrices]);
@@ -626,8 +651,27 @@ export function BulkPricingModal({
       );
     }
 
+    // Google Play: a price below the region's published minimum is raised to it
+    const { prices: sendable, raised } = sendablePrices(selectedRegionPrices(previewPrices, selectedRegions, appleBaseRegion));
+    if (raised.length > 0) {
+      toast.warning(
+        `${raised.length} region${raised.length !== 1 ? 's' : ''} raised to Google Play's minimum price`,
+        { description: raised.map((r) => r.message).join('; ') }
+      );
+    }
+
     // The review lists, and Apply sends, exactly this snapshot
-    const snapshot = takeReviewSnapshot(selectedRegionPrices(previewPrices, selectedRegions, appleBaseRegion));
+    const snapshot = takeReviewSnapshot(sendable);
+
+    // Google Play refuses the whole update while a region it moved to a new
+    // currency keeps its old currency's price
+    const unpriced = unpricedCurrencyChanges(currencyChanges, snapshot.prices);
+    if (unpriced.length > 0) {
+      toast.error(`Select ${unpriced.map((c) => c.region).join(', ')}: Google Play refuses this update until ${unpriced.length === 1 ? 'it has' : 'each has'} a price in the new currency`, {
+        description: unpriced.map(describeStoredCurrencyChange).join('; '),
+      });
+      return;
+    }
 
     allRegions.forEach(region => {
       const currentPrice = getCurrentPrice(region.code);
@@ -641,7 +685,8 @@ export function BulkPricingModal({
           old: currentPrice ? formatMoney(currentPrice) : 'None',
           new: formatMoney(newPrice),
           isRequired,
-          oldAmount: currentPrice ? moneyToNumber(currentPrice) : null,
+          // No percentage across currencies (ARS 9999 -> USD 4.99)
+          oldAmount: currentPrice && currentPrice.currencyCode === newPrice.currencyCode ? moneyToNumber(currentPrice) : null,
           newAmount: moneyToNumber(newPrice),
         });
       } else {
@@ -661,7 +706,7 @@ export function BulkPricingModal({
   // live preview no longer matches the snapshot, the review is stale
   const reviewStale =
     showConfirmDialog &&
-    isReviewStale(updateSummary?.snapshot ?? null, selectedRegionPrices(previewPrices, selectedRegions, platform === 'apple' ? baseRegion : null));
+    isReviewStale(updateSummary?.snapshot ?? null, sendablePrices(selectedRegionPrices(previewPrices, selectedRegions, platform === 'apple' ? baseRegion : null)).prices);
 
   const executeApply = async () => {
     if (!updateSummary || reviewStale) {
@@ -932,18 +977,18 @@ export function BulkPricingModal({
                         className="sr-only"
                       />
                       <TrendingDown className="h-4 w-4 shrink-0" />
-                      <span className="text-sm font-medium truncate">PPP (World Bank)</span>
+                      <span className="text-sm font-medium truncate">PPP (IMF / World Bank)</span>
                     </label>
                   </TooltipTrigger>
                   <TooltipContent side="bottom" className="max-w-xs">
                     <p className="font-medium">PPP-Adjusted (Recommended)</p>
                     <p className="text-xs text-muted-foreground">
-                      Lower prices for lower-income regions based on World Bank purchasing power parity data.
-                      Hyperinflation regions automatically receive reduced prices for affordability.
+                      Lower prices for lower-income regions based on purchasing power parity: IMF World Economic Outlook (current-year estimate), else World Bank, else the built-in index.
+                      Figures are used as they are; a region whose figure looks off gets a warning, never a different price.
                     </p>
-                    {pppMetadata && pppMetadata.worldBankRegions > 0 && (
+                    {pppSourceSummary(pppMetadata?.pppSources) && (
                       <p className="text-xs text-muted-foreground mt-1">
-                        Data: World Bank ({pppMetadata.baseYear}) &bull; {pppMetadata.worldBankRegions} regions
+                        Data: {pppSourceSummary(pppMetadata?.pppSources)}
                       </p>
                     )}
                   </TooltipContent>
@@ -977,8 +1022,8 @@ export function BulkPricingModal({
                 <CustomStrategyOption checked={strategy === 'custom'} onSelect={() => setStrategy('custom')} />
               </div>
             </TooltipProvider>
-            {strategy === 'custom' && <CustomMultipliersInput custom={custom} baseRegion={baseRegion} />}
-            <ReferenceDataBadges entries={pppMetadata?.freshness} only={referenceDataFor(strategy, { appleTiers: platform === 'apple' })} />
+            {strategy === 'custom' && <CustomMultipliersInput custom={custom} baseRegion={baseRegion} pricing={customPrices} />}
+            <ReferenceDataBadges entries={pppMetadata?.freshness} only={referenceDataFor(strategy, { pppFills: Object.keys(customPrices?.filled ?? {}).length > 0, appleTiers: platform === 'apple' })} />
           </div>
 
           {/* Rounding Options */}
@@ -1035,6 +1080,15 @@ export function BulkPricingModal({
               {rounding === 'none' && 'Use the calculated value as-is.'}
             </p>
           </div>
+
+          {platform === 'google' && (
+            <RegionCurrencyNotice prices={normalizedPrices} currencies={googleLive}>
+              <p className="mt-2">
+                The preview prices {currencyChanges.map((c) => c.region).join(', ')} in the new currency from the base price. Keep{' '}
+                {currencyChanges.length === 1 ? 'it' : 'them'} selected: Google Play refuses this update while any is still in the old currency.
+              </p>
+            </RegionCurrencyNotice>
+          )}
 
           {/* Preview Table */}
           <div className="space-y-2">
@@ -1165,6 +1219,7 @@ export function BulkPricingModal({
                             <Badge variant="outline">
                               {calculated.regionCode}
                             </Badge>
+                            {changedTo.has(calculated.regionCode) && <RegionCurrencyBadge to={changedTo.get(calculated.regionCode)!} />}
                           </TableCell>
                           <TableCell className="text-sm">
                             <div className="flex flex-col">
@@ -1188,15 +1243,16 @@ export function BulkPricingModal({
                                     : 'text-muted-foreground cursor-help'
                                 }>
                                   {calculated.multiplier.toFixed(2)}×
+                                  <FilledMarker note={customPrices?.fillNote(calculated.regionCode)} />
                                 </span>
                               </TooltipTrigger>
                               <TooltipContent side="top">
                                 <p className="text-xs">
-                                  {calculated.multiplierSource === 'world-bank' && 'World Bank PPP data'}
+                                  {pppSourceLabel(calculated.multiplierSource, pppData?.[calculated.regionCode])}
                                   {calculated.multiplierSource === 'big-mac' && 'Big Mac Index'}
                                   {calculated.multiplierSource === 'netflix' && 'Netflix Price Index'}
                                   {calculated.multiplierSource === 'static' && 'Static fallback data'}
-                                  {calculated.multiplierSource === 'custom' && 'Custom multiplier'}
+                                  {calculated.multiplierSource === 'custom' && (customPrices?.fillNote(calculated.regionCode) ?? 'Custom multiplier')}
                                   {calculated.multiplierSource === 'direct' && 'Direct conversion (1:1)'}
                                 </p>
                                 <p className="text-xs text-muted-foreground">
@@ -1249,6 +1305,7 @@ export function BulkPricingModal({
                               </TooltipContent>
                             </Tooltip>
                             )}
+                            <RegionPriceWarnings warnings={[...priceWarnings(calculated), ...(platform === 'google' ? playPriceRangeWarnings(calculated) : [])]} />
                           </TableCell>
                           {platform === 'apple' && (
                             <TableCell className="text-right text-xs">
@@ -1265,7 +1322,9 @@ export function BulkPricingModal({
                             </TableCell>
                           )}
                           <TableCell className="text-right">
-                            {currentPrice ? (
+                            {currentPrice && currentPrice.currencyCode !== calculated.currencyCode ? (
+                              <span className="text-xs text-change">{currentPrice.currencyCode} → {calculated.currencyCode}</span>
+                            ) : currentPrice ? (
                               <span
                                 className={
                                   calculated.change > 0
@@ -1324,7 +1383,7 @@ export function BulkPricingModal({
             after: item.new,
             beforeAmount: item.oldAmount,
             afterAmount: item.newAmount,
-            note: item.isRequired ? 'Base region' : undefined,
+            note: item.isRequired ? 'Base region' : changedTo.has(item.regionCode) ? `Currency change: billing now in ${changedTo.get(item.regionCode)}` : customPrices?.fillNote(item.regionCode),
           }))}
           unchangedCount={updateSummary?.staying.length}
           warning={reviewStale ? STALE_REVIEW_MESSAGE : undefined}

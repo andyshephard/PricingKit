@@ -9,7 +9,7 @@ Free, open-source regional pricing tool for the App Store and Google Play. Set P
 ## Features
 
 - **Both stores** - In-app purchases, App Store subscriptions and Google Play base plans, priced by region or territory
-- **Pricing strategies** - PPP (World Bank), Big Mac index, Netflix index, plain currency conversion, or your own per-territory multipliers ([Pricing strategies](https://pricing-kit.com/docs/pricing-strategies))
+- **Pricing strategies** - PPP (IMF World Economic Outlook, World Bank as fallback), Big Mac index, Netflix index, plain currency conversion, or your own per-territory multipliers ([Pricing strategies](https://pricing-kit.com/docs/pricing-strategies))
 - **Review before apply** - Every bulk change shows each country before and after; plan files apply only with their hash, idempotently, and can be resumed and undone ([Plans, confirm and undo](https://pricing-kit.com/docs/plans))
 - **Existing subscribers** - Every change says what existing subscribers see: a lower price, nothing, a notice, or a request for consent ([Existing subscribers](https://pricing-kit.com/docs/existing-subscribers))
 - **Pricing quality** - Target proceeds instead of the customer price; reference data shows its age; stale PPP data is capped or inflated
@@ -41,7 +41,7 @@ npm run deploy    # build and deploy with wrangler
 
 | Variable | |
 | --- | --- |
-| `OPEN_EXCHANGE_RATES_APP_ID` | Optional operator key for live exchange rates; users can also save their own in Settings (kept in their browser). |
+| `OPEN_EXCHANGE_RATES_APP_ID` | Optional operator key for live exchange rates (users don't bring their own). On Workers a daily Cron Trigger uses it to write a KV snapshot (see `wrangler.jsonc` and the self-hosting docs). |
 | `NEXT_PUBLIC_SITE_URL` | Optional, read at build time. The site's address for canonical URLs, social previews, `sitemap.xml` and `robots.txt`. Defaults to `https://pricing-kit.com`; set it when you host on your own domain (or to `http://localhost:3000` in `.env.local`). |
 
 Put them in `.env.local` for `npm run dev` / `npm start`, as Worker secrets on Cloudflare (`npx --no-install wrangler secret put OPEN_EXCHANGE_RATES_APP_ID`), and in `.dev.vars` for `npm run preview`. `NEXT_PUBLIC_SITE_URL` goes in the build environment. `ENCRYPTION_KEY`, `SESSION_VERSION` and `TRUSTED_CLIENT_IP_HEADER` from earlier versions are no longer used and can be deleted.
@@ -89,7 +89,7 @@ src/
 │   ├── adapters/         # App Store and Google Play adapters for the executor
 │   ├── apple-connect/    # App Store Connect API client
 │   ├── google-play/      # Google Play Developer API client
-│   └── ...               # exchange rates, World Bank PPP, export, utils
+│   └── ...               # exchange rates, IMF and World Bank PPP, export, utils
 ├── hooks/                # React Query hooks
 └── store/                # Zustand stores
 ```

@@ -67,6 +67,19 @@ describe('planOfferChanges', () => {
     expect(op.idempotencyKey).toBe(computeOfferIdempotencyKey(op));
   });
 
+  it('prices a territory whose target is below the floor ladder at its lowest point and lists the warning', () => {
+    const result = plan([input({ pricing: { type: 'percentOfCurrent', percent: '40', basis: 'totalOverDuration', snap: 'floor' } })]);
+    const op = result.changeSet.ops[0] as OfferOp;
+    expect(op.after!.prices).toEqual({ US: { currency: 'USD', amount: '29.99', pricePointId: 'us-2999' }, GB: { currency: 'GBP', amount: '24.99', pricePointId: 'gb-2499' } });
+    expect(result.changeSet.skipped).toEqual([expect.objectContaining({ territory: 'FR', reason: 'NOT_CONFIGURED' })]);
+    expect(result.entries[0].warnings).toEqual(
+      expect.arrayContaining([
+        'GB: No price point at or below the target 19.996 GBP; used the nearest one, 24.99 (4.994 from the target, ratio 0.2497)',
+        'US: No price point at or below the target 23.996 USD; used the nearest one, 29.99 (5.994 from the target, ratio 0.2498)',
+      ])
+    );
+  });
+
   it('is deterministic: the same inputs give the same ops and keys', () => {
     expect(plan([input()]).changeSet).toEqual(plan([input()]).changeSet);
   });

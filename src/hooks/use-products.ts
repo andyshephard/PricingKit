@@ -4,6 +4,7 @@ import { parseMoney } from '@/lib/google-play/types';
 import type { RawAppleProduct, ProductsListResponse, ProductResponse } from '@/types/api';
 import { useAuthStore } from '@/store/auth-store';
 import { apiFetch } from '@/lib/web/client';
+import { toastPlayPriceRangeWarnings } from '@/components/pricing/play-price-range';
 
 export function useProducts() {
   const platform = useAuthStore((state) => state.platform);
@@ -135,7 +136,8 @@ export function useUpdateProductPrices(platformOverride?: 'google' | 'apple') {
 
       return response.json();
     },
-    onSuccess: (_, variables) => {
+    onSuccess: (data, variables) => {
+      if (platform === 'google') toastPlayPriceRangeWarnings(data);
       queryClient.invalidateQueries({ queryKey: ['products', platform] });
       queryClient.invalidateQueries({ queryKey: ['products', platform, variables.sku] });
       if (platform === 'apple') {
