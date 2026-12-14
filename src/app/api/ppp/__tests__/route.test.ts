@@ -46,12 +46,14 @@ afterEach(() => {
 });
 
 describe('GET /api/ppp staleness and freshness', () => {
-  it('cap (default): a country whose PPP data is older than 3 years uses the static index, flagged', async () => {
+  it('cap (default): a country whose PPP data is older than 3 years keeps its stale figure, flagged (no skips, PRI-211)', async () => {
     const { body } = await get();
     expect(body.data.GB).toMatchObject({ source: 'world-bank', pppYear: 2029 });
     expect(body.data.GB.pppStale).toBeUndefined();
-    expect(body.data.IN).toMatchObject({ source: 'static', pppYear: 2020, pppStale: true });
-    expect(body.metadata.pppStaleness).toEqual({ mode: 'cap', maxAgeYears: 3, regions: [{ region: 'IN', year: 2020, action: 'static' }] });
+    // 20 INR per international $ / 80 INR per USD, not inflated
+    expect(body.data.IN).toMatchObject({ source: 'world-bank', pppYear: 2020, pppStale: true, pppConversionFactor: 20 });
+    expect(body.data.IN.pppMultiplier).toBeCloseTo(20 / 80, 9);
+    expect(body.metadata.pppStaleness).toEqual({ mode: 'cap', maxAgeYears: 3, regions: [{ region: 'IN', year: 2020, action: 'used' }] });
     expect(getCpiSeries).not.toHaveBeenCalled();
     expect(body.metadata.exchangeRatesAsOf).toBe('2030-05-31T12:00:00.000Z');
     expect(body.metadata.freshness.map((f) => `${f.id}:${f.stale}`)).toEqual(['ppp:false', 'bigmac:true', 'netflix:true', 'exchangeRates:false', 'appleTiers:true']);
@@ -79,11 +81,11 @@ describe('GET /api/ppp staleness and freshness', () => {
     expect(body.metadata.pppStaleness).toMatchObject({ mode: 'inflate', regions: [{ region: 'IN', year: 2020, action: 'inflated', factorRatio: expect.closeTo(1.5 / 1.1, 6) }] });
   });
 
-  it('inflate without CPI data falls back to the static index and says so; a larger maxAge keeps live data', async () => {
+  it('inflate without CPI data uses the stale figure as it is and says so; a larger maxAge keeps live data', async () => {
     getCpiSeries.mockRejectedValue(new Error('down'));
     const { body } = await get('?pppStale=inflate');
-    expect(body.data.IN).toMatchObject({ source: 'static', pppStale: true });
-    expect(body.metadata.pppStaleness).toMatchObject({ error: expect.stringMatching(/CPI data unavailable/) });
+    expect(body.data.IN).toMatchObject({ source: 'world-bank', pppStale: true, pppConversionFactor: 20 });
+    expect(body.metadata.pppStaleness).toMatchObject({ regions: [{ region: 'IN', year: 2020, action: 'used' }], error: expect.stringMatching(/CPI data unavailable/) });
     const relaxed = await get('?pppMaxAge=20');
     expect(relaxed.body.data.IN).toMatchObject({ source: 'world-bank', pppYear: 2020 });
   });
@@ -222,7 +224,8 @@ describe('GET /api/ppp live source order (IMF WEO -> World Bank -> static)', () 
   it('applies the stale policy to the IMF figure by its own year', async () => {
     getImfPpp.mockResolvedValue(imf({ IN: { factor: 20, year: 2020 } }));
     const capped = await get();
-    expect(capped.body.data.IN).toMatchObject({ source: 'static', pppYear: 2020, pppStale: true });
+    expect(capped.body.data.IN).toMatchObject({ source: 'imf-weo', pppYear: 2020, pppStale: true });
+    expect(capped.body.data.IN.pppMultiplier).toBeCloseTo(20 / 80, 9);
     const inflated = await get('?pppStale=inflate');
     expect(inflated.body.data.IN).toMatchObject({ source: 'imf-weo', pppYear: 2020, pppStale: true });
     expect(inflated.body.data.IN.pppMultiplier).toBeCloseTo((20 * 1.5) / 1.1 / 80, 6);

@@ -164,7 +164,8 @@ export const pricingStrategies: DocPage = {
               the plan warns, listing the filled territories and their multipliers. The fill is PPP&apos;s own ratio whatever the table gives the base
               territory. The plan then records the PPP index&apos;s age (so <code>freshness.refuseStale</code> applies), and{' '}
               <code>pppStaleness</code> may be given: <code>inflate</code> carries the filled multipliers forward with <code>cpi</code>; under the
-              default cap, PPP data that is too old is still used for the fill, with a warning, rather than leaving the territory unpriced.
+              default cap, PPP data that is too old is still used for the fill, with a warning, as for the <code>ppp</code> strategy (see{' '}
+              <DocLink to="reference-data#stale-ppp-factors">stale PPP factors</DocLink>).
             </li>
             <li>
               <code>&quot;multipliersFile&quot;: &quot;multipliers.csv&quot;</code> reads the table from a CSV next to the spec (inside the working
@@ -720,24 +721,26 @@ export const referenceData: DocPage = {
         <>
           <p>
             PPP conversion factors are annual and lag. For high-inflation currencies an old factor against today&apos;s exchange rate prices badly. With
-            the <code>ppp</code> strategy (and the territories a <code>custom</code> table fills from PPP, except that cap never leaves them
-            unpriced; see Custom multipliers):
+            the <code>ppp</code> strategy (and the territories a <code>custom</code> table fills from PPP), no territory is left unpriced
+            because its PPP data is old:
           </p>
           <ul>
             <li>
-              <code>{'"pppStaleness": { "mode": "cap", "maxAgeYears": 3 }'}</code> (the default) skips territories whose PPP data is older (
-              <code>STALE_REFERENCE_DATA</code>).
+              <code>{'"pppStaleness": { "mode": "cap", "maxAgeYears": 3 }'}</code> (the default) prices territories whose PPP data is older with
+              that data as it is, and warns on each of them. The plan&apos;s PPP freshness entry is then marked stale, even within its{' '}
+              <code>maxAgeDays</code>, so <code>freshness.refuseStale</code> refuses the plan.
             </li>
             <li>
               <code>&quot;mode&quot;: &quot;inflate&quot;</code> carries the factor forward with <code>cpi</code>: each territory&apos;s CPI now over
               its CPI in the data year (the base territory&apos;s is required), so the multiplier becomes multiplier x cpi[t] / cpi[base]. Territories
-              without a ratio are skipped.
+              without a ratio are priced as under cap.
             </li>
           </ul>
           <p>
             The web app&apos;s <code>/api/ppp</code> applies the same policy per country to whichever live figure it uses, by that figure&apos;s year (
-            <code>?pppStale=cap|inflate&amp;pppMaxAge=3</code>): capped countries use the static index, and inflate uses World Bank CPI (FP.CPI.TOTL)
-            relative to the US.
+            <code>?pppStale=cap|inflate&amp;pppMaxAge=3</code>): capped countries keep their old figure, flagged <code>pppStale</code>, and inflate
+            uses World Bank CPI (FP.CPI.TOTL) relative to the US (without CPI data, the old figure as under cap). The bulk pricing dialogs price those
+            countries and show a note on each.
           </p>
         </>
       ),

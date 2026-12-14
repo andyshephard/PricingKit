@@ -15,7 +15,7 @@ import {
   type LivePppSet,
   type LivePppSource,
 } from '@/lib/pricing';
-import { PRICING_INDEX, DEFAULT_PRICING_INDEX_ENTRY, LOCAL_CURRENCIES } from '@/lib/pricing/indexes/ppp';
+import { PRICING_INDEX, LOCAL_CURRENCIES } from '@/lib/pricing/indexes/ppp';
 import { BIG_MAC_INDEX, DEFAULT_BIG_MAC_MULTIPLIER } from '@/lib/pricing/indexes/big-mac';
 import { NETFLIX_PRICE_INDEX, DEFAULT_NETFLIX_MULTIPLIER } from '@/lib/pricing/indexes/netflix';
 import { getExchangeRates } from '@/lib/exchange-rates/client';
@@ -166,7 +166,7 @@ export async function GET(request: Request) {
   const exchangeRatesAsOf =
     ratesResult.status === 'fulfilled' && Number.isFinite(ratesResult.value.timestamp) ? new Date(ratesResult.value.timestamp * 1000).toISOString() : undefined;
 
-  // Stale PPP factors: cap (use the static index instead) or inflate by CPI relative to the US
+  // Stale PPP factors: cap (used as they are, flagged) or inflate by CPI relative to the US
   const currentYear = now.getUTCFullYear();
   const staleYears = Object.values(liveFigures).map((f) => f.year).filter((y) => currentYear - y > (policy.maxAgeYears ?? DEFAULT_PPP_MAX_AGE_YEARS));
   let cpi: Awaited<ReturnType<typeof getCpiSeries>> | undefined;
@@ -176,10 +176,10 @@ export async function GET(request: Request) {
       cpi = await getCpiSeries(Math.min(...staleYears), now);
     } catch (error) {
       console.error('World Bank CPI error:', error);
-      cpiError = 'CPI data unavailable: stale PPP factors fall back to the static index';
+      cpiError = 'CPI data unavailable: stale PPP factors are used as they are';
     }
   }
-  const staleRegions: Array<{ region: string; year: number; action: 'static' | 'inflated'; factorRatio?: number }> = [];
+  const staleRegions: Array<{ region: string; year: number; action: 'used' | 'inflated'; factorRatio?: number }> = [];
 
   if (exchangeRatesError) {
     console.warn(
@@ -199,7 +199,7 @@ export async function GET(request: Request) {
       source: LivePppSource | 'static';
       /** Data year of this region's live PPP factor (IMF WEO or World Bank, see source) */
       pppYear?: number;
-      /** Older than the staleness policy allows: static index used, or the factor inflated by CPI */
+      /** Older than the staleness policy allows: used as it is (with a warning), or inflated by CPI */
       pppStale?: boolean;
     }> = {};
 
@@ -236,20 +236,10 @@ export async function GET(request: Request) {
             : {}),
         });
         if (!adjustment.ok) {
-          // Too old to use: keep the static index entry for this region, flagged
-          staleRegions.push({ region: regionCode, year, action: 'static' });
-          const entry = PRICING_INDEX[regionCode] ?? { ...DEFAULT_PRICING_INDEX_ENTRY, regionCode };
-          mergedData[regionCode] = {
-            pppMultiplier: entry.pppMultiplier,
-            bigMacMultiplier: BIG_MAC_INDEX[regionCode] ?? DEFAULT_BIG_MAC_MULTIPLIER,
-            netflixMultiplier: NETFLIX_PRICE_INDEX[regionCode]?.multiplier ?? DEFAULT_NETFLIX_MULTIPLIER,
-            source: 'static',
-            pppYear: year,
-            pppStale: true,
-          };
-          continue;
-        }
-        if (adjustment.stale) {
+          // Past the limit (cap, or inflate without CPI): the stale figure is used as it is, flagged pppStale,
+          // so the price carries a warning (board decision PRI-211: no skips)
+          staleRegions.push({ region: regionCode, year, action: 'used' });
+        } else if (adjustment.stale) {
           conversionFactor = conversionFactor * adjustment.factorRatio;
           staleRegions.push({ region: regionCode, year, action: 'inflated', factorRatio: adjustment.factorRatio });
         }

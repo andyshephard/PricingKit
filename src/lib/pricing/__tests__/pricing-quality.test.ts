@@ -95,31 +95,49 @@ describe('stale PPP factors', () => {
     const today = specTargets(custom(), state(appleSub), { now: new Date('2026-10-27T00:00:00Z') });
     expect(today.warnings).toBeUndefined();
     expect(capped.targets.IN).toEqual(today.targets.IN);
+    expect(capped.pppPastLimit).toEqual(['IN']);
+    expect(today.pppPastLimit).toBeUndefined();
     const inflated = specTargets(custom({ pppStaleness: { mode: 'inflate', cpi: { US: '1.1', IN: '1.32' } } }), state(appleSub), { now });
     expect(Number(inflated.targets.IN.amount) / Number(today.targets.IN.amount)).toBeCloseTo(1.2, 2);
     expect(Number(inflated.filled!.IN) / Number(today.filled!.IN)).toBeCloseTo(1.2, 3);
     expect(inflated.warnings).toEqual([{ territory: 'IN', message: expect.stringMatching(/^PPP fill: PPP data from \d{4} inflated by relative CPI x1\.2000/) }]);
+    expect(inflated.pppPastLimit).toBeUndefined();
     // A full table reads no PPP data, so no staleness warning
     expect(specTargets(custom({ multipliers: { US: '1', IN: '0.4' } }), state(appleSub), { now }).warnings).toBeUndefined();
     expect(problems(spec([custom({ pppStaleness: { maxAgeYears: 10 } })]))).toEqual([]);
   });
 
-  it('a spec plan in 2030 skips PPP territories (cap), or inflates them with the spec CPI table', () => {
+  it('a spec plan in 2030 prices stale PPP territories with a warning (cap, no skips: PRI-211), or inflates them with the spec CPI table', () => {
     const now = new Date('2030-01-01T00:00:00Z');
     const ppp = (extra: object = {}): PricingSpecProduct => ({ product: appleSub, targets: { type: 'strategy', strategy: 'ppp', base: { territory: 'US', amount: '9.99' }, ...extra } as PricingSpecProduct['targets'] });
+    const today = specTargets(ppp(), state(appleSub), { now: new Date('2026-10-27T00:00:00Z') });
+    expect(Object.keys(today.targets).sort()).toEqual(['GB', 'IN', 'TR', 'US']);
+    expect(today.pppPastLimit).toBeUndefined();
+
+    // cap: every territory priced with the stale figure as it is (same targets as today), each with a warning
     const capped = specTargets(ppp(), state(appleSub), { now });
-    expect(capped.targets).toEqual({});
-    expect(new Set(capped.skipped.map((s) => s.reason))).toEqual(new Set(['STALE_REFERENCE_DATA']));
-    // Today (2026) the same spec prices every territory
-    expect(Object.keys(specTargets(ppp(), state(appleSub), { now: new Date('2026-10-27T00:00:00Z') }).targets).sort()).toEqual(['GB', 'IN', 'TR', 'US']);
+    expect(capped.skipped).toEqual([]);
+    expect(capped.targets).toEqual(today.targets);
+    expect(capped.pppPastLimit).toEqual(['GB', 'IN', 'TR', 'US']);
+    expect(capped.warnings).toEqual(
+      ['GB', 'IN', 'TR', 'US'].map((territory) => ({ territory, message: expect.stringMatching(/^PPP data from 2024 is 6 years old \(more than 3\); .*; priced with it anyway \(no skips\)$/) }))
+    );
 
     const fresh = specTargets(ppp({ pppStaleness: { maxAgeYears: 10 } }), state(appleSub), { now });
+    expect(fresh.warnings).toBeUndefined();
+    expect(fresh.pppPastLimit).toBeUndefined();
     const inflated = specTargets(ppp({ pppStaleness: { mode: 'inflate', cpi: { US: '1.1', IN: '1.32' } } }), state(appleSub), { now });
-    // IN: multiplier x 1.32 / 1.1 = x1.2; US unchanged; GB and TR have no CPI ratio, so they're skipped
+    // IN: multiplier x 1.32 / 1.1 = x1.2; US unchanged; GB and TR have no CPI ratio, so they're priced as under cap
     expect(Number(inflated.targets.IN.amount) / Number(fresh.targets.IN.amount)).toBeCloseTo(1.2, 2);
     expect(inflated.targets.US).toEqual(fresh.targets.US);
-    expect(inflated.skipped.map((s) => `${s.territory}:${s.reason}`).sort()).toEqual(['GB:STALE_REFERENCE_DATA', 'TR:STALE_REFERENCE_DATA']);
-    expect(inflated.warnings).toEqual(expect.arrayContaining([{ territory: 'IN', message: expect.stringMatching(/inflated by relative CPI x1\.2000/) }]));
+    expect(inflated.skipped).toEqual([]);
+    expect(inflated.targets.GB).toEqual(fresh.targets.GB);
+    expect(inflated.targets.TR).toEqual(fresh.targets.TR);
+    expect(inflated.pppPastLimit).toEqual(['GB', 'TR']);
+    expect(inflated.warnings).toEqual(expect.arrayContaining([
+      { territory: 'IN', message: expect.stringMatching(/inflated by relative CPI x1\.2000/) },
+      { territory: 'GB', message: expect.stringMatching(/no CPI ratio was given to inflate it; priced with it anyway \(no skips\)$/) },
+    ]));
   });
 
   it('strategy specs use index figures as they are: IN base -> CH about 5.6x, no clamp (PRI-26)', () => {
