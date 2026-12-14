@@ -364,7 +364,7 @@ function skipReason(row: OfferPreviewRow): PlanSkip['reason'] {
   if (codes.includes('NO_CURRENT_PRICE')) return 'NOT_CONFIGURED';
   if (codes.includes('CURRENT_PRICE_UNREADABLE')) return 'AMBIGUOUS_STATE';
   if (codes.includes('CURRENCY_MISMATCH')) return 'CURRENCY_MISMATCH';
-  if (codes.includes('NO_PRICE_POINT') || codes.includes('NO_PRICE_LADDER')) return 'UNRESOLVED_PRICE_POINT';
+  if (codes.includes('NO_PRICE_LADDER')) return 'UNRESOLVED_PRICE_POINT';
   return 'INVALID_TARGET';
 }
 
