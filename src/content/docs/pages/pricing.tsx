@@ -295,7 +295,9 @@ export const plans: DocPage = {
             currency; regions billed in another currency (or moved to a new billing currency by Google Play) get it converted with the day&apos;s
             exchange rate (for a currency without a live rate, or when live rates are unavailable: Google Play&apos;s own price conversion, then the
             built-in fallback rates), rounded as chosen (nearest price ending by default, up to a price ending, or only to the currency&apos;s decimals) and
-            checked against Google Play&apos;s price range. The review lists each converted region with its rate and where the rate came from, and the
+            checked against Google Play&apos;s price range. A non-zero amount never converts to 0 (it gets at least the currency&apos;s
+            smallest unit), and an amount that converts to less than the smallest price ending (USD 0.99, JPY 1) is rounded up to the
+            currency&apos;s decimals instead of jumping to it; the review says when either happens. The review lists each converted region with its rate and where the rate came from, and the
             update uses the preview&apos;s rates only: if a rate or its source changed in between, that item is refused and you preview again. Only a
             region whose currency has no rate in any of the three refuses its item; it is never priced at a rate of 1. A fixed price with more decimals than its currency has (USD 4.999, JPY 100.5) is
             refused, not rounded. Items selected twice, or a subscription and one of its base plans,
