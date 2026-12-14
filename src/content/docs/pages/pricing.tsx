@@ -33,11 +33,10 @@ export const pricingStrategies: DocPage = {
           <p>
             A territory is never skipped because its currency has no live exchange rate. The bulk dialogs then use the store&apos;s own
             conversion: on Google Play its price conversion of USD 100 for the region (tax taken out), on the App Store its equalizations of
-            the subscription&apos;s USA price point nearest USD 100 (each territory&apos;s proceeds over the US proceeds). Without one, the
+            the subscription&apos;s or in-app purchase&apos;s USA price point nearest USD 100 (each territory&apos;s proceeds over the US proceeds). Without one, the
             built-in fallback rates of 2026-02-01 are used. Either way the row carries a warning naming the source and the rate. Only when none of
             them has a rate is the territory shown as &quot;Needs a manual price&quot;: it can&apos;t be selected and nothing is applied to it, never
-            a price at a rate of 1 or a zero price. App Store in-app purchases and the index checker have no store conversion and go straight to the
-            fallback rates.
+            a price at a rate of 1 or a zero price. The index checker has no store conversion and goes straight to the fallback rates.
           </p>
           <p>
             Compare the strategies for any base price on the public <Link href="/index-checker">index checker</Link>.

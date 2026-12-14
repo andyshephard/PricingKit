@@ -74,6 +74,7 @@ import {
 import { useUpdateProductPrices } from '@/hooks/use-products';
 import { apiFetch } from '@/lib/web/client';
 import { useRegionCurrencies } from '@/hooks/use-region-currencies';
+import { useAppleInAppPurchaseStoreRates } from '@/hooks/use-apple-store-rates';
 import { RegionCurrencyBadge, RegionCurrencyNotice } from '@/components/pricing/region-currency-notice';
 import { billingCurrencies, describeStoredCurrencyChange, storedCurrencyChanges, unpricedCurrencyChanges } from '@/components/pricing/region-currency';
 
@@ -183,7 +184,6 @@ export function BulkPricingModal({
   const googleLive = platform === 'google' ? liveCurrencies : undefined;
   // Play's own USD conversion: the rate for a currency the live exchange rates lack, before the fallback table (PRI-197)
   const googleUsdRates = platform === 'google' ? regionCurrencies?.usdRates : undefined;
-  const rateOptions = useMemo(() => (googleUsdRates ? { store: { store: 'google-play' as const, regions: googleUsdRates } } : {}), [googleUsdRates]);
 
   // Currency derived from selected base region: Apple's territory table; on
   // Google Play the region's live billing currency, else the region table's.
@@ -394,6 +394,30 @@ export function BulkPricingModal({
   // The currency each region is priced in: Play's live one (Google), else the
   // stored price's (the strategy's table for regions without either)
   const actualCurrencies = useMemo(() => billingCurrencies(normalizedPrices, googleLive), [normalizedPrices, googleLive]);
+
+  // App Store: a currency without a live exchange rate is priced at Apple's own conversion (the in-app
+  // purchase's price equalizations), else the built-in fallback rates, with a warning on the row (PRI-213).
+  // Read only when some region's currency needs it.
+  const needsAppleStoreRates = useMemo(
+    () =>
+      platform === 'apple' &&
+      open &&
+      exchangeRatesFetched &&
+      [...allRegions.map((r) => r.currency), baseCurrency].some((c) => c !== 'USD' && !(exchangeRates?.rates[c] && exchangeRates.rates[c] > 0)),
+    [platform, open, exchangeRatesFetched, allRegions, baseCurrency, exchangeRates]
+  );
+  const appleStoreRates = useAppleInAppPurchaseStoreRates(product.sku, needsAppleStoreRates).data;
+  const rateOptions = useMemo(
+    () =>
+      platform === 'apple'
+        ? appleStoreRates
+          ? { store: appleStoreRates }
+          : {}
+        : googleUsdRates
+          ? { store: { store: 'google-play' as const, regions: googleUsdRates } }
+          : {},
+    [platform, appleStoreRates, googleUsdRates]
+  );
 
 
   // Custom strategy: the table's multipliers, plus each territory it leaves out filled with its PPP multiplier
