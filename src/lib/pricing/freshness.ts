@@ -11,14 +11,17 @@
 // and can be years old for some countries, while exchange rates are live, so
 // for high-inflation currencies pppFactor / todayFX drifts badly. Two
 // policies (pppStalenessAdjustment):
-//   cap     (default) data older than maxAgeYears is not used: the territory
-//           is skipped (plans) or falls back to the static index (web app)
+//   cap     (default) data older than maxAgeYears is used as it is, with a
+//           warning on the territory (board decision PRI-211: no skips);
+//           plans also mark the PPP freshness entry stale, so refuseStale
+//           refuses them
 //   inflate the factor is carried forward with consumer price inflation:
 //           factor x (CPI_now / CPI_dataYear) in the territory, divided by
 //           the same ratio in the base territory (US CPI cancels out once
 //           multipliers are normalised to the base). The CPI ratios come from
 //           the caller (a spec's `cpi` table, or the World Bank FP.CPI.TOTL
-//           series in the web app); a territory without one is skipped.
+//           series in the web app); a territory without one is treated as
+//           under cap.
 // Framework-free: no network. Pure functions over dates passed in.
 
 import { PRICE_TIER_DATA_GENERATED_AT } from '../apple-connect/price-tier-meta';
@@ -185,7 +188,7 @@ export function strategyReferenceData(strategy: string): Array<Exclude<Reference
 export type PppStalenessMode = 'cap' | 'inflate';
 
 export interface PppStalenessPolicy {
-  /** cap (default): don't use data older than maxAgeYears; inflate: carry it forward by CPI */
+  /** cap (default): use data older than maxAgeYears as it is, with a warning; inflate: carry it forward by CPI */
   mode?: PppStalenessMode;
   /** Data older than this many years (current year - data year) is stale. Default 3. */
   maxAgeYears?: number;
@@ -198,7 +201,7 @@ export type PppStalenessResult =
   | { ok: true; factorRatio: 1; stale: false; ageYears: number }
   /** Stale, inflated: multiply the factor (or a base-normalised multiplier) by factorRatio */
   | { ok: true; factorRatio: number; stale: true; ageYears: number; note: string }
-  /** Stale and not usable */
+  /** Stale and not adjusted: callers use it as it is, with a warning (no skips) */
   | { ok: false; stale: true; ageYears: number; reason: string };
 
 /**

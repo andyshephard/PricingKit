@@ -22,6 +22,7 @@ import {
   convertFixedAmount,
   CONVERTED_FIXED_PRICE,
   CURRENCY_CONVERTED,
+  CONVERTED_PRICE_ADJUSTED,
   decimalToMoney,
   moneyToDecimal,
   normalizeDecimal,
@@ -36,6 +37,7 @@ import {
   FIXED_CONVERSION_ROUNDINGS,
   fitPlayPriceRange,
   formatRate,
+  smallestPriceEnding,
   MISSING_EXCHANGE_RATE,
   type FixedConversionRounding,
   type PlayPriceRangeWarning,
@@ -65,7 +67,11 @@ import { currencyCodeSchema, googlePlayBasePlanIdSchema, googlePlaySkuSchema, re
 // amount is rounded by `operation.rounding` (nearest-99 by default, round-up,
 // or none: only to the currency's decimals), then fitted to Play's price range
 // like every other new price. Each converted region carries a
-// CONVERTED_FIXED_PRICE warning with the rate and its source. No region is
+// CONVERTED_FIXED_PRICE warning with the rate and its source. A non-zero
+// amount never converts to 0 (at least the currency's smallest unit), and a
+// conversion below the smallest price ending (USD 0.99, JPY 1, XOF 100) is
+// rounded up to the currency's decimals instead of jumping to it; either adds
+// a CONVERTED_PRICE_ADJUSTED warning (PRI-203). No region is
 // skipped for its currency: only with no rate anywhere is the whole item
 // refused (MISSING_EXCHANGE_RATE, nothing written), never priced at 1.0. The
 // preview answers `exchangeRates.used` (per "<region>:<currency>" the rates
@@ -131,8 +137,11 @@ type ConversionWarning = {
   to: string;
 };
 
+/** A converted price that isn't the plain rounding of the conversion: a 0 lifted to the smallest unit, or kept below a price ending */
+type ConversionAdjustedWarning = { regionCode: string; code: typeof CONVERTED_PRICE_ADJUSTED; message: string };
+
 /** A region that is written, with something to know about its new price */
-type RegionWarning = PlayPriceRangeWarning | ConversionWarning;
+type RegionWarning = PlayPriceRangeWarning | ConversionWarning | ConversionAdjustedWarning;
 
 /** A region Play now bills in another currency than its stored price's */
 type CurrencyChange = {
@@ -308,9 +317,10 @@ function planRegions(
 ): RegionPlan {
   const plan: RegionPlan = { changes: [], skippedRegions: [], warnings: [], unconvertible: [] };
   /** Plans the new price, raised to Google's published minimum for the region when below it */
-  const change = (regionCode: string, current: Money, computed: Money, converted?: ConversionWarning, rateUsed?: RateUsed) => {
+  const change = (regionCode: string, current: Money, computed: Money, converted?: ConversionWarning, rateUsed?: RateUsed, adjusted?: ConversionAdjustedWarning) => {
     const { price, warning } = fitPlayPriceRange(regionCode, computed);
     if (converted) plan.warnings.push(converted);
+    if (adjusted) plan.warnings.push(adjusted);
     if (warning) plan.warnings.push(warning);
     plan.changes.push({ regionCode, oldPrice: formatMoney(current), newPrice: formatMoney(price), price, current, ...(rateUsed ? { converted: rateUsed } : {}) });
   };
@@ -367,6 +377,17 @@ function planRegions(
     const result = convertFixedAmount(amount.amount, from, billedIn, { [from]: r.fromRate.rate, [billedIn]: r.toRate.rate }, conversion.rounding);
     if ('error' in result) throw new Error(result.error); // both rates resolved above
     const computed: Money = { currencyCode: billedIn, ...decimalToMoney(result.amount) };
+    const converted = `${regionCode}: ${from} ${amount.amount} converted to ${billedIn}`;
+    const adjusted: ConversionAdjustedWarning | undefined =
+      result.adjustment === 'SMALLEST_UNIT'
+        ? { regionCode, code: CONVERTED_PRICE_ADJUSTED, message: `${converted} rounds to 0, so it is set to ${formatMoney(computed)}, the currency's smallest unit` }
+        : result.adjustment === 'BELOW_PRICE_ENDING'
+          ? {
+              regionCode,
+              code: CONVERTED_PRICE_ADJUSTED,
+              message: `${converted} is below the smallest price ending (${billedIn} ${smallestPriceEnding(billedIn)}), so it is rounded up to the decimals instead: ${formatMoney(computed)}`,
+            }
+          : undefined;
     change(
       regionCode,
       current,
@@ -380,7 +401,8 @@ function planRegions(
         from,
         to: billedIn,
       },
-      r.rateUsed
+      r.rateUsed,
+      adjusted
     );
   };
   /**

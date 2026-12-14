@@ -164,7 +164,8 @@ export const pricingStrategies: DocPage = {
               the plan warns, listing the filled territories and their multipliers. The fill is PPP&apos;s own ratio whatever the table gives the base
               territory. The plan then records the PPP index&apos;s age (so <code>freshness.refuseStale</code> applies), and{' '}
               <code>pppStaleness</code> may be given: <code>inflate</code> carries the filled multipliers forward with <code>cpi</code>; under the
-              default cap, PPP data that is too old is still used for the fill, with a warning, rather than leaving the territory unpriced.
+              default cap, PPP data that is too old is still used for the fill, with a warning, as for the <code>ppp</code> strategy (see{' '}
+              <DocLink to="reference-data#stale-ppp-factors">stale PPP factors</DocLink>).
             </li>
             <li>
               <code>&quot;multipliersFile&quot;: &quot;multipliers.csv&quot;</code> reads the table from a CSV next to the spec (inside the working
@@ -294,7 +295,9 @@ export const plans: DocPage = {
             currency; regions billed in another currency (or moved to a new billing currency by Google Play) get it converted with the day&apos;s
             exchange rate (for a currency without a live rate, or when live rates are unavailable: Google Play&apos;s own price conversion, then the
             built-in fallback rates), rounded as chosen (nearest price ending by default, up to a price ending, or only to the currency&apos;s decimals) and
-            checked against Google Play&apos;s price range. The review lists each converted region with its rate and where the rate came from, and the
+            checked against Google Play&apos;s price range. A non-zero amount never converts to 0 (it gets at least the currency&apos;s
+            smallest unit), and an amount that converts to less than the smallest price ending (USD 0.99, JPY 1) is rounded up to the
+            currency&apos;s decimals instead of jumping to it; the review says when either happens. The review lists each converted region with its rate and where the rate came from, and the
             update uses the preview&apos;s rates only: if a rate or its source changed in between, that item is refused and you preview again. Only a
             region whose currency has no rate in any of the three refuses its item; it is never priced at a rate of 1. A fixed price with more decimals than its currency has (USD 4.999, JPY 100.5) is
             refused, not rounded. Items selected twice, or a subscription and one of its base plans,
@@ -433,7 +436,17 @@ export const plans: DocPage = {
             <code>PRICE_OUT_OF_RANGE</code> (422), naming the region when Google does and quoting Google&apos;s own message. Google Play refuses
             the whole write, so nothing in that product or base plan changes. This applies to the product and base plan editors, the bulk update
             (shown as the item&apos;s error) and <code>pricingkit apply</code>, base prices and offers alike. Change that region&apos;s price, or
-            leave the region out, and try again. Offer prices aren&apos;t checked against the table before sending.
+            leave the region out, and try again.
+          </p>
+          <p>
+            <strong>Google Play offer prices</strong> follow the same rule wherever a plan or sync decides them: a <code>fixed</code> price or a{' '}
+            <code>percentOfCurrent</code> result below the country&apos;s minimum becomes the minimum, and for <code>play.absoluteDiscount</code>,
+            where Google Play works the price out itself, the amount off is lowered so the estimated offer price is the minimum. The plan shows the
+            raised price (or smaller amount off) with a <code>RAISED_TO_STORE_MINIMUM</code> warning, and that is what <code>pricingkit apply</code>{' '}
+            sends. If the minimum isn&apos;t below the base price over the phase, the country is skipped as not below the base price. Above the
+            maximum the price stays, with <code>ABOVE_STORE_MAXIMUM</code>. Relative discounts and free phases aren&apos;t checked. Apply never
+            changes a planned price: a plan made before this check, or edited by hand, is sent as it is and the run notes each price outside the
+            range (a <code>WARNING</code> on the op).
           </p>
         </>
       ),
@@ -726,24 +739,26 @@ export const referenceData: DocPage = {
         <>
           <p>
             PPP conversion factors are annual and lag. For high-inflation currencies an old factor against today&apos;s exchange rate prices badly. With
-            the <code>ppp</code> strategy (and the territories a <code>custom</code> table fills from PPP, except that cap never leaves them
-            unpriced; see Custom multipliers):
+            the <code>ppp</code> strategy (and the territories a <code>custom</code> table fills from PPP), no territory is left unpriced
+            because its PPP data is old:
           </p>
           <ul>
             <li>
-              <code>{'"pppStaleness": { "mode": "cap", "maxAgeYears": 3 }'}</code> (the default) skips territories whose PPP data is older (
-              <code>STALE_REFERENCE_DATA</code>).
+              <code>{'"pppStaleness": { "mode": "cap", "maxAgeYears": 3 }'}</code> (the default) prices territories whose PPP data is older with
+              that data as it is, and warns on each of them. The plan&apos;s PPP freshness entry is then marked stale, even within its{' '}
+              <code>maxAgeDays</code>, so <code>freshness.refuseStale</code> refuses the plan.
             </li>
             <li>
               <code>&quot;mode&quot;: &quot;inflate&quot;</code> carries the factor forward with <code>cpi</code>: each territory&apos;s CPI now over
               its CPI in the data year (the base territory&apos;s is required), so the multiplier becomes multiplier x cpi[t] / cpi[base]. Territories
-              without a ratio are skipped.
+              without a ratio are priced as under cap.
             </li>
           </ul>
           <p>
             The web app&apos;s <code>/api/ppp</code> applies the same policy per country to whichever live figure it uses, by that figure&apos;s year (
-            <code>?pppStale=cap|inflate&amp;pppMaxAge=3</code>): capped countries use the static index, and inflate uses World Bank CPI (FP.CPI.TOTL)
-            relative to the US.
+            <code>?pppStale=cap|inflate&amp;pppMaxAge=3</code>): capped countries keep their old figure, flagged <code>pppStale</code>, and inflate
+            uses World Bank CPI (FP.CPI.TOTL) relative to the US (without CPI data, the old figure as under cap). The bulk pricing dialogs price those
+            countries and show a note on each.
           </p>
         </>
       ),

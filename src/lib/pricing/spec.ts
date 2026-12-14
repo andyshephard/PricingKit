@@ -48,10 +48,12 @@
 // - "consent": the existing-subscriber rules (price-increase.ts) need the
 //   billing period and the last increase; "maxIncreaseWithoutConsent": true
 //   refuses a plan in which any territory would need subscribers' consent.
-// - "pppStaleness" (ppp strategy): cap (default; skip PPP data older than
-//   maxAgeYears) or inflate (carry it forward with the "cpi" ratios given).
-//   Also allowed on custom, for the territories it fills from PPP: inflate
-//   works the same; data cap would refuse is used anyway, with a warning.
+// - "pppStaleness" (ppp strategy): cap (default; PPP data older than
+//   maxAgeYears is used as it is, with a warning on the territory and the
+//   PPP freshness entry marked stale) or inflate (carry it forward with the
+//   "cpi" ratios given; a territory without one is treated as under cap).
+//   Also allowed on custom, for the territories it fills from PPP. Never a
+//   skip (board decision PRI-211); "freshness.refuseStale" refuses the plan.
 // - "freshness": maximum ages of the reference data (freshness.ts); stale
 //   data is a warning, or refuses the plan with "refuseStale".
 //
@@ -428,6 +430,12 @@ export interface SpecTargetResult {
   needsStoreRates?: string[];
   /** custom strategy: territories the table left out and priced with their PPP multiplier (static index), shown in table units */
   filled?: Record<string, Decimal>;
+  /**
+   * ppp strategy and custom's PPP fills: territories priced with PPP data older than the staleness policy
+   * allows (cap, or inflate without a CPI ratio). Never skipped (board decision PRI-211); the plan marks the
+   * PPP freshness entry stale, so refuseStale refuses it.
+   */
+  pppPastLimit?: string[];
 }
 
 /**
@@ -606,7 +614,7 @@ function strategyTargets(
   const baseAmount = decimalToNumber(t.base.amount);
   const warnings: Array<{ territory: string; message: string }> = [];
 
-  // PPP data older than the policy allows: skip (cap) or inflate by relative CPI
+  // PPP data older than the policy allows: used with a warning (cap) or inflated by relative CPI
   const ppp = t.strategy === 'ppp' ? pppAdjustments(t, now) : undefined;
   const baseMultiplier = custom ? decimalToNumber(custom[t.base.territory] ?? '1') : 1;
   // Territories the custom table leaves out are priced from their PPP multiplier (static index), never skipped.
@@ -614,6 +622,8 @@ function strategyTargets(
   // the cap policy would refuse is still used (no skips), with a warning saying so.
   const fillStaleness = custom ? pppAdjustments(t, now) : undefined;
   const fillNotes: Record<string, string> = {};
+  const fillPastLimit = new Set<string>();
+  const pastLimit = new Set<string>();
   const filled = custom
     ? fillMissingMultipliers(custom, t.base.territory, wanted, (territory) => {
         const currency = state.territories[territory]?.currency || undefined;
@@ -621,6 +631,7 @@ function strategyTargets(
         const adjustment = fillStaleness!(territory);
         if (!adjustment.ok) {
           fillNotes[territory] = `${adjustment.reason}; the PPP fill uses it anyway (no skips)`;
+          fillPastLimit.add(territory);
           return relative;
         }
         if (adjustment.stale) fillNotes[territory] = `PPP fill: ${adjustment.note}`;
@@ -641,15 +652,17 @@ function strategyTargets(
       const fill = filled[territory];
       customMultiplier = fill ? fill.relative : decimalToNumber(custom[territory] ?? '1') / baseMultiplier;
       if (fill && fillNotes[territory]) warnings.push({ territory, message: fillNotes[territory] });
+      if (fill && fillPastLimit.has(territory)) pastLimit.add(territory);
     }
     let dynamicPPP: DynamicPPPData | undefined;
     if (ppp) {
       const adjustment = ppp(territory);
       if (!adjustment.ok) {
-        skip(territory, 'STALE_REFERENCE_DATA', adjustment.reason);
-        continue;
-      }
-      if (adjustment.stale) {
+        // Past the staleness limit (cap, or inflate without this territory's CPI ratio): priced with the
+        // stale figure anyway (board decision PRI-211: no skips), with a warning; refuseStale refuses the plan
+        warnings.push({ territory, message: `${adjustment.reason}; priced with it anyway (no skips)` });
+        pastLimit.add(territory);
+      } else if (adjustment.stale) {
         const entry = getPricingIndexEntry(territory);
         // Used as it is (no clamp): calculateRegionalPrice warns when it looks suspect
         const multiplier = entry.pppMultiplier * adjustment.factorRatio;
@@ -668,7 +681,15 @@ function strategyTargets(
     for (const message of price.warnings ?? []) warnings.push({ territory, message: message.startsWith(`${territory}: `) ? message.slice(territory.length + 2) : message });
   }
   const usedFills = Object.fromEntries(Object.entries(filled).filter(([territory]) => territory in targets).map(([territory, fill]) => [territory, fill.table]));
-  return { targets, skipped, ...(warnings.length > 0 ? { warnings } : {}), ...(Object.keys(usedFills).length > 0 ? { filled: usedFills } : {}), ...(needsStoreRates.length > 0 ? { needsStoreRates } : {}) };
+  const pppPastLimit = [...pastLimit].filter((territory) => territory in targets).sort();
+  return {
+    targets,
+    skipped,
+    ...(warnings.length > 0 ? { warnings } : {}),
+    ...(Object.keys(usedFills).length > 0 ? { filled: usedFills } : {}),
+    ...(needsStoreRates.length > 0 ? { needsStoreRates } : {}),
+    ...(pppPastLimit.length > 0 ? { pppPastLimit } : {}),
+  };
 }
 
 /** Per territory: may the static PPP data be used (and scaled by how much) under the spec's staleness policy? */

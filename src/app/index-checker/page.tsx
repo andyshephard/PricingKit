@@ -221,7 +221,7 @@ export default function IndexCheckerPage() {
               <p className="text-xs text-muted-foreground">
                 {pppMetadata.pppStaleness.regions.length} countries have PPP data older than {pppMetadata.pppStaleness.maxAgeYears} years:{' '}
                 {pppMetadata.pppStaleness.mode === 'inflate' ? 'carried forward by consumer price inflation where available, ' : ''}
-                otherwise the static index is used ({pppMetadata.pppStaleness.regions.map((r) => `${r.region} ${r.year}`).join(', ')}).
+                otherwise used as they are, so check those prices ({pppMetadata.pppStaleness.regions.map((r) => `${r.region} ${r.year}`).join(', ')}).
               </p>
             )}
           </div>

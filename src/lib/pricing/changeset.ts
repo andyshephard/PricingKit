@@ -127,7 +127,7 @@ export interface PlanSkip {
     | 'AMBIGUOUS_STATE'
     /** Read only, from plans written before 2026-12-14: Play's price was further from the target than the deviation threshold (now a warning; the price is written) */
     | 'DEVIATION_ABOVE_THRESHOLD'
-    /** Strategy targets: the reference data (e.g. PPP) is older than the spec allows and can't be adjusted */
+    /** Read only, from plans written before 2026-12-14: PPP data older than the spec's staleness policy (now priced with a warning, PRI-211) */
     | 'STALE_REFERENCE_DATA';
   detail?: string;
 }

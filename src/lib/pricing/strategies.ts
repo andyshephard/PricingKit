@@ -278,7 +278,7 @@ export interface DynamicPPPData {
     source: 'imf-weo' | 'world-bank' | 'static';
     /** Data year of the live PPP factor (IMF WEO or World Bank, see source) */
     pppYear?: number;
-    /** The factor was older than the staleness policy allows (static index used, or inflated by CPI) */
+    /** The factor was older than the staleness policy allows: used as it is (with a warning), or inflated by CPI */
     pppStale?: boolean;
   };
 }

@@ -86,6 +86,7 @@ import type { StoreExchangeRates } from '@/lib/pricing/strategies';
 import { BUILT_IN_CONVERSION_RATES, storeConversionRates, type ConversionRates } from '@/lib/pricing/currency-change';
 import { assertRegionCurrencies, fetchLiveRegions, regionCurrencyMismatches, REGION_CURRENCY_CHANGED, type LiveRegions } from '@/lib/google-play/region-currencies';
 import { explainPlayPriceRefusal, PRICE_OUT_OF_RANGE } from '@/lib/google-play/price-range';
+import { checkPlayPriceRange } from '@/lib/pricing/play-price-ranges';
 import { ApiError, getErrorStatus } from '@/lib/utils/api-error';
 import { isBudgetExceeded, type RequestBudget } from '@/lib/utils/request-budget';
 
@@ -650,10 +651,14 @@ export class PlayAdapter implements PlatformAdapter {
     const sendsRegions = op.kind === 'updateOffer' || op.kind === 'updateOfferPrices' || (op.kind === 'createOffer' && !context.pending?.includes('activate'));
     const oldCurrencyRegions = sendsRegions ? await this.assertOfferCurrencies(op) : undefined;
     // Recorded for undo: an update's regions whose earlier price Play would refuse now (old currency)
-    const record = oldCurrencyRegions && (op.kind === 'updateOffer' || op.kind === 'updateOfferPrices') ? { oldCurrencyRegions } : undefined;
+    const currencyRecord = oldCurrencyRegions && (op.kind === 'updateOffer' || op.kind === 'updateOfferPrices') ? { oldCurrencyRegions } : undefined;
+    // Prices the plan decided outside Google Play's published range (a plan from before the check, or edited): sent as planned, noted
+    const priceRangeWarnings = sendsRegions ? offerPriceRangeWarnings(op) : [];
+    const record =
+      currencyRecord || priceRangeWarnings.length > 0 ? { ...currencyRecord, ...(priceRangeWarnings.length > 0 ? { priceRangeWarnings } : {}) } : undefined;
     try {
       const response = await this.applyPlayOffer(op, context);
-      return record ? { ...response, ...record } : response;
+      return record ? { ...response, ...record, ...(priceRangeWarnings.length > 0 ? { warning: priceRangeWarnings.join('; ') } : {}) } : response;
     } catch (error) {
       if (record && error && typeof error === 'object') {
         const partial = (error as { partialResponse?: Record<string, unknown> }).partialResponse;
@@ -778,6 +783,34 @@ export class PlayAdapter implements PlatformAdapter {
         return { deleted: offerId };
     }
   }
+}
+
+/**
+ * Google Play's published range checked against the phase prices an offer
+ * create or patch sends in the regions it changes (fixed prices only: Play
+ * works discounted prices out itself, and free phases have none). The plan
+ * raises a price below the minimum where it decides it (board decision on
+ * PRI-190), so the sent offer is the planned one; a price still outside the
+ * range here is sent unchanged and noted. Google's refusal
+ * (PRICE_OUT_OF_RANGE) is the backstop.
+ */
+function offerPriceRangeWarnings(op: PlayOfferOp): string[] {
+  const after = op.after;
+  if (!after) return [];
+  const changed = new Set(op.before ? changedPlayRegions(op.before, after) : Object.keys(after.regions));
+  const warnings: string[] = [];
+  for (const phase of after.phases) {
+    for (const [region, config] of Object.entries(phase.regions)) {
+      if (config.type !== 'price' || !changed.has(region)) continue;
+      const range = checkPlayPriceRange(region, config.currency, config.amount);
+      if (range.status === 'raised') {
+        warnings.push(`${region}: ${config.currency} ${config.amount} is below Google Play's minimum of ${range.range.currency} ${range.amount} there; sent unchanged as planned (plan again to raise it)`);
+      } else if (range.status === 'aboveMaximum') {
+        warnings.push(range.message);
+      }
+    }
+  }
+  return [...new Set(warnings)];
 }
 
 function billingPeriodOf(product: ProductRef, basePlan: BasePlan): string {
