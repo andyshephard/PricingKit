@@ -10,7 +10,7 @@
 // (territory codes included).
 // Framework-free: no file access (the CLI reads the file).
 
-import { compareDecimal, isDecimalString, normalizeDecimal, type Decimal } from './decimal';
+import { compareDecimal, decimalFromNumber, isDecimalString, normalizeDecimal, type Decimal } from './decimal';
 import { PRICES_CSV_FORMAT_LINE, PricesCsvError, parseCsvRecords } from './prices-csv';
 
 export class MultiplierCsvError extends Error {
@@ -113,4 +113,42 @@ export function relativeMultipliers(table: Record<string, Decimal>, baseTerritor
   const out: Record<string, number> = { [baseTerritory]: 1 };
   for (const [territory, m] of Object.entries(table)) out[territory] = Number(m) / base;
   return out;
+}
+
+/** A territory the custom table leaves out, filled from PPP */
+export interface FilledMultiplier {
+  /** The PPP multiplier relative to the base territory, unclamped: what the territory is priced with */
+  relative: number;
+  /** The same in the table's own units (x the table's base multiplier, 1 if absent), to 4 decimals: for display */
+  table: Decimal;
+  /** Whether `table` is a valid table entry (within [0.01, 10]), so it can be copied into the table */
+  copyable: boolean;
+}
+
+/**
+ * The territories a custom table leaves out (the board's "no skips" rule: a
+ * selected territory is never left unpriced, and never priced at a silent
+ * 1.0). Each gets its PPP multiplier relative to the base territory
+ * (`pppRelative`, e.g. pppFillMultiplier), used as it is (index figures are
+ * never clamped); the table-unit value is for display and copying only. The
+ * base territory and territories in the table are never filled. Keys are
+ * alpha-2, sorted.
+ */
+export function fillMissingMultipliers(
+  table: Record<string, Decimal>,
+  baseTerritory: string,
+  territories: string[],
+  pppRelative: (territory: string) => number
+): Record<string, FilledMultiplier> {
+  const baseMultiplier = Number(table[baseTerritory] ?? '1');
+  const filled: Record<string, FilledMultiplier> = {};
+  for (const territory of [...new Set(territories)].sort()) {
+    if (territory === baseTerritory || territory in table) continue;
+    const relative = pppRelative(territory);
+    if (!Number.isFinite(relative) || relative <= 0) continue;
+    const tableValue = decimalFromNumber(relative * baseMultiplier, 4);
+    const copyable = compareDecimal(tableValue, MIN_CUSTOM_MULTIPLIER) >= 0 && compareDecimal(tableValue, MAX_CUSTOM_MULTIPLIER) <= 0;
+    filled[territory] = { relative, table: tableValue, copyable };
+  }
+  return filled;
 }
