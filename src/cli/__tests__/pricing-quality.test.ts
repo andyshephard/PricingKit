@@ -253,6 +253,21 @@ describe("Google Play's published price ranges", () => {
     expect(changeSet.dataFreshness?.map((f) => f.id)).toEqual(['playPriceRanges']);
     expect(play.writes()).toEqual([]);
   });
+
+  it('a proceeds target raised to the minimum: the note gives no deviation or proceeds for the lower price', async () => {
+    writeSpec(
+      [{ product: { platform: 'google', type: 'subscription', productId: 'pro', basePlanId: 'annual' }, targets: { type: 'fixed', prices: { US: '0.03' } }, measure: 'proceeds' }],
+      {},
+      { packageName: 'com.example.app' }
+    );
+    expect((await plan(googleEnv)).code).toBe(2);
+    const changeSet = readPlan();
+    const [us] = changeSet.ops as BasePriceOp[];
+    expect(us.after).toEqual({ currency: 'USD', amount: '0.05' });
+    expect(us.note).toBe("target proceeds 0.03 USD, price raised to Google Play's minimum 0.05; proceeds not estimated");
+    expect(changeSet.warnings).toContainEqual({ opId: us.id, message: expect.stringMatching(/^US: USD 0\.0\d is below Google Play's minimum of USD 0\.05 there; raised to USD 0\.05$/) });
+    expect(changeSet.priceChanges?.[0]).not.toHaveProperty('proceeds.after');
+  });
 });
 
 describe('custom multipliers from CSV', () => {

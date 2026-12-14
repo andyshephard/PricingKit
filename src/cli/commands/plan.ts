@@ -102,10 +102,12 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
     if (entry.product.platform === 'google' && Object.keys(resolved.resolved).length > 0) checkedPlayRanges = true;
     for (const [territory, snapped] of Object.entries(resolved.resolved)) {
       let price = snapped;
+      let raisedToMinimum = false;
       // Google Play's published range: below the minimum, the price is raised to it; above the maximum it stays. Both warn.
       if (entry.product.platform === 'google') {
         const range = checkPlayPriceRange(territory, price.currency, price.amount);
         if (range.status === 'raised') {
+          raisedToMinimum = true;
           // Play's tax and the estimated proceeds were for the lower price: drop them rather than show wrong figures
           const { tax: _tax, proceeds: _proceeds, ...rest } = price;
           price = {
@@ -119,12 +121,15 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
           strategyWarnings.push({ product: entry.product, territory, message: range.message.slice(`${territory}: `.length) });
         }
       }
+      // A raised proceeds target: the deviation was measured on the lower price's estimated proceeds, so give none
       const note =
-        price.measure === 'proceeds'
-          ? `target proceeds ${price.target} ${price.currency}, proceeds ${price.proceeds ?? '?'}${price.proceedsEstimated ? ' (estimated)' : ''} at price ${price.amount} (${price.deviation}, ${price.deviationRatio})`
-          : price.deviation !== '0'
-            ? `target ${price.target} ${price.currency}, snapped by ${price.deviation} (${price.deviationRatio})`
-            : undefined;
+        price.measure === 'proceeds' && raisedToMinimum
+          ? `target proceeds ${price.target} ${price.currency}, price raised to Google Play's minimum ${price.amount}; proceeds not estimated`
+          : price.measure === 'proceeds'
+            ? `target proceeds ${price.target} ${price.currency}, proceeds ${price.proceeds ?? '?'}${price.proceedsEstimated ? ' (estimated)' : ''} at price ${price.amount} (${price.deviation}, ${price.deviationRatio})`
+            : price.deviation !== '0'
+              ? `target ${price.target} ${price.currency}, snapped by ${price.deviation} (${price.deviationRatio})`
+              : undefined;
       targets[territory] = {
         currency: price.currency,
         amount: price.amount,
