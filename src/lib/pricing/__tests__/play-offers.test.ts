@@ -182,7 +182,8 @@ describe('Play phase prices per region', () => {
     expect(absolute.find((r) => r.region === 'GB')!.flags[0].code).toBe('DISCOUNT_TOO_LARGE');
     const fixed = derivePlayPhasePrices({ pricing: { type: 'fixed', prices: { US: '29.99', GB: '59.99' } }, phase, billingPeriod: 'P1Y', base, territories: 'all' });
     expect(fixed.find((r) => r.region === 'US')).toMatchObject({ ok: true, discount: '30' });
-    expect(fixed.find((r) => r.region === 'GB')!.flags[0].code).toBe('NOT_BELOW_CURRENT');
+    // Not below the base: priced at the highest Play price below it, with a warning (PRI-227)
+    expect(fixed.find((r) => r.region === 'GB')).toMatchObject({ ok: true, offerPrice: '49.98', flags: [{ code: 'NOT_BELOW_CURRENT', severity: 'warning' }] });
   });
 
   it("prices percent-of-current with Play's own prices, prorated over the phase", () => {

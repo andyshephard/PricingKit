@@ -66,9 +66,9 @@ describe('offer phase prices against Google Play price ranges', () => {
     expect(rows.find((r) => r.region === 'JP')).toMatchObject({ ok: true, offerPrice: '7', config: { amount: '93' } });
   });
 
-  it('refuses a region whose minimum is not below the base price over the phase', () => {
+  it('warns on a fixed price whose minimum is not below the base (PRI-227: written), and refuses that amount off', () => {
     const fixed = derivePlayPhasePrices({ pricing: { type: 'fixed', prices: { US: '0.01' } }, phase, billingPeriod: 'P1Y', base: base({ US: ['USD', '0.05'] }), territories: 'all' });
-    expect(fixed[0].ok).toBe(false);
+    expect(fixed[0]).toMatchObject({ ok: true, offerPrice: '0.05' });
     expect(codes(fixed[0])).toEqual(['RAISED_TO_STORE_MINIMUM', 'NOT_BELOW_CURRENT']);
     const absolute = derivePlayPhasePrices({ pricing: { type: 'play.absoluteDiscount', amounts: { US: '0.04' } }, phase, billingPeriod: 'P1Y', base: base({ US: ['USD', '0.05'] }), territories: 'all' });
     expect(absolute[0].ok).toBe(false);

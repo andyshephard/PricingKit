@@ -180,6 +180,32 @@ function fitPhasePrice(row: PlayPreviewRow, amount: Decimal): Decimal {
   return range.status === 'raised' ? range.amount : amount;
 }
 
+/**
+ * A fixed or percent-of-current phase price must be below the base price over
+ * the phase. When `price` isn't, the region takes the highest Play price below
+ * it: one minor unit under the prorated base (rounded down), if that is above
+ * zero and not under Google Play's minimum there. When there is none, `price`
+ * stays. Either way the row gets a warning and the region is priced, never
+ * skipped (board decision, PRI-227, following PRI-206 for the App Store).
+ * `what` names the price for the warning.
+ */
+function belowBase(row: PlayPreviewRow, price: Decimal, scale: number, what: string): Decimal {
+  if (row.proratedBase === null || compareDecimal(price, row.proratedBase) < 0) return price;
+  const currency = row.currency;
+  const text = `${what} is not below the base price over the phase (${normalizeDecimal(row.proratedBase)} ${currency})`;
+  let below = roundDecimal(row.proratedBase, scale, 'floor');
+  if (compareDecimal(below, row.proratedBase) >= 0) below = subtractDecimal(below, scale === 0 ? '1' : `0.${'0'.repeat(scale - 1)}1`);
+  const range = checkPlayPriceRange(row.region, currency, below);
+  if (compareDecimal(below, '0') > 0 && range.status !== 'raised') {
+    below = normalizeDecimal(below);
+    row.flags.push(flag('NOT_BELOW_CURRENT', 'warning', `${text}; used ${below} ${currency}, the highest Play price below it`));
+    return below;
+  }
+  const minimum = range.status === 'raised' ? ` (Google Play's minimum there is ${currency} ${range.amount})` : '';
+  row.flags.push(flag('NOT_BELOW_CURRENT', 'warning', `${text}, and no Play price is${minimum}; used ${price} ${currency}, which Play may refuse`));
+  return price;
+}
+
 /** Regions a derivation covers */
 export function playDerivationRegions(input: Pick<PlayDerivationInput, 'pricing' | 'base' | 'territories'>): string[] {
   if (input.territories !== 'all') return [...new Set(input.territories)].sort();
@@ -409,7 +435,8 @@ export function derivePlayPhasePrices(input: PlayDerivationInput): PlayPreviewRo
         }
         const amount = ruleAmount(written, 'price');
         if (amount === undefined) return row;
-        const price = fitPhasePrice(row, amount);
+        const fitted = fitPhasePrice(row, amount);
+        const price = belowBase(row, fitted, scale, `${fitted} ${currency}`);
         row.config = { type: 'price', currency, amount: price };
         row.offerPrice = price;
         break;
@@ -430,14 +457,15 @@ export function derivePlayPhasePrices(input: PlayDerivationInput): PlayPreviewRo
           return row;
         }
         const played = normalizeDecimal(snapped.amount);
-        const amount = fitPhasePrice(row, played);
+        const fitted = fitPhasePrice(row, played);
+        const amount = belowBase(row, fitted, scale, `Play's price for the target ${row.exactTarget} ${currency}, ${fitted},`);
         row.config = { type: 'price', currency, amount };
         row.offerPrice = amount;
         row.deviation = subtractDecimal(amount, row.exactTarget);
         row.deviationRatio = deviationRatio(row.exactTarget, amount);
         if (compareDecimal(row.deviationRatio, threshold) > 0) {
           // A warning only (board decision 2026-12-14, no skips): Play's price is written and the plan says how far it is from the rule
-          row.flags.push(flag('DEVIATION_ABOVE_THRESHOLD', 'warning', `Play's price ${amount} is ${row.deviationRatio} away from the target ${row.exactTarget} (threshold ${threshold}); written as ${amount === played ? "Play's price" : "Google Play's minimum"}`));
+          row.flags.push(flag('DEVIATION_ABOVE_THRESHOLD', 'warning', `Play's price ${amount} is ${row.deviationRatio} away from the target ${row.exactTarget} (threshold ${threshold}); written as ${amount === played ? "Play's price" : amount === fitted ? "Google Play's minimum" : 'the highest Play price below the base price'}`));
         }
         break;
       }
@@ -446,9 +474,6 @@ export function derivePlayPhasePrices(input: PlayDerivationInput): PlayPreviewRo
     if (row.offerPrice !== null && row.proratedBase !== null) {
       row.discount = roundDecimal(subtractDecimal(row.proratedBase, row.offerPrice), scale);
       row.discountPercent = compareDecimal(row.proratedBase, '0') > 0 ? divideDecimal(multiplyDecimal(row.discount, '100'), row.proratedBase, 2) : null;
-      if ((pricing.type === 'fixed' || pricing.type === 'percentOfCurrent') && compareDecimal(row.offerPrice, row.proratedBase) >= 0) {
-        row.flags.push(flag('NOT_BELOW_CURRENT', 'error', `${row.offerPrice} ${currency} is not below the base price over the phase (${roundDecimal(row.proratedBase, scale)} ${currency})`));
-      }
     }
     row.ok = row.config !== null && !row.flags.some((f) => f.severity === 'error');
     return row;
