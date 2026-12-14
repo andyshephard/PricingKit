@@ -13,6 +13,7 @@ import {
   buildChangeSet,
   buildUndoChangeSet,
   changeSetHash,
+  moneyToDecimal,
   parseChangeSet,
   parseOfferRules,
   PlayOfferLifecycleError,
@@ -721,5 +722,58 @@ describe('a region Play moved to a new billing currency (AR ARS -> USD)', () => 
     const plan = await adapter().planOffers({ app, offers: [spec], createdAt: NOW });
     expect((plan.changeSet.ops[0] as PlayOfferOp).after!.phases[0].regions.AR).toEqual({ type: 'price', currency: 'ARS', amount: '24999' });
     expect(plan.entries[0].warnings.join('\n')).toMatch(/2022\/02 is not Play's current regions version \(2025\/03\)/);
+  });
+});
+
+describe('offer phase prices against Google Play price ranges (PRI-190)', () => {
+  const pennySpec: OfferSpec = {
+    id: 'penny',
+    kind: 'play.offer',
+    productRef: annual,
+    mode: 'PAY_UP_FRONT',
+    duration: 'P1Y',
+    pricing: { type: 'fixed', prices: { US: '0.01', GB: '9.99', JP: '4900' } },
+    eligibility: { type: 'play.targeting', rule: { type: 'developerDetermined' } },
+    territories: 'all',
+    syncWithBase: false,
+  };
+  const sentPrices = () => {
+    const body = store.calls.find((c) => c.method === 'POST' && c.path.endsWith('/offers'))?.body as { phases: Array<{ regionalConfigs: Array<{ regionCode: string; price?: { currencyCode: string; units?: string; nanos?: number } }> }> };
+    return Object.fromEntries(body.phases[0].regionalConfigs.map((c) => [c.regionCode, c.price && `${c.price.currencyCode} ${moneyToDecimal(c.price.units, c.price.nanos)}`]));
+  };
+
+  it('plans a price below the minimum raised to it and sends exactly that', async () => {
+    const plan = await adapter().planOffers({ app, offers: [pennySpec], createdAt: NOW });
+    expect((plan.changeSet.ops[0] as PlayOfferOp).after!.phases[0].regions.US).toEqual({ type: 'price', currency: 'USD', amount: '0.05' });
+    expect(plan.entries[0].warnings).toContainEqual(expect.stringMatching(/^US: USD 0\.01 is below Google Play's minimum of USD 0\.05/));
+    const run = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash });
+    expect(run.ops[0].status).toBe('ok');
+    expect(run.ops[0].response).not.toHaveProperty('priceRangeWarnings');
+    expect(sentPrices().US).toBe('USD 0.05');
+  });
+
+  it("sends an op's price outside the range unchanged (it was decided in the plan) and records the warning", async () => {
+    const plan = await adapter().planOffers({ app, offers: [pennySpec], createdAt: NOW });
+    const op = structuredClone(plan.changeSet.ops[0]) as PlayOfferOp;
+    // A plan made before the range check (or edited by hand)
+    op.after!.phases[0].regions.US = { type: 'price', currency: 'USD', amount: '0.01' };
+    const response = await adapter().applyOffer(op, { observed: null });
+    expect(sentPrices().US).toBe('USD 0.01');
+    expect(response.priceRangeWarnings).toEqual([expect.stringMatching(/^US: USD 0\.01 is below Google Play's minimum of USD 0\.05 there; sent unchanged as planned/)]);
+    expect(response.warning).toBe((response.priceRangeWarnings as string[])[0]);
+  });
+
+  it("keeps Google's refusal of an out-of-range offer price as PRICE_OUT_OF_RANGE, with the warning in the partial response", async () => {
+    const plan = await adapter().planOffers({ app, offers: [pennySpec], createdAt: NOW });
+    const op = structuredClone(plan.changeSet.ops[0]) as PlayOfferOp;
+    op.after!.phases[0].regions.US = { type: 'price', currency: 'USD', amount: '0.01' };
+    fetchMock.mockImplementation((async (credentials: unknown, path: string, options: { method?: string } = {}) => {
+      if (options.method === 'POST' && path.endsWith('/offers')) throw new ApiError('Price for region US is below the minimum price.', { status: 400, platform: 'google' });
+      return store.handle(credentials, path, options as never);
+    }) as never);
+    await expect(adapter().applyOffer(op, { observed: null })).rejects.toMatchObject({
+      code: 'PRICE_OUT_OF_RANGE',
+      partialResponse: { createSent: true, priceRangeWarnings: [expect.stringMatching(/^US: USD 0\.01 is below/)] },
+    });
   });
 });

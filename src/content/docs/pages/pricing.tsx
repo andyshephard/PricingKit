@@ -417,7 +417,17 @@ export const plans: DocPage = {
             <code>PRICE_OUT_OF_RANGE</code> (422), naming the region when Google does and quoting Google&apos;s own message. Google Play refuses
             the whole write, so nothing in that product or base plan changes. This applies to the product and base plan editors, the bulk update
             (shown as the item&apos;s error) and <code>pricingkit apply</code>, base prices and offers alike. Change that region&apos;s price, or
-            leave the region out, and try again. Offer prices aren&apos;t checked against the table before sending.
+            leave the region out, and try again.
+          </p>
+          <p>
+            <strong>Google Play offer prices</strong> follow the same rule wherever a plan or sync decides them: a <code>fixed</code> price or a{' '}
+            <code>percentOfCurrent</code> result below the country&apos;s minimum becomes the minimum, and for <code>play.absoluteDiscount</code>,
+            where Google Play works the price out itself, the amount off is lowered so the estimated offer price is the minimum. The plan shows the
+            raised price (or smaller amount off) with a <code>RAISED_TO_STORE_MINIMUM</code> warning, and that is what <code>pricingkit apply</code>{' '}
+            sends. If the minimum isn&apos;t below the base price over the phase, the country is skipped as not below the base price. Above the
+            maximum the price stays, with <code>ABOVE_STORE_MAXIMUM</code>. Relative discounts and free phases aren&apos;t checked. Apply never
+            changes a planned price: a plan made before this check, or edited by hand, is sent as it is and the run notes each price outside the
+            range (a <code>WARNING</code> on the op).
           </p>
         </>
       ),
