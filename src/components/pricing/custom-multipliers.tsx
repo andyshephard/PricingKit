@@ -3,31 +3,27 @@
 // The "Custom" pricing strategy in the bulk pricing modals: a per-territory
 // multiplier table the user types or pastes (GB=0.9 lines, or CSV with
 // territory and multiplier columns, e.g. a price export with a multiplier
-// column added). Territories without a multiplier are left out of the
-// preview, so nothing is priced at a silent 1.0.
+// column added). Territories the table leaves out are priced with their PPP
+// multiplier, marked as filled, and can be copied into the table to edit
+// (custom-fill.ts); nothing is priced at a silent 1.0.
 
 import { useMemo, useState } from 'react';
 import { SlidersHorizontal } from 'lucide-react';
 import { Label } from '@/components/ui/label';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { MultiplierCsvError, parseMultiplierText, relativeMultipliers } from '@/lib/pricing';
-import { alpha2ToAlpha3, alpha3ToAlpha2 } from '@/lib/apple-connect/territories';
+import { Button } from '@/components/ui/button';
+import { MultiplierCsvError, parseMultiplierText } from '@/lib/pricing';
+import { appendFilledToTable, toAlpha2, type CustomPricing } from './custom-fill';
 
 export interface CustomMultipliers {
   text: string;
   setText: (text: string) => void;
-  /** Parsed table (alpha-2 -> multiplier), undefined while empty or invalid */
+  /** Parsed table (alpha-2 -> multiplier), undefined while empty or invalid; price with customPricing() */
   table?: Record<string, string>;
   errors: string[];
-  /** Multiplier per region code (alpha-2 and alpha-3), relative to the base region; for calculateBulkPrices */
-  relative?: Record<string, number>;
-  /** Keep only the regions that have a multiplier (and the base region) */
-  filterRegions: (codes: string[]) => string[];
 }
 
-const toAlpha2 = (code: string) => (code.length === 3 ? (alpha3ToAlpha2(code) ?? code) : code);
-
-export function useCustomMultipliers(baseRegion: string): CustomMultipliers {
+export function useCustomMultipliers(): CustomMultipliers {
   const [text, setText] = useState('');
   return useMemo(() => {
     let table: Record<string, string> | undefined;
@@ -39,19 +35,8 @@ export function useCustomMultipliers(baseRegion: string): CustomMultipliers {
         errors = error instanceof MultiplierCsvError ? error.issues : ['the table could not be read'];
       }
     }
-    const base = toAlpha2(baseRegion);
-    let relative: Record<string, number> | undefined;
-    if (table) {
-      relative = {};
-      for (const [alpha2, m] of Object.entries(relativeMultipliers(table, base))) {
-        relative[alpha2] = m;
-        const alpha3 = alpha2ToAlpha3(alpha2);
-        if (alpha3) relative[alpha3] = m;
-      }
-    }
-    const filterRegions = (codes: string[]) => (table ? codes.filter((code) => toAlpha2(code) in table! || toAlpha2(code) === base) : []);
-    return { text, setText, table, errors, relative, filterRegions };
-  }, [text, baseRegion]);
+    return { text, setText, table, errors };
+  }, [text]);
 }
 
 /** The strategy radio option, styled like the others in the modals */
@@ -68,16 +53,17 @@ export function CustomStrategyOption({ checked, onSelect }: { checked: boolean; 
       <TooltipContent side="bottom" className="max-w-xs">
         <p className="font-medium">Custom multipliers</p>
         <p className="text-xs text-muted-foreground">
-          Your own multiplier per territory, relative to the base region. Only territories in your table are priced.
+          Your own multiplier per territory, relative to the base region. Territories you leave out get their PPP multiplier, marked in the preview.
         </p>
       </TooltipContent>
     </Tooltip>
   );
 }
 
-/** The table input with its parse result */
-export function CustomMultipliersInput({ custom, baseRegion }: { custom: CustomMultipliers; baseRegion: string }) {
+/** The table input with its parse result, and the territories filled from PPP */
+export function CustomMultipliersInput({ custom, baseRegion, pricing }: { custom: CustomMultipliers; baseRegion: string; pricing?: CustomPricing }) {
   const count = custom.table ? Object.keys(custom.table).length : 0;
+  const filled = Object.keys(pricing?.filled ?? {});
   return (
     <div className="space-y-2">
       <Label htmlFor="custom-multipliers">Custom multipliers</Label>
@@ -101,9 +87,30 @@ export function CustomMultipliersInput({ custom, baseRegion }: { custom: CustomM
         <p className="text-xs text-muted-foreground">
           {count > 0
             ? `${count} territories. Prices are the base price converted to each currency times its multiplier divided by ${toAlpha2(baseRegion)}'s (1 if not listed). Multipliers 0.01 to 10.`
-            : 'One territory per line (alpha-2 code and multiplier). Territories you leave out are not priced.'}
+            : 'One territory per line (alpha-2 code and multiplier). Territories you leave out get their PPP multiplier.'}
         </p>
       )}
+      {filled.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="custom-filled">
+          <span>
+            {filled.length} {filled.length === 1 ? 'territory is' : 'territories are'} not in your table and {filled.length === 1 ? 'is' : 'are'} priced with
+            {filled.length === 1 ? ' its' : ' their'} PPP multiplier relative to {toAlpha2(baseRegion)} (marked &quot;PPP fill&quot;).
+          </span>
+          <Button type="button" variant="outline" size="sm" onClick={() => custom.setText(appendFilledToTable(custom.text, pricing!.filled))}>
+            Copy into the table to edit
+          </Button>
+        </div>
+      )}
     </div>
+  );
+}
+
+/** "PPP fill" next to a filled region's multiplier in the preview */
+export function FilledMarker({ note }: { note?: string }) {
+  if (!note) return null;
+  return (
+    <span className="ml-1 text-xs text-muted-foreground" title={note}>
+      PPP fill
+    </span>
   );
 }

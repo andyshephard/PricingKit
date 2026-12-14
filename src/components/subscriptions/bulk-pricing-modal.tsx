@@ -2,7 +2,8 @@
 
 import { ReferenceDataBadges, referenceDataFor } from '@/components/pricing/reference-data-badges';
 import type { FreshnessEntry } from '@/lib/pricing';
-import { CustomMultipliersInput, CustomStrategyOption, useCustomMultipliers } from '@/components/pricing/custom-multipliers';
+import { CustomMultipliersInput, CustomStrategyOption, FilledMarker, useCustomMultipliers } from '@/components/pricing/custom-multipliers';
+import { customPricing } from '@/components/pricing/custom-fill';
 import { useState, useMemo, useEffect, useCallback } from 'react';
 import { Calculator, Globe, TrendingDown, RefreshCw, Hamburger, Tv, Loader2, ArrowUpDown, ChevronUp, ChevronDown, AlertTriangle } from 'lucide-react';
 import { toast } from 'sonner';
@@ -58,6 +59,7 @@ import {
   type RoundingMode,
   type DynamicPPPData,
   type DynamicExchangeRates,
+  pppFillMultiplier,
 } from '@/lib/pricing';
 import { useUpdateBasePlanPrices } from '@/hooks/use-subscriptions';
 import { apiFetch } from '@/lib/web/client';
@@ -107,7 +109,7 @@ export function SubscriptionBulkPricingModal({
 }: SubscriptionBulkPricingModalProps) {
   const [basePrice, setBasePrice] = useState<string>('');
   const [baseRegion, setBaseRegion] = useState<string>('US');
-  const custom = useCustomMultipliers(baseRegion);
+  const custom = useCustomMultipliers();
   const [strategy, setStrategy] = useState<PricingStrategy>('ppp');
   const [rounding, setRounding] = useState<RoundingMode>('nearest-99');
   const [selectedRegions, setSelectedRegions] = useState<Set<string>>(new Set());
@@ -250,23 +252,34 @@ export function SubscriptionBulkPricingModal({
     }
   }, [baseRegion, basePlan.regionalConfigs]);
 
+
+  // Custom strategy: the table's multipliers, plus each territory it leaves out filled with its PPP multiplier
+  const customPrices = useMemo(
+    () =>
+      strategy === 'custom'
+        ? customPricing(custom.table, baseRegion, targetRegions, (code) =>
+            pppFillMultiplier(code, baseRegion, pppData ?? undefined, actualCurrencies, exchangeRates ?? undefined, baseCurrency)
+          )
+        : undefined,
+    [strategy, custom.table, baseRegion, targetRegions, pppData, actualCurrencies, exchangeRates, baseCurrency]
+  );
   // Calculate preview prices
   const previewPrices = useMemo(() => {
     if (basePriceNum < 0) return [];
 
     return calculateBulkPrices(
       basePriceNum,
-      strategy === 'custom' ? custom.filterRegions(targetRegions) : targetRegions,
+      customPrices ? customPrices.regions : targetRegions,
       strategy,
       rounding,
-      strategy === 'custom' ? custom.relative : undefined, // customMultipliers
+      customPrices?.relative, // customMultipliers
       pppData ?? undefined, // dynamicPPPData
       actualCurrencies, // Use actual currencies from Google Play
       exchangeRates ?? undefined, // Dynamic exchange rates from API
       baseCurrency,
       baseRegion
     );
-  }, [custom, basePriceNum, targetRegions, strategy, rounding, pppData, actualCurrencies, exchangeRates, baseCurrency, baseRegion]);
+  }, [customPrices, basePriceNum, targetRegions, strategy, rounding, pppData, actualCurrencies, exchangeRates, baseCurrency, baseRegion]);
 
   // Get current price for a region
   const getCurrentPrice = useCallback((regionCode: string): Money | null => {
@@ -714,7 +727,7 @@ export function SubscriptionBulkPricingModal({
                 <CustomStrategyOption checked={strategy === 'custom'} onSelect={() => setStrategy('custom')} />
               </div>
             </TooltipProvider>
-            {strategy === 'custom' && <CustomMultipliersInput custom={custom} baseRegion={baseRegion} />}
+            {strategy === 'custom' && <CustomMultipliersInput custom={custom} baseRegion={baseRegion} pricing={customPrices} />}
             <ReferenceDataBadges entries={pppMetadata?.freshness} only={referenceDataFor(strategy, { appleTiers: false })} />
           </div>
 
@@ -907,6 +920,7 @@ export function SubscriptionBulkPricingModal({
                                       : 'text-muted-foreground cursor-help'
                                   }>
                                     {calculated.multiplier.toFixed(2)}×
+                                    <FilledMarker note={customPrices?.fillNote(calculated.regionCode)} />
                                   </span>
                                 </TooltipTrigger>
                                 <TooltipContent side="top">
@@ -915,7 +929,7 @@ export function SubscriptionBulkPricingModal({
                                     {calculated.multiplierSource === 'big-mac' && 'Big Mac Index'}
                                     {calculated.multiplierSource === 'netflix' && 'Netflix Price Index'}
                                     {calculated.multiplierSource === 'static' && 'Static fallback data'}
-                                    {calculated.multiplierSource === 'custom' && 'Custom multiplier'}
+                                    {calculated.multiplierSource === 'custom' && (customPrices?.fillNote(calculated.regionCode) ?? 'Custom multiplier')}
                                     {calculated.multiplierSource === 'direct' && 'Direct conversion (1:1)'}
                                   </p>
                                   <p className="text-xs text-muted-foreground">
@@ -1027,6 +1041,7 @@ export function SubscriptionBulkPricingModal({
             after: item.new,
             beforeAmount: item.oldAmount,
             afterAmount: item.newAmount,
+            note: customPrices?.fillNote(item.regionCode),
           }))}
           unchangedCount={updateSummary?.staying.length}
           note="Google Play keeps existing subscribers on their current price. New prices apply to new subscribers."

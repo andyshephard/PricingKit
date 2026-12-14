@@ -63,6 +63,7 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
   const products: Parameters<typeof buildChangeSet>[0]['products'] = [];
   const unresolvedSkips: PlanSkip[] = [];
   const strategyWarnings: Array<{ product: ProductRef; territory: string; message: string }> = [];
+  const filledWarnings: string[] = [];
   const states: ProductPriceState[] = [];
   const noteInputs: PriceNoteProductInput[] = [];
   const now = new Date(createdAt);
@@ -70,9 +71,15 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
   for (const entry of spec.products) {
     const state = await reader.fetchState(entry.product);
     states.push(state);
-    const { targets: raw, skipped, warnings } = specTargets(entry, state, { now });
+    const { targets: raw, skipped, warnings, filled } = specTargets(entry, state, { now });
     unresolvedSkips.push(...skipped);
     for (const w of warnings ?? []) strategyWarnings.push({ product: entry.product, ...w });
+    if (filled && entry.targets.type === 'strategy') {
+      const list = Object.entries(filled).map(([territory, m]) => `${territory} ${m}`).join(', ');
+      filledWarnings.push(
+        `${productKey(entry.product)}: no multiplier in the custom table for ${Object.keys(filled).join(', ')}; priced with their PPP multiplier relative to ${entry.targets.base.territory} (static index), in table units: ${list}`
+      );
+    }
 
     const measure = entry.measure ?? 'customerPrice';
     const resolveOptions = {
@@ -141,6 +148,7 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
       return op ? { opId: op.id, message: `${w.territory}: ${w.message}` } : { opId: '-', message: `${productKey(w.product)} ${w.territory} (no change): ${w.message}` };
     }),
   ];
+  for (const message of filledWarnings) warnings.push({ opId: '-', message });
   const priceChanges = priceChangeNotes(basePriceOps(changeSet), noteInputs, createdAt);
   const dataFreshness = specFreshness(spec, states, now);
   for (const f of dataFreshness) if (f.stale) warnings.push({ opId: '-', message: `Reference data: ${f.message}` });

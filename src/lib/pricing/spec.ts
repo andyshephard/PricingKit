@@ -33,7 +33,10 @@
 // "GB": "0.9" } }. A territory's price is the base price converted to its
 // currency times multipliers[territory] / multipliers[base territory] (the
 // base territory's multiplier defaults to 1). Without "territories" it prices
-// the territories in the table. The CLI also reads the table from a CSV file
+// the territories in the table. A territory "territories" names that the
+// table leaves out is filled with its PPP multiplier relative to the base
+// (static index, as the ppp strategy) and listed in a plan warning; never a
+// silent 1.0, never skipped. The CLI also reads the table from a CSV file
 // ("multipliersFile", see src/cli/spec-file.ts).
 //
 // Phase 8 options:
@@ -63,7 +66,8 @@ import { isCalendarDate, type AppRef, type ProductPriceState, type ProductRef } 
 import type { ResolveTarget } from './adapter';
 import { currencyScale } from './rounding';
 import type { SnapMode } from './snap';
-import { calculateRegionalPrice, MAX_MULTIPLIER, MIN_MULTIPLIER, type DynamicExchangeRates, type DynamicPPPData } from './strategies';
+import { calculateRegionalPrice, MAX_MULTIPLIER, MIN_MULTIPLIER, pppFillMultiplier, type DynamicExchangeRates, type DynamicPPPData } from './strategies';
+import { fillMissingMultipliers } from './multipliers';
 import type { TargetMeasure } from './adapter';
 import { DEFAULT_PPP_MAX_AGE_YEARS, pppStalenessAdjustment, REFERENCE_DATA, REFERENCE_DATA_IDS, type ReferenceDataId } from './freshness';
 import { getPricingIndexEntry } from './indexes/ppp';
@@ -273,10 +277,6 @@ const specProductSchema = z
     if (t.base.territory && entry.baseTerritory && t.base.territory !== entry.baseTerritory) {
       ctx.addIssue({ code: 'custom', message: `targets.base.territory (${t.base.territory}) and the product's baseTerritory (${entry.baseTerritory}) differ; give one`, path: ['targets', 'base', 'territory'] });
     }
-    if (t.strategy === 'custom' && t.multipliers && Array.isArray(t.territories)) {
-      const missing = t.territories.filter((x) => !(x in t.multipliers!) && x !== base);
-      if (missing.length > 0) ctx.addIssue({ code: 'custom', message: `no multiplier for ${missing.join(', ')}`, path: ['targets', 'territories'] });
-    }
     if (t.pppStaleness?.mode === 'inflate' && !t.pppStaleness.cpi?.[base]) {
       ctx.addIssue({ code: 'custom', message: `the inflate policy needs cpi for the base territory ${base}`, path: ['targets', 'pppStaleness', 'cpi'] });
     }
@@ -372,6 +372,8 @@ export interface SpecTargetResult {
   skipped: PlanSkip[];
   /** Strategy targets: the strategy's own notes per territory (e.g. a minimum price not enforced) */
   warnings?: Array<{ territory: string; message: string }>;
+  /** custom strategy: territories the table left out, filled with their PPP multiplier (static index, table units) */
+  filled?: Record<string, Decimal>;
 }
 
 /**
@@ -470,6 +472,8 @@ function strategyTargets(
   // PPP data older than the policy allows: skip (cap) or inflate by relative CPI
   const ppp = t.strategy === 'ppp' ? pppAdjustments(t, now) : undefined;
   const baseMultiplier = custom ? decimalToNumber(custom[t.base.territory] ?? '1') : 1;
+  // Territories the custom table leaves out are priced from their PPP multiplier (static index), never skipped
+  const filled = custom ? fillMissingMultipliers(custom, t.base.territory, wanted, (territory) => pppFillMultiplier(territory, t.base.territory)) : {};
 
   for (const territory of [...new Set(wanted)].sort()) {
     const current = state.territories[territory];
@@ -480,11 +484,7 @@ function strategyTargets(
     }
     let customMultiplier: number | undefined;
     if (custom) {
-      const m = custom[territory] ?? (territory === t.base.territory ? '1' : undefined);
-      if (m === undefined) {
-        skip(territory, 'NO_TARGET', `no multiplier for ${territory} in the custom table`);
-        continue;
-      }
+      const m = custom[territory] ?? filled[territory] ?? '1'; // only the base territory falls to 1
       customMultiplier = decimalToNumber(m) / baseMultiplier;
     }
     let dynamicPPP: DynamicPPPData | undefined;
@@ -509,7 +509,8 @@ function strategyTargets(
     targets[territory] = { currency, amount: normalizeDecimal(decimalFromNumber(price.rawPrice, currencyScale(currency))) };
     for (const message of price.warnings ?? []) warnings.push({ territory, message });
   }
-  return { targets, skipped, ...(warnings.length > 0 ? { warnings } : {}) };
+  const usedFills = Object.fromEntries(Object.entries(filled).filter(([territory]) => territory in targets));
+  return { targets, skipped, ...(warnings.length > 0 ? { warnings } : {}), ...(Object.keys(usedFills).length > 0 ? { filled: usedFills } : {}) };
 }
 
 /** Per territory: may the static PPP data be used (and scaled by how much) under the spec's staleness policy? */

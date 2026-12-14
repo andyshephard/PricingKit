@@ -10,6 +10,10 @@ import {
   parseMultiplierCsv,
   parseMultiplierText,
   relativeMultipliers,
+  decimalFromNumber,
+  normalizeDecimal,
+  pppFillMultiplier,
+  fillMissingMultipliers,
   cpiRatioSince,
   latestCpiYear,
   parsePricingSpec,
@@ -113,10 +117,20 @@ describe('custom strategy', () => {
     expect(halved.targets.US).toEqual({ currency: 'USD', amount: '10' });
   });
 
-  it('"all" or a list skips territories without a multiplier', () => {
+  it('"all" or a list fills territories without a multiplier from PPP (static index), never skipped, never 1.0', () => {
     const result = specTargets(custom({ multipliers: { GB: '0.9' }, territories: 'all' }), state(appleSub));
-    expect(Object.keys(result.targets).sort()).toEqual(['GB', 'US']);
-    expect(result.skipped.map((s) => `${s.territory}:${s.reason}`).sort()).toEqual(['IN:NO_TARGET', 'TR:NO_TARGET']);
+    expect(Object.keys(result.targets).sort()).toEqual(['GB', 'IN', 'TR', 'US']);
+    expect(result.skipped).toEqual([]);
+    expect(Object.keys(result.filled ?? {})).toEqual(['IN', 'TR']);
+    // The fill is the PPP strategy's own multiplier relative to the base, so the price matches the ppp strategy's
+    const ppp = specTargets({ ...custom({}), targets: { type: 'strategy', strategy: 'ppp', base: { territory: 'US', amount: '10' }, territories: ['IN'] } } as PricingSpecProduct, state(appleSub));
+    expect(Number(result.targets.IN.amount)).toBeCloseTo(Number(ppp.targets.IN.amount), 0);
+    expect(result.filled!.IN).toBe(normalizeDecimal(decimalFromNumber(pppFillMultiplier('IN', 'US'), 4)));
+    expect(result.filled!.IN).not.toBe('1');
+    // In table units: with a base multiplier of 2, the fill doubles (so the ratio, and the price, stay the same)
+    const doubled = specTargets(custom({ multipliers: { US: '2', GB: '0.9' }, territories: ['IN'] }), state(appleSub));
+    expect(Number(doubled.filled!.IN)).toBeCloseTo(Number(result.filled!.IN) * 2, 3);
+    expect(doubled.targets.IN).toEqual(result.targets.IN);
   });
 
   it('is validated: a table, in range, covering the listed territories, custom only', () => {
@@ -127,8 +141,25 @@ describe('custom strategy', () => {
     expect(p({ strategy: 'custom', multipliers: { GB: '11' } })).toHaveLength(1);
     expect(p({ strategy: 'custom', multipliers: { GB: 'x' } })).toHaveLength(1);
     expect(p({ strategy: 'custom', multipliers: { GBR: '1' } })).toEqual([expect.stringMatching(/multipliers\.GBR/)]);
-    expect(p({ strategy: 'custom', multipliers: { GB: '0.9' }, territories: ['GB', 'IN', 'US'] })).toEqual([expect.stringMatching(/no multiplier for IN/)]);
+    // Listed territories missing from the table are filled from PPP, not refused
+    expect(p({ strategy: 'custom', multipliers: { GB: '0.9' }, territories: ['GB', 'IN', 'US'] })).toEqual([]);
     expect(p({ strategy: 'ppp', multipliers: { GB: '0.9' } })).toEqual([expect.stringMatching(/custom strategy only/)]);
+  });
+});
+
+describe('fillMissingMultipliers', () => {
+  it('fills only the territories the table leaves out, in table units, 4 decimals within [0.01, 10]', () => {
+    const ppp = (t: string) => ({ IN: 0.333333, TR: 50, BR: 0.0001 })[t] ?? NaN;
+    expect(fillMissingMultipliers({ GB: '0.9' }, 'US', ['US', 'GB', 'IN', 'TR', 'BR', 'IN'], ppp)).toEqual({ BR: '0.01', IN: '0.3333', TR: '10' });
+    expect(fillMissingMultipliers({ US: '2' }, 'US', ['IN'], ppp)).toEqual({ IN: '0.6667' });
+  });
+
+  it('pppFillMultiplier is the ppp strategy multiplier relative to the base (dynamic data when given)', () => {
+    expect(pppFillMultiplier('US', 'US')).toBe(1);
+    expect(pppFillMultiplier('IN', 'US')).toBe(calculateRegionalPrice(1, 'IN', 'ppp', 'none', undefined, undefined, { IN: 'INR' }, undefined, 'USD', 'US').multiplier);
+    const dynamic = { IN: { pppMultiplier: 0.5, minPrice: 0, suggestedRounding: 1 }, US: { pppMultiplier: 1, minPrice: 0, suggestedRounding: 1 } } as never;
+    expect(pppFillMultiplier('IN', 'US', dynamic)).toBeCloseTo(0.5, 6);
+    expect(pppFillMultiplier('IND', 'USA', dynamic)).toBeCloseTo(0.5, 6);
   });
 });
 

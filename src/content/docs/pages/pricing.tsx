@@ -110,8 +110,9 @@ export const pricingStrategies: DocPage = {
           />
           <ul>
             <li>
-              Without <code>territories</code> it prices the territories in its table. With <code>&quot;all&quot;</code> or a list, territories without
-              a multiplier are skipped, never priced at 1.0.
+              Without <code>territories</code> it prices the territories in its table. With <code>&quot;all&quot;</code> or a list, a territory without a
+              multiplier gets its PPP multiplier relative to the base territory (the built-in index, as the <code>ppp</code> strategy), never 1.0, and
+              the plan warns, listing the filled territories and their multipliers.
             </li>
             <li>
               <code>&quot;multipliersFile&quot;: &quot;multipliers.csv&quot;</code> reads the table from a CSV next to the spec (inside the working
@@ -119,7 +120,9 @@ export const pricingStrategies: DocPage = {
               works. Rows with an empty multiplier are skipped.
             </li>
             <li>
-              The web app&apos;s bulk pricing dialogs take the same table: one <code>GB=0.9</code> per line, or the CSV.
+              The web app&apos;s bulk pricing dialogs take the same table: one <code>GB=0.9</code> per line, or the CSV. Territories the table leaves
+              out are priced with their PPP multiplier (the same data as the PPP strategy) and marked &quot;PPP fill&quot; in the preview and the review;
+              <strong>Copy into the table to edit</strong> adds them to your table so you can change them before reviewing.
             </li>
           </ul>
         </>

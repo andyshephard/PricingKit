@@ -196,6 +196,17 @@ describe('custom multipliers from CSV', () => {
     expect(ops.map((o) => o.target.territory)).toEqual(['DE']);
   });
 
+  it('fills listed territories the table leaves out from PPP (static index) and lists them in a plan warning', async () => {
+    writeSpec(custom({ multipliers: { DE: '1.5' }, territories: ['DE', 'GB'] }));
+    const r = await run(['plan', '--spec', 'spec.json', '--out', 'plan.json'], { env: appleEnv, cwd: tmp.dir });
+    expect(r.code).toBe(2);
+    const p = readPlan();
+    expect((p.ops as BasePriceOp[]).map((o) => o.target.territory).sort()).toEqual(['DE', 'GB']);
+    expect(p.skipped ?? []).toEqual([]);
+    const warning = (p.warnings as Array<{ opId: string; message: string }>).find((w) => /custom table/.test(w.message));
+    expect(warning).toEqual({ opId: '-', message: expect.stringMatching(/no multiplier in the custom table for GB; priced with their PPP multiplier relative to US \(static index\), in table units: GB \d/) });
+  });
+
   it('refuses a CSV outside the working directory, a bad table, or both forms', async () => {
     writeSpec(custom({ multipliersFile: '../m.csv' }));
     expect((await plan(appleEnv, ['--json'])).stdout).toMatch(/multipliersFile: a relative \.csv path/);

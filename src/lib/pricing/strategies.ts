@@ -381,6 +381,28 @@ export function calculateRegionalPrice(
   };
 }
 
+/**
+ * The PPP multiplier of a region relative to the base region, exactly as the
+ * PPP strategy would apply it (dynamic World Bank data when given, else the
+ * static index). Fills custom-strategy territories the table leaves out, so
+ * they are priced from PPP rather than a silent 1.0. When the PPP strategy
+ * can't price the region (no exchange rate), the static index ratio is used:
+ * the custom price then carries the same missing-rate flag anyway.
+ */
+export function pppFillMultiplier(
+  regionCode: string,
+  baseRegion: string,
+  dynamicPPPData?: DynamicPPPData,
+  actualCurrencies?: Record<string, string>,
+  dynamicExchangeRates?: DynamicExchangeRates,
+  baseCurrency: string = 'USD'
+): number {
+  if (toAlpha2(regionCode) === toAlpha2(baseRegion)) return 1;
+  const ppp = calculateRegionalPrice(1, regionCode, 'ppp', 'none', undefined, dynamicPPPData, actualCurrencies, dynamicExchangeRates, baseCurrency, baseRegion);
+  if (!ppp.error && Number.isFinite(ppp.multiplier) && ppp.multiplier > 0) return ppp.multiplier;
+  return getPricingIndexEntry(toAlpha2(regionCode)).pppMultiplier / getPricingIndexEntry(toAlpha2(baseRegion)).pppMultiplier;
+}
+
 // Calculate prices for multiple regions
 export function calculateBulkPrices(
   basePrice: number,

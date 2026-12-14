@@ -8,7 +8,7 @@
 // column names only, never cell contents (territory codes included).
 // Framework-free: no file access (the CLI reads the file).
 
-import { compareDecimal, isDecimalString, normalizeDecimal, type Decimal } from './decimal';
+import { compareDecimal, decimalFromNumber, isDecimalString, normalizeDecimal, type Decimal } from './decimal';
 
 export class MultiplierCsvError extends Error {
   constructor(public readonly issues: string[]) {
@@ -151,4 +151,32 @@ export function relativeMultipliers(table: Record<string, Decimal>, baseTerritor
   const out: Record<string, number> = { [baseTerritory]: 1 };
   for (const [territory, m] of Object.entries(table)) out[territory] = Number(m) / base;
   return out;
+}
+
+/**
+ * Multipliers for the territories a custom table leaves out (the board's "no
+ * skips" rule: a selected territory is never left unpriced, and never priced
+ * at a silent 1.0). Each gets its PPP multiplier relative to the base
+ * territory (`pppRelative`, e.g. pppFillMultiplier), expressed in the table's
+ * own units (times the table's base multiplier, 1 if absent), to 4 decimals
+ * and within [0.01, 10]. The base territory and territories in the table are
+ * never filled. Keys are alpha-2, sorted.
+ */
+export function fillMissingMultipliers(
+  table: Record<string, Decimal>,
+  baseTerritory: string,
+  territories: string[],
+  pppRelative: (territory: string) => number
+): Record<string, Decimal> {
+  const baseMultiplier = Number(table[baseTerritory] ?? '1');
+  const min = Number(MIN_CUSTOM_MULTIPLIER);
+  const max = Number(MAX_CUSTOM_MULTIPLIER);
+  const filled: Record<string, Decimal> = {};
+  for (const territory of [...new Set(territories)].sort()) {
+    if (territory === baseTerritory || territory in table) continue;
+    const m = pppRelative(territory) * baseMultiplier;
+    if (!Number.isFinite(m) || m <= 0) continue;
+    filled[territory] = normalizeDecimal(decimalFromNumber(Math.min(max, Math.max(min, m)), 4));
+  }
+  return filled;
 }
