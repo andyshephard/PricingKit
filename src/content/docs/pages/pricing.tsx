@@ -128,7 +128,8 @@ export const pricingStrategies: DocPage = {
             <li>
               No strategy has a minimum price of its own: a price is the index figure, then rounding and snapping. The stores&apos; own minimums
               apply: on the App Store a target below the lowest price point snaps up to it (<code>nearest</code> or <code>ceil</code> snapping;
-              with <code>floor</code> there is no price point at or below it, so that territory isn&apos;t priced).
+              with <code>floor</code>, which has no price point at or below it, the lowest price point is used and the plan warns with the
+              difference from the target).
             </li>
           </ul>
         </>
