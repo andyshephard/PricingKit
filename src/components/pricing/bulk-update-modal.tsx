@@ -100,7 +100,7 @@ interface BulkRequestBody {
   operation: { type: BulkUpdateFormData['operationType']; value?: number; currency?: string; roundTo?: number; rounding?: FixedConversionRounding };
   targetRegions: string[];
   /** The preview's exchange rates (fixed prices converted into other currencies), sent back with the write */
-  exchangeRatesTimestamp?: number;
+  exchangeRatesUsed?: Record<string, string>;
 }
 
 /** The preview's current prices, which the update is confirmed against: a region whose price changed since is left alone */
@@ -287,9 +287,9 @@ export function BulkUpdateModal({
       };
       const result = await postBulk({ ...request, dryRun: true });
       // A write converts with the preview's rates only (RATES_CHANGED otherwise)
-      const ratesTimestamp = typeof result.exchangeRates?.timestamp === 'number' ? result.exchangeRates.timestamp : undefined;
+      const ratesUsed = result.exchangeRates?.used;
       setPreview({
-        request: { ...request, ...(ratesTimestamp !== undefined ? { exchangeRatesTimestamp: ratesTimestamp } : {}) },
+        request: { ...request, ...(ratesUsed && typeof ratesUsed === 'object' ? { exchangeRatesUsed: ratesUsed as Record<string, string> } : {}) },
         results: result.results,
         duplicates: result.duplicates ?? [],
       });
@@ -502,7 +502,7 @@ export function BulkUpdateModal({
                         />
                       </FormControl>
                       <FormDescription>
-                        Regions billed in this currency get this price; others get it converted with the day&apos;s exchange rate
+                        Regions billed in this currency get this price; others get it converted with the day&apos;s exchange rate (else Google Play&apos;s own conversion, else the built-in fallback rates)
                       </FormDescription>
                       <FormMessage />
                     </FormItem>
