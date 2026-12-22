@@ -27,7 +27,7 @@ const apple = (current: string | null, after: string, extra: Partial<PriceChange
 });
 
 describe('App Store threshold table', () => {
-  it('has the 175 storefronts of Apple\'s table, all known territories, four always needing consent', () => {
+  it('has the 175 storefronts of Apple\'s table, all known territories in its currencies, four always needing consent', () => {
     const entries = Object.entries(APPLE_PRICE_INCREASE_THRESHOLDS);
     expect(entries).toHaveLength(175);
     const known = new Set(APPLE_TERRITORIES.map((t) => t.alpha3));
@@ -35,11 +35,10 @@ describe('App Store threshold table', () => {
     expect(entries.filter(([, v]) => v === 'consent').map(([k]) => k).sort()).toEqual(['AUT', 'DEU', 'KOR', 'POL']);
     expect(APPLE_PRICE_INCREASE_THRESHOLDS.USA).toEqual(['USD', '5', '50']);
     expect(APPLE_PRICE_INCREASE_THRESHOLDS.JPN).toEqual(['JPY', '800', '8000']);
-    // Apple's table names a different currency than PricingKit's territory list for four storefronts
-    // (Bulgaria moved to the euro; territories.ts is hand-maintained). There the price currency won't
-    // match the threshold's, and the classification falls back to "needs consent".
+    // PricingKit's territory list names the same currency as Apple's table everywhere
+    // (BGR, BIH, ISL and SRB were refreshed to EUR from it, PRI-209)
     const differ = entries.filter(([alpha3, v]) => v !== 'consent' && v[0] !== APPLE_TERRITORIES.find((t) => t.alpha3 === alpha3)!.currency).map(([k]) => k);
-    expect(differ.sort()).toEqual(['BGR', 'BIH', 'ISL', 'SRB']);
+    expect(differ).toEqual([]);
   });
 });
 

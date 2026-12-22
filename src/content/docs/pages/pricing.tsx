@@ -397,8 +397,9 @@ export const plans: DocPage = {
             price equalizations, then PricingKit&apos;s built-in rates) and snaps to Apple&apos;s nearest price point in it, and a warning after
             the update names both currencies, the rate and its source. Only a territory no rate covers is skipped (<code>CURRENCY_MISMATCH</code>).
             If Apple&apos;s price points come back without their territory&apos;s currency, the territory isn&apos;t skipped: PricingKit takes the
-            currency from Apple&apos;s territory list, else its built-in territory table, else the review&apos;s currency, and the Apply message
-            warns naming the source. Converted territories are written at the converted price. If any other territory has a live price point that isn&apos;t exactly the price the review showed (another
+            currency from Apple&apos;s territory list, else its built-in territory table when that agrees with the review, else the review&apos;s
+            currency (taken from the subscription&apos;s live price), and the Apply message warns naming the source and any currency the table
+            gave instead. Converted territories are written at the converted price. If any other territory has a live price point that isn&apos;t exactly the price the review showed (another
             amount or currency), nothing is sent: deselect those territories and apply again. Reviewing again doesn&apos;t help, since the review
             takes its prices from the built-in price table, not Apple&apos;s live price points.
           </p>

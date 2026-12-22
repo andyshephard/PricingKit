@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { APPLE_PRICE_INCREASE_THRESHOLDS, PRICE_INCREASE_RULES_RETRIEVED } from '@/lib/pricing/price-increase';
 import {
   APPLE_TERRITORIES,
   UNSUPPORTED_IAP_TERRITORIES,
@@ -110,5 +111,18 @@ describe('getSupportedAppleTerritories', () => {
     for (const t of supported) {
       expect(allCodes.has(t.alpha3)).toBe(true);
     }
+  });
+});
+
+describe('territory currencies', () => {
+  it(`match the currencies of Apple's price increase thresholds (retrieved ${PRICE_INCREASE_RULES_RETRIEVED})`, () => {
+    const differ = Object.entries(APPLE_PRICE_INCREASE_THRESHOLDS)
+      .filter(([territory, rule]) => rule !== 'consent' && getCurrencyForTerritory(territory) !== rule[0])
+      .map(([territory]) => territory);
+    expect(differ).toEqual([]);
+  });
+
+  it('bills Bulgaria, Bosnia and Herzegovina, Iceland and Serbia in EUR', () => {
+    expect(['BGR', 'BIH', 'ISL', 'SRB'].map(getCurrencyForTerritory)).toEqual(['EUR', 'EUR', 'EUR', 'EUR']);
   });
 });
