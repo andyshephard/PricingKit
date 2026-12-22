@@ -268,6 +268,38 @@ describe("POST price-points/batch: a ladder without its territory's currency", (
     expect(done.data.warnings.BG).toMatch(/Apple's territory list gives for BG; BG is billed in EUR now, not BGN as reviewed: converted BGN 9.99 to EUR 4.995/);
   });
 
+  it("prices in the review's currency, never converting, when only PricingKit's table names another (BG reviewed in EUR, territory list unreadable)", async () => {
+    listSubscriptionPricePointsByTerritory.mockImplementation(unreported);
+    listTerritoryCurrencies.mockRejectedValue(new ApiError('Service unavailable', { status: 503, platform: 'apple' }));
+    // The table's currency for GB is GBP; the review priced it in EUR
+    const response = await POST(
+      request({ BG: { targetPrice: 9.99, currency: 'EUR' }, GB: { targetPrice: 4.99, currency: 'EUR' } }),
+      { params: Promise.resolve({ id: '123' }) }
+    );
+    const done = (await events(response)).at(-1);
+    expect(done.type).toBe('done');
+    expect(done.data.skipped).toEqual([]);
+    expect(done.data.skippedCodes).toEqual({});
+    expect(done.data.resolved.BG).toEqual({ pricePointId: 'BGR-1', tierPrice: 9.99, customerPrice: '9.99', currency: 'EUR' });
+    expect(done.data.resolved.GB).toEqual({ pricePointId: 'GBR-0', tierPrice: 4.99, customerPrice: '4.99', currency: 'EUR' });
+    expect(getExchangeRates).not.toHaveBeenCalled();
+    expect(done.data.warningCodes).toEqual({ BG: 'CURRENCY_FROM_TERRITORY_TABLE', GB: 'CURRENCY_FROM_REVIEW' });
+    expect(done.data.warnings.GB).toBe(
+      "Apple didn't report GB's currency with its price points and its territory list couldn't be read; priced in EUR, the review's currency (from the subscription's live price), not GBP, the currency PricingKit's territory table gives for GB"
+    );
+  });
+
+  it("names the table's disagreement when Apple's territory list doesn't name the territory", async () => {
+    listSubscriptionPricePointsByTerritory.mockImplementation(unreported);
+    listTerritoryCurrencies.mockResolvedValue(new Map([['USA', 'USD']]));
+    const response = await POST(request({ GB: { targetPrice: 4.99, currency: 'EUR' } }), { params: Promise.resolve({ id: '123' }) });
+    const done = (await events(response)).at(-1);
+    expect(done.data.resolved.GB.currency).toBe('EUR');
+    expect(done.data.warningCodes.GB).toBe('CURRENCY_FROM_REVIEW');
+    expect(done.data.warnings.GB).toContain("Apple's territory list doesn't name GB; priced in EUR, the review's currency");
+    expect(done.data.warnings.GB).toContain("not GBP, the currency PricingKit's territory table gives for GB");
+  });
+
   it("prices in the review's currency, with a warning, when neither Apple nor the table names one", async () => {
     listSubscriptionPricePointsByTerritory.mockImplementation(unreported);
     const response = await POST(request({ ZZ: { targetPrice: 9.99, currency: 'USD' } }), { params: Promise.resolve({ id: '123' }) });

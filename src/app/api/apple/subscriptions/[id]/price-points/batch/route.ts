@@ -139,6 +139,15 @@ export async function POST(
           const appleSilence = fromApple
             ? `Apple's territory list doesn't name ${territoryCode}`
             : `its territory list couldn't be read`;
+          if (tableCurrency && tableCurrency !== reviewCurrency) {
+            // Only PricingKit's table disagrees with the review, whose currency came from the
+            // subscription's live price: trust the review, never convert or skip on the table's word
+            return {
+              currency: reviewCurrency,
+              code: 'CURRENCY_FROM_REVIEW',
+              message: `${unreported} and ${appleSilence}; priced in ${reviewCurrency}, the review's currency (from the subscription's live price), not ${tableCurrency}, the currency PricingKit's territory table gives for ${territoryCode}`,
+            };
+          }
           if (tableCurrency) {
             return {
               currency: tableCurrency,

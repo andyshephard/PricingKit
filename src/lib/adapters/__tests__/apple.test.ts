@@ -28,7 +28,6 @@ import {
   type ProductRef,
 } from '@/lib/pricing';
 import { RequestBudget } from '@/lib/utils/request-budget';
-import { getCurrencyForTerritory } from '@/lib/apple-connect/territories';
 
 const credentials: AppleConnectCredentials = {
   privateKey: 'unused',
@@ -74,9 +73,8 @@ describe('AppleAdapter.fetchState', () => {
   });
 });
 
-describe("AppleAdapter: a territory's currency comes from the store's live data (BGR BGN -> EUR)", () => {
-  it('reads and prices Bulgaria in EUR, the live currency, not the built-in table', async () => {
-    expect(getCurrencyForTerritory('BG')).toBe('BGN'); // the built-in table is a fallback only
+describe("AppleAdapter: a territory's currency comes from the store's live data (BGR, BGN -> EUR)", () => {
+  it('reads and prices Bulgaria in EUR, the live currency, and refuses a stale BGN target', async () => {
     server.seed('BG', '9.99');
     const adapter = new AppleAdapter(connection);
     const state = await adapter.fetchState(product);
