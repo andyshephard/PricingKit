@@ -169,15 +169,26 @@ function flag(code: PlayFlagCode, severity: PlayFlag['severity'], message: strin
 /**
  * A phase price this plan decides (a fixed price or a percent-of-current
  * result), fitted to Google Play's published range for the region (board
- * decision on PRI-190, the base-price rule): below the minimum it is raised
- * to it, above the maximum it stays; both add a warning flag. Another
- * currency or a region without a range: unchanged, no flag.
+ * decision on PRI-190, the base-price rule) and kept below the base price over
+ * the phase (`belowBase`, PRI-227). Below the minimum it is raised to it, with
+ * a warning, before the base check. Above the maximum it stays, and the
+ * warning is judged on the price `belowBase` settles on, so a price lowered
+ * under a base within the range carries no stale above-maximum warning
+ * (PRI-244). Another currency or a region without a range: unchanged, no
+ * range flag. `describe(asked, raised)` names the price for the not-below
+ * warning: the amount asked for, and the minimum it was raised to if it was.
  */
-function fitPhasePrice(row: PlayPreviewRow, amount: Decimal): Decimal {
+function fitPhasePrice(row: PlayPreviewRow, amount: Decimal, scale: number, describe: (asked: Decimal, raised?: Decimal) => string): { fitted: Decimal; price: Decimal } {
   const range = checkPlayPriceRange(row.region, row.currency, amount);
-  if (range.status !== 'raised' && range.status !== 'aboveMaximum') return amount;
-  row.flags.push(flag(range.code, 'warning', range.message.slice(`${row.region}: `.length)));
-  return range.status === 'raised' ? range.amount : amount;
+  let fitted = amount;
+  if (range.status === 'raised') {
+    row.flags.push(flag(range.code, 'warning', range.message.slice(`${row.region}: `.length)));
+    fitted = range.amount;
+  }
+  const price = belowBase(row, fitted, scale, describe(amount, fitted === amount ? undefined : fitted));
+  const written = checkPlayPriceRange(row.region, row.currency, price);
+  if (written.status === 'aboveMaximum') row.flags.push(flag(written.code, 'warning', written.message.slice(`${row.region}: `.length)));
+  return { fitted, price };
 }
 
 /**
@@ -435,8 +446,7 @@ export function derivePlayPhasePrices(input: PlayDerivationInput): PlayPreviewRo
         }
         const amount = ruleAmount(written, 'price');
         if (amount === undefined) return row;
-        const fitted = fitPhasePrice(row, amount);
-        const price = belowBase(row, fitted, scale, `${fitted} ${currency}`);
+        const { price } = fitPhasePrice(row, amount, scale, (asked, raised) => `${asked} ${currency}${raised ? `, raised to Google Play's minimum ${raised} ${currency},` : ''}`);
         row.config = { type: 'price', currency, amount: price };
         row.offerPrice = price;
         break;
@@ -457,8 +467,12 @@ export function derivePlayPhasePrices(input: PlayDerivationInput): PlayPreviewRo
           return row;
         }
         const played = normalizeDecimal(snapped.amount);
-        const fitted = fitPhasePrice(row, played);
-        const amount = belowBase(row, fitted, scale, `Play's price for the target ${row.exactTarget} ${currency}, ${fitted},`);
+        const { fitted, price: amount } = fitPhasePrice(
+          row,
+          played,
+          scale,
+          (asked, raised) => `Play's price for the target ${row.exactTarget} ${currency}, ${asked},${raised ? ` raised to Google Play's minimum ${raised} ${currency},` : ''}`,
+        );
         row.config = { type: 'price', currency, amount };
         row.offerPrice = amount;
         row.deviation = subtractDecimal(amount, row.exactTarget);
