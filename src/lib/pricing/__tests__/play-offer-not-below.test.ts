@@ -66,7 +66,7 @@ describe('Play offer prices not below the base price', () => {
     expect(rows[0].flags[1]).toEqual({
       code: 'NOT_BELOW_CURRENT',
       severity: 'warning',
-      message: "0.05 USD is not below the base price over the phase (0.05 USD), and no Play price is (Google Play's minimum there is USD 0.05); used 0.05 USD, which Play may refuse",
+      message: "0.01 USD, raised to Google Play's minimum 0.05 USD, is not below the base price over the phase (0.05 USD), and no Play price is (Google Play's minimum there is USD 0.05); used 0.05 USD, which Play may refuse",
     });
     // No range known and a base of one minor unit: nothing above zero is below it
     const tiny = derivePlayPhasePrices({ pricing: { type: 'fixed', prices: { XX: '0.02' } }, phase: year, billingPeriod: 'P1Y', base: base({ XX: ['USD', '0.01'] }), territories: 'all' });
@@ -74,6 +74,49 @@ describe('Play offer prices not below the base price', () => {
     expect(tiny[0].flags).toEqual([
       { code: 'NOT_BELOW_CURRENT', severity: 'warning', message: '0.02 USD is not below the base price over the phase (0.01 USD), and no Play price is; used 0.02 USD, which Play may refuse' },
     ]);
+  });
+
+  it('drops the above-maximum warning when the price is lowered below a base under the maximum (PRI-244)', () => {
+    // US maximum USD 999.99: 1500 asked for, base 49.99, so 49.98 is written and is within range
+    const rows = derivePlayPhasePrices({ pricing: { type: 'fixed', prices: { US: '1500' } }, phase: year, billingPeriod: 'P1Y', base: base({ US: ['USD', '49.99'] }), territories: 'all' });
+    expect(rows[0]).toMatchObject({ ok: true, offerPrice: '49.98', config: { amount: '49.98' } });
+    expect(rows[0].flags).toEqual([
+      { code: 'NOT_BELOW_CURRENT', severity: 'warning', message: '1500 USD is not below the base price over the phase (49.99 USD); used 49.98 USD, the highest Play price below it' },
+    ]);
+    // Percent of current: Play's price above the maximum, base under it
+    const pct = derivePlayPhasePrices({
+      pricing: { type: 'percentOfCurrent', percent: '99', snap: 'nearest' },
+      phase: year,
+      billingPeriod: 'P1Y',
+      base: base({ US: ['USD', '900'] }),
+      territories: 'all',
+      snapped: { resolved: { US: { currency: 'USD', amount: '1200' } }, unresolved: {} },
+    });
+    expect(pct[0]).toMatchObject({ ok: true, offerPrice: '899.99' });
+    expect(codes(pct[0])).toEqual(['NOT_BELOW_CURRENT']);
+  });
+
+  it('keeps the above-maximum warning, naming the price written, when the price under the base is still above the maximum (PRI-244)', () => {
+    const rows = derivePlayPhasePrices({ pricing: { type: 'fixed', prices: { US: '2500' } }, phase: year, billingPeriod: 'P1Y', base: base({ US: ['USD', '1999.99'] }), territories: 'all' });
+    expect(rows[0]).toMatchObject({ ok: true, offerPrice: '1999.98' });
+    expect(codes(rows[0])).toEqual(['NOT_BELOW_CURRENT', 'ABOVE_STORE_MAXIMUM']);
+    expect(rows[0].flags[1].message).toMatch(/^USD 1999\.98 is above Google Play's listed maximum of USD 999\.99/);
+  });
+
+  it('names the amount the rule asked for when it was first raised to the minimum (PRI-244)', () => {
+    const rows = derivePlayPhasePrices({ pricing: { type: 'fixed', prices: { US: '0.01' } }, phase: year, billingPeriod: 'P1Y', base: base({ US: ['USD', '0.05'] }), territories: 'all' });
+    expect(rows[0].flags[1].message).toBe(
+      "0.01 USD, raised to Google Play's minimum 0.05 USD, is not below the base price over the phase (0.05 USD), and no Play price is (Google Play's minimum there is USD 0.05); used 0.05 USD, which Play may refuse",
+    );
+    const pct = derivePlayPhasePrices({
+      pricing: { type: 'percentOfCurrent', percent: '50', snap: 'nearest' },
+      phase: year,
+      billingPeriod: 'P1Y',
+      base: base({ US: ['USD', '0.05'] }),
+      territories: 'all',
+      snapped: { resolved: { US: { currency: 'USD', amount: '0.03' } }, unresolved: {} },
+    });
+    expect(pct[0].flags[1].message).toMatch(/^Play's price for the target 0\.025 USD, 0\.03, raised to Google Play's minimum 0\.05 USD, is not below/);
   });
 
   it('sync re-writes a fixed region the base dropped under, at the highest Play price below it, instead of skipping it', () => {
