@@ -313,10 +313,10 @@ describe('AppleAdapter.fetchOffers', () => {
     expect(promo.problems).toEqual(['unknown offer mode "PAY_LATER"', 'unknown offer duration "FOREVER"']);
   });
 
-  it('refuses in-app purchases', async () => {
-    await expect(new AppleAdapter(connection).fetchOffers({ platform: 'apple', type: 'inapp', id: '1' })).rejects.toMatchObject({
-      code: 'UNSUPPORTED_OPERATION',
-    });
+  it("reads an in-app purchase's offer codes from its own v2 list, never subscription offer endpoints", async () => {
+    appleApiRequest.mockImplementation(async () => ({ data: [], links: {} }));
+    expect(await new AppleAdapter(connection).fetchOffers({ platform: 'apple', type: 'inapp', id: '1', productId: 'coins' })).toEqual([]);
+    expect(appleApiRequest.mock.calls.map((c) => [c[1], (c[2] as { apiVersion?: string }).apiVersion])).toEqual([['/inAppPurchases/1/offerCodes', 'v2']]);
   });
 });
 

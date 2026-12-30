@@ -1,0 +1,237 @@
+{
+ "methods": {
+  "/v1/inAppPurchaseOfferCodes": [
+   "POST"
+  ],
+  "/v1/inAppPurchaseOfferCodes/{id}": [
+   "GET",
+   "PATCH"
+  ],
+  "/v1/inAppPurchaseOfferCodes/{id}/prices": [
+   "GET"
+  ],
+  "/v2/inAppPurchases/{id}/offerCodes": [
+   "GET"
+  ]
+ },
+ "schemas": {
+  "InAppPurchaseOfferCodeCreateRequest": {
+   "properties": {
+    "data": {
+     "properties": {
+      "attributes": {
+       "properties": {
+        "customerEligibilities": {
+         "items": {
+          "enum": [
+           "NON_SPENDER",
+           "ACTIVE_SPENDER",
+           "CHURNED_SPENDER"
+          ],
+          "type": "string"
+         },
+         "type": "array"
+        },
+        "name": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "name",
+        "customerEligibilities"
+       ],
+       "type": "object"
+      },
+      "relationships": {
+       "properties": {
+        "inAppPurchase": {
+         "properties": {
+          "data": {
+           "properties": {
+            "id": {
+             "type": "string"
+            },
+            "type": {
+             "enum": [
+              "inAppPurchases"
+             ],
+             "type": "string"
+            }
+           },
+           "required": [
+            "id",
+            "type"
+           ],
+           "type": "object"
+          }
+         },
+         "required": [
+          "data"
+         ],
+         "type": "object"
+        },
+        "prices": {
+         "properties": {
+          "data": {
+           "items": {
+            "properties": {
+             "id": {
+              "type": "string"
+             },
+             "type": {
+              "enum": [
+               "inAppPurchaseOfferPrices"
+              ],
+              "type": "string"
+             }
+            },
+            "required": [
+             "id",
+             "type"
+            ],
+            "type": "object"
+           },
+           "type": "array"
+          }
+         },
+         "required": [
+          "data"
+         ],
+         "type": "object"
+        }
+       },
+       "required": [
+        "inAppPurchase",
+        "prices"
+       ],
+       "type": "object"
+      },
+      "type": {
+       "enum": [
+        "inAppPurchaseOfferCodes"
+       ],
+       "type": "string"
+      }
+     },
+     "required": [
+      "relationships",
+      "attributes",
+      "type"
+     ],
+     "type": "object"
+    },
+    "included": {
+     "items": {
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "relationships": {
+        "properties": {
+         "pricePoint": {
+          "properties": {
+           "data": {
+            "properties": {
+             "id": {
+              "type": "string"
+             },
+             "type": {
+              "enum": [
+               "inAppPurchasePricePoints"
+              ],
+              "type": "string"
+             }
+            },
+            "required": [
+             "id",
+             "type"
+            ],
+            "type": "object"
+           }
+          },
+          "type": "object"
+         },
+         "territory": {
+          "properties": {
+           "data": {
+            "properties": {
+             "id": {
+              "type": "string"
+             },
+             "type": {
+              "enum": [
+               "territories"
+              ],
+              "type": "string"
+             }
+            },
+            "required": [
+             "id",
+             "type"
+            ],
+            "type": "object"
+           }
+          },
+          "type": "object"
+         }
+        },
+        "type": "object"
+       },
+       "type": {
+        "enum": [
+         "inAppPurchaseOfferPrices"
+        ],
+        "type": "string"
+       }
+      },
+      "required": [
+       "type"
+      ],
+      "type": "object"
+     },
+     "type": "array"
+    }
+   },
+   "required": [
+    "data"
+   ],
+   "type": "object"
+  },
+  "InAppPurchaseOfferCodeUpdateRequest": {
+   "properties": {
+    "data": {
+     "properties": {
+      "attributes": {
+       "properties": {
+        "active": {
+         "nullable": true,
+         "type": "boolean"
+        }
+       },
+       "type": "object"
+      },
+      "id": {
+       "type": "string"
+      },
+      "type": {
+       "enum": [
+        "inAppPurchaseOfferCodes"
+       ],
+       "type": "string"
+      }
+     },
+     "required": [
+      "id",
+      "type"
+     ],
+     "type": "object"
+    }
+   },
+   "required": [
+    "data"
+   ],
+   "type": "object"
+  }
+ },
+ "source": "Derived from the App Store Connect API OpenAPI specification, version 4.6.1 (field names, required fields, types and enums only)."
+}
