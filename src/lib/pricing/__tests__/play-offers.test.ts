@@ -156,6 +156,20 @@ describe('Play offer start and end times', () => {
     expect(invertPlayOfferOp(op('updateOfferPrices', ends, repriced(ends))).op?.after).toEqual(ends);
   });
 
+  it('undo of deleting a draft with a start or end time re-creates it with its times (PRI-249 review)', () => {
+    const draft = state({ state: 'DRAFT', endTime: '2031-01-31T00:00:00Z' });
+    const del = op('deleteOffer', draft, null);
+    expect(checkPlayOfferOpRules(del, 'google')).toEqual([]);
+    expect(checkPlayOfferOpRules({ id: 'op-0001', ...invertPlayOfferOp(del).op! }, 'google')).toEqual([]);
+    const changeSet: ChangeSet = { schemaVersion: 3, kind: 'pricingkit.changeset', id: 'p', createdAt: '2030-01-01T00:00:00Z', app, ops: [del] };
+    const run = createRun(changeSet, { now: '2030-01-01T00:00:00Z' });
+    run.ops[0].status = 'ok';
+    run.ops[0].attempts = 1;
+    const undo = buildUndoChangeSet(changeSet, run);
+    expect(undo.ops).toMatchObject([{ kind: 'createOffer', after: { state: 'DRAFT', endTime: '2031-01-31T00:00:00Z' } }]);
+    expect(undo.notReversible?.map((n) => n.reason).join()).toMatch(/with its start and end time/);
+  });
+
   it('describes the window and whether the offer has ended', () => {
     const now = new Date('2027-01-15T00:00:00Z');
     expect(describePlayOfferWindow(state(), now)).toBeUndefined();

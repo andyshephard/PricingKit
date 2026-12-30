@@ -792,7 +792,7 @@ export function invertPlayOfferOp(op: PlayOfferOp, history: { failed?: boolean; 
       if (!op.regionsVersion) return { notReversible: 'The delete op carries no regionsVersion, so the offer would have to be re-created by hand.' };
       return {
         op: makePlayInverse(op, 'createOffer', null, op.before),
-        caveat: 'Undo re-creates the draft offer under the same offer ID. Whether Play accepts a deleted offer ID again is not confirmed.',
+        caveat: `Undo re-creates the draft offer under the same offer ID${op.before!.startTime || op.before!.endTime ? ', with its start and end time' : ''}. Whether Play accepts a deleted offer ID again is not confirmed.`,
       };
   }
 }
