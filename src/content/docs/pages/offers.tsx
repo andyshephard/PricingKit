@@ -659,8 +659,11 @@ export const inAppPurchaseOffers: DocPage = {
             Google Play: an offer price below the region&apos;s Play minimum is raised to it (warning <code>RAISED_TO_STORE_MINIMUM</code>), one above
             the maximum is sent with a warning (<code>ABOVE_STORE_MAXIMUM</code>), and a target not below the current price takes one minor unit under
             it, or the purchase option&apos;s own price with a warning when there is no room (<code>NOT_BELOW_CURRENT</code>). A region Play now bills
-            in another currency is converted first, with a warning naming the rate; an existing offer that still prices a region in its old currency
-            can&apos;t be changed (<code>REGION_CURRENCY_CHANGED</code>). App Store: a price that isn&apos;t below the current price takes the highest
+            in another currency is converted first, with a warning naming the rate: its current price, and a <code>fixed</code> price or{' '}
+            <code>play.absoluteDiscount</code> amount, which is read in the old currency (<code>CURRENCY_CONVERTED</code>); an existing offer that
+            still prices a region in its old currency can&apos;t be changed (<code>REGION_CURRENCY_CHANGED</code>). Re-pricing an existing offer keeps
+            each region&apos;s availability; only added regions are made available. A <code>play.relativeDiscount</code> fraction has at most 4
+            decimal places. Every op must be on the product&apos;s first purchase option. App Store: a price that isn&apos;t below the current price takes the highest
             price point below it (<code>NOT_BELOW_CURRENT</code>); a <code>floor</code> or <code>ceil</code> snap with no point on its side uses the
             nearest one (<code>NEAREST_PRICE_POINT</code>).
           </p>
@@ -767,7 +770,8 @@ pricingkit offer deactivate --bundle-id com.example.app --in-app com.example.app
         <p>
           Not yet confirmed on a test app. App Store: inline price IDs on an in-app purchase offer code create; whether a new code starts active; whether
           names must be unique per in-app purchase; reactivating a deactivated code. Google Play: that a create (<code>batchUpdate</code> with{' '}
-          <code>allowMissing</code>) makes a draft; which states activate and deactivate accept; the redemption limit; that the amount off is taken from
+          <code>allowMissing</code>) makes a draft, and what it does to an existing offer ID (PricingKit reads the offers again just before a create
+          and sends nothing if one with that ID appeared); which states activate and deactivate accept; the redemption limit; that the amount off is taken from
           the purchase option&apos;s price; and that Play&apos;s current regions version is accepted.
         </p>
       ),

@@ -192,6 +192,8 @@ describe('undoing offers on in-app purchases', () => {
     expect(invertInAppOfferOp(create, { failed: true, response: { createSent: true } }).op).toMatchObject({ kind: 'deleteOffer', before: { state: 'DRAFT' } });
     expect(invertInAppOfferOp(create, { failed: true, response: {} }).notReversible).toMatch(/doesn't say how far/);
     expect(invertInAppOfferOp(create, { failed: true, response: { createSent: true, activationSent: true, activated: 'unknown' } }).notReversible).toMatch(/activation got no answer/);
+    // Activated, then failed (e.g. a later step): the offer is ACTIVE, so undo deactivates it
+    expect(invertInAppOfferOp(create, { failed: true, response: { createSent: true, created: true, activationSent: true, activated: true } }).op).toMatchObject({ kind: 'deactivateOffer', after: { state: 'INACTIVE' } });
   });
 
   it('a Play update is reversed, except regions moved to a new billing currency, which keep their new amount off', () => {

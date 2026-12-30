@@ -36,6 +36,7 @@ import {
   type TerritoryPriceState,
   changedPlayRegions,
   changedPlayOfferFields,
+  classifyInAppOfferOp,
   findPlayRuleOffer,
   isPlayOfferOp,
   isInAppOfferOp,
@@ -783,7 +784,8 @@ export class PlayAdapter implements PlatformAdapter {
       if (op.kind === 'updateOffer') return 1 + live;
       if (op.kind !== 'createOffer') return 1;
       if (context.pending?.includes('activate')) return 1;
-      return (op.after && 'state' in op.after && op.after.state === 'ACTIVE' ? 2 : 1) + live;
+      // the read just before the create, the create, the activation
+      return (op.after && 'state' in op.after && op.after.state === 'ACTIVE' ? 3 : 2) + live;
     }
     if (!isPlayOfferOp(op)) return 1;
     // Creates and patches check region currencies against Play's live ones first (one read, once per adapter)
@@ -931,6 +933,8 @@ export class PlayAdapter implements PlatformAdapter {
     const product = op.target.product;
     const purchaseOptionId = product.platform === 'google' && product.type === 'inapp' ? product.purchaseOptionId : undefined;
     if (!purchaseOptionId) throw unsupported('A Play one-time product offer op names its purchase option (product.purchaseOptionId)');
+    // The op's own purchase option must be the product's first one (refused before sending otherwise)
+    await this.oneTimePurchaseOption(product);
     const id = this.oneTimeIdentity(product, purchaseOptionId);
     const offerId = op.target.offer.key;
     switch (op.kind) {
@@ -939,6 +943,16 @@ export class PlayAdapter implements PlatformAdapter {
         const after = op.after as PlayOneTimeOfferState;
         let record: Record<string, unknown> = context.pending?.includes('activate') ? { created: true } : {};
         if (!context.pending?.includes('activate')) {
+          // batchUpdate with allowMissing is an upsert: it would overwrite an offer with this ID made since the
+          // executor's read. Read again just before sending: only an absent offer is created; a matching DRAFT
+          // (an earlier attempt took effect) goes on to activation; anything else is refused, nothing sent.
+          const raw = await listOneTimeProductOffers(this.tokens, this.packageName, id.productId, purchaseOptionId, this.ctx);
+          const now = classifyInAppOfferOp(op, raw.map((r) => parseOneTimeProductOffer(r, { productId: id.productId, purchaseOptionId })));
+          if (now.kind === 'drifted') throw new ApiError(now.message, { status: 409, code: 'STATE_CHANGED', platform: 'google', retryable: false });
+          if (now.kind === 'atTarget') return { created: true, alreadyThere: true, regions: Object.keys(after.regions).length };
+          if (now.observed) record = { created: true };
+        }
+        if (!context.pending?.includes('activate') && !record.created) {
           try {
             await upsertOneTimeProductOffer(this.tokens, id, oneTimeOfferResource(id, after), op.regionsVersion!, { create: true }, this.ctx);
             record = { createSent: true, created: true };

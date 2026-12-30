@@ -7,6 +7,7 @@ import {
   describePlayTargeting,
   isOfferOp,
   isInAppOfferOp,
+  inAppOfferTimeChanges,
   isPlayOfferOp,
   changedInAppOfferRegions,
   describeInAppOfferChanges,
@@ -142,6 +143,8 @@ export interface PlanSummary {
     /** "endTime: none -> 2027-01-31T00:00:00Z" for each time the op sets, changes or clears */
     timeChanges: string[];
   }>;
+  /** Google Play one-time product offer ops that set, change or clear a start / end time (absent when none do) */
+  inAppOfferTimeChanges?: Array<{ opId: string; kind: string; product: string; offerId: string; timeChanges: string[] }>;
 }
 
 /** A plan's contents, grouped by product, for reviewers and machines. */
@@ -236,7 +239,13 @@ export function summarizeChangeSet(changeSet: ChangeSet): PlanSummary {
         timeChanges: op.after ? playOfferWindowChanges(op.before, op.after) : [],
       };
     }),
+    ...inAppTimeChanges(changeSet),
   };
+}
+
+function inAppTimeChanges(changeSet: ChangeSet): Pick<PlanSummary, 'inAppOfferTimeChanges'> {
+  const list = inAppOfferTimeChanges(changeSet).map(({ op, timeChanges }) => ({ opId: op.id, kind: op.kind, product: productKey(op.target.product), offerId: op.target.offer.key, timeChanges }));
+  return list.length ? { inAppOfferTimeChanges: list } : {};
 }
 
 const playPrice = (p: PlayPhaseRegionPrice | undefined): PriceValue | null => (p && p.type === 'price' ? { currency: p.currency, amount: p.amount } : null);
@@ -389,6 +398,10 @@ export function formatPlanSummary(summary: PlanSummary): string {
         lines.push(`    Times: ${[o.startTime ? `startTime ${o.startTime}` : '', o.endTime ? `endTime ${o.endTime}` : ''].filter(Boolean).join(', ')} (unchanged)`);
       }
     }
+  }
+  if (summary.inAppOfferTimeChanges?.length) {
+    lines.push('', 'Play one-time product offer times:');
+    for (const o of summary.inAppOfferTimeChanges) for (const line of o.timeChanges) lines.push(`  ${o.offerId} on ${o.product}: ${line}`);
   }
   if (summary.byGroup.basePrices > 0 && summary.byGroup.offers > 0) {
     // A plan with both: base prices go first, and offers derived from them wait for them

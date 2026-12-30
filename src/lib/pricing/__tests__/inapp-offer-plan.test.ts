@@ -100,6 +100,25 @@ describe('Google Play one-time product offers', () => {
     expect(part.entries[0].warnings.join()).toMatch(/AR: billing now in USD \(was ARS 2999\)/);
   });
 
+  it('a fixed price or amount off for a moved region is read in the old currency and converted, checked against its minor unit', () => {
+    const moved = state(playProduct, { AR: ['ARS', '2999', 'USD'] });
+    const fixed = planInAppOfferChanges([playInput(playSpec({ type: 'fixed', prices: { AR: '1500' } }), moved)], { now: NOW });
+    const row = fixed.entries[0].rows[0];
+    expect(row).toMatchObject({ currency: 'USD', currentPrice: '2.06', target: '1.03', offerPrice: '1.03', discount: '1.03' });
+    expect(row.flags).toEqual(expect.arrayContaining(['CONVERTED', 'CURRENCY_CONVERTED']));
+    expect(row.flags).not.toContain('NOT_BELOW_CURRENT');
+    expect(fixed.entries[0].warnings.join()).toMatch(/AR: the spec's price converted ARS 1500 to USD .*rounded to USD 1\.03/);
+
+    const abs = planInAppOfferChanges([playInput(playSpec({ type: 'play.absoluteDiscount', amounts: { AR: '1000' } }), moved)], { now: NOW });
+    expect((abs.entries[0].after as PlayOneTimeOfferState).regions.AR.price).toEqual({ type: 'absoluteDiscount', currency: 'USD', amount: '0.69' });
+    expect(abs.entries[0].rows[0].flags).toContain('CURRENCY_CONVERTED');
+
+    // ARS has 2 decimals: an amount with 3 is refused in ARS terms, not judged against USD
+    const precise = planInAppOfferChanges([playInput(playSpec({ type: 'fixed', prices: { AR: '1500.001' } }), moved)], { now: NOW });
+    expect(precise.skipped[0]).toMatchObject({ territory: 'AR', reason: 'INVALID_TARGET' });
+    expect(precise.skipped[0].detail).toMatch(/ARS allows/);
+  });
+
   it('play.absoluteDiscount and play.relativeDiscount are raw inputs; a discount bigger than allowed takes less off', () => {
     const abs = planInAppOfferChanges([playInput(playSpec({ type: 'play.absoluteDiscount', amounts: { US: '1.99' } }), state(playProduct, { US: ['USD', '1.99'] }))], { now: NOW });
     expect((abs.entries[0].after as PlayOneTimeOfferState).regions.US.price).toEqual({ type: 'absoluteDiscount', currency: 'USD', amount: '1.94' });
@@ -127,6 +146,21 @@ describe('Google Play one-time product offers', () => {
     expect(Object.keys(after.regions)).toEqual(['DE', 'GB', 'US']);
     expect(after.regions.US.price).toEqual({ type: 'absoluteDiscount', currency: 'USD', amount: '1.2' });
     expect(usOnly.entries[0].warnings.join()).toMatch(/leaves it INACTIVE/);
+  });
+
+  it('re-pricing keeps a region NO_LONGER_AVAILABLE (never forced back on); added regions are AVAILABLE', () => {
+    const base = state(playProduct, { US: ['USD', '1.99'], DE: ['EUR', '2.49'] });
+    const existing: PlayOneTimeOfferState = {
+      kind: 'play.oneTimeOffer',
+      key: 'winter-sale',
+      state: 'ACTIVE',
+      tags: [],
+      regions: { US: { availability: 'NO_LONGER_AVAILABLE', price: { type: 'absoluteDiscount', currency: 'USD', amount: '0.5' } } },
+    };
+    const part = planInAppOfferChanges([playInput(playSpec(half), base, [playOffer(existing)])], { now: NOW });
+    const after = part.ops[0].after as PlayOneTimeOfferState;
+    expect(after.regions.US).toEqual({ availability: 'NO_LONGER_AVAILABLE', price: { type: 'absoluteDiscount', currency: 'USD', amount: '1' } });
+    expect(after.regions.DE.availability).toBe('AVAILABLE');
   });
 
   it('refuses removing tags without allowTagRemoval, an end time already past, and keeping an old-currency region', () => {
@@ -220,6 +254,9 @@ describe('the offer plan spec', () => {
     expect(bad).toThrow(/inAppOffers\.2: .*Google Play-only/);
     expect(bad).toThrow(/inAppOffers\.3: .*Google Play app/);
     expect(bad).toThrow(/inAppOffers\.4: apple\.eligibilities is required/);
+    const longFraction = () =>
+      parseOfferPlanSpec({ kind: 'pricingkit.offerPlanSpec', schemaVersion: 1, app: { packageName: 'com.example.app' }, inAppOffers: [playSpec({ type: 'play.relativeDiscount', fraction: '0.12345' })] });
+    expect(longFraction).toThrow(/at most 4 decimal places/);
   });
 
   it('numbers in-app ops after subscription offer ops in one change set', () => {

@@ -170,6 +170,20 @@ describe('applying in-app purchase offer codes', () => {
     expect(store.codes).toHaveLength(1);
   });
 
+  it('undo of a create that failed with a 5xx and created nothing is skipped, not a failure', async () => {
+    store.failNext('POST', /^\/inAppPurchaseOfferCodes$/, 500);
+    const plan = planOf(product, { kind: 'createOffer', before: null, after: code() });
+    const first = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash });
+    expect(first.ops[0].status).toBe('failed');
+    expect(store.codes).toHaveLength(0);
+    const undo = buildUndoChangeSet(plan.changeSet, first, { createdAt: NOW });
+    expect(undo.ops[0]).toMatchObject({ kind: 'deactivateOffer' });
+    const undone = await applyChangeSet(undo, { adapter: adapter(), confirm: changeSetHash(undo) });
+    expect(undone.status).toBe('completed');
+    expect(undone.ops[0]).toMatchObject({ status: 'skipped', skipReason: 'ALREADY_AT_TARGET' });
+    expect(store.writes()).toEqual(['POST /inAppPurchaseOfferCodes']);
+  });
+
   it("explains Apple's refusal of a duplicate name and keeps its status", async () => {
     store.seed(IAP_ID, 'HALFCOINS', { USA: '0.49' }, { active: false });
     // The existing code differs, so the plan is drifted and nothing is sent

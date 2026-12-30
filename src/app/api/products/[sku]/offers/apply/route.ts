@@ -61,7 +61,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     // The plan's app must be the selected app, and the product must be in its package
     // (APP_MISMATCH / 404 otherwise; reading the purchase option proves it). The executor checks again.
     adapter.verifyApp(changeSet.app);
-    await adapter.oneTimePurchaseOption(changeSet.ops[0].target.product);
+    const option = await adapter.oneTimePurchaseOption({ platform: 'google', type: 'inapp', productId });
+    // Only the first purchase option is supported: every op must name it (the executor groups ops by product only)
+    const otherOption = changeSet.ops.find((op) => !('purchaseOptionId' in op.target.product) || op.target.product.purchaseOptionId !== option);
+    if (otherOption) return NextResponse.json({ error: `Every op must be on the product's first purchase option (${option})`, code: 'UNSUPPORTED_OPERATION' }, { status: 400 });
     const result = await applyChangeSet(changeSet, { adapter, budget, confirm: parsed.data.confirm, verify: true, ...(run ? { run } : {}) });
     const summary = summarizeRun(result);
     const refusedOp = result.ops.find((r) => r.error && getErrorStatus(r.error) === 401);

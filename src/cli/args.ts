@@ -320,7 +320,8 @@ Exit code 2 when the plan has ops or manual actions.
 Fixed prices can come from a pricingkit.prices CSV (see "pricingkit help
 export"): targets { "type": "fixed", "pricesFile": "prices.csv" } in a spec,
 or pricing { "type": "fixed", "pricesFile": "offers.csv" } in an offer plan
-spec. The rows naming that product (and offer) are used. The file is read like
+spec's offers (not its inAppOffers: give in-app offer prices inline). The rows
+naming that product (and offer) are used. The file is read like
 multipliersFile: relative to the spec, inside the working directory, a regular
 file, at most 5 MB; errors name the line and column, never a cell. The plan
 lists every row that wasn't planned exactly as written (snapped to another

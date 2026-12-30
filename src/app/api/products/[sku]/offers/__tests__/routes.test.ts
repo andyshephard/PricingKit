@@ -12,6 +12,7 @@ import { discountedOfferResource, FakePlayOneTimeOffers, OT_PKG, OT_PRODUCT } fr
 import { GET as list } from '../route';
 import { POST as plan } from '../plan/route';
 import { POST as apply } from '../apply/route';
+import { changeSetHash, computeInAppOfferIdempotencyKey, parseChangeSet } from '@/lib/pricing';
 
 const fetchMock = vi.mocked(googlePlayFetch);
 let store: FakePlayOneTimeOffers;
@@ -75,5 +76,19 @@ describe('/api/products/[sku]/offers', () => {
     expect((await post(apply, '/apply', { changeSet: otherProduct, confirm: hash })).status).toBe(400);
     expect((await post(apply, '/apply', { changeSet, confirm: hash }, googleHeaders('com.other.app'))).status).toBe(409);
     expect(store.writes()).toEqual([]);
+  });
+
+  it("refuses a correctly hashed plan with an op on another purchase option of the product, nothing sent", async () => {
+    const planned = await post(plan, '/plan', create);
+    const { changeSet } = await planned.json();
+    const op = changeSet.ops[0];
+    const { id: _id, idempotencyKey: _key, ...rest } = op;
+    const other = { ...rest, target: { product: { ...op.target.product, purchaseOptionId: 'other' }, offer: { ...op.target.offer, key: 'other-sale' } }, after: { ...op.after, key: 'other-sale' } };
+    const twoOps = parseChangeSet({ ...changeSet, ops: [op, { id: 'op-0002', ...other, idempotencyKey: computeInAppOfferIdempotencyKey(other) }] });
+    const response = await post(apply, '/apply', { changeSet: twoOps, confirm: changeSetHash(twoOps) });
+    expect(response.status).toBe(400);
+    expect((await response.json()).code).toBe('UNSUPPORTED_OPERATION');
+    expect(store.writes()).toEqual([]);
+    expect(store.calls.some((c) => c.path.includes('/purchaseOptions/other/'))).toBe(false);
   });
 });

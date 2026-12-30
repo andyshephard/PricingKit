@@ -425,7 +425,7 @@ products:
             <code>pricingkit.workspace</code>: several apps. See <DocLink to="workspaces">Workspaces, parity and CSV</DocLink>.
           </li>
           <li>
-            Plans are written as schema version 3; versions 1 to 3 are read. A plan from a newer version is refused with &quot;written by a newer
+            Plans are written as schema version 4; versions 1 to 4 are read. A plan from a newer version is refused with &quot;written by a newer
             PricingKit; upgrade&quot;.
           </li>
         </ul>
@@ -585,7 +585,7 @@ com.example.app,google,basePlan,pro,annual,play.offer,spring-sale,GB,GBP,24.99,,
           />
           <p>
             Import by naming the file in a spec: <code>{'targets: { type: fixed, pricesFile: prices.csv }'}</code> on a spec product, or{' '}
-            <code>{'pricing: { type: fixed, pricesFile: offers.csv }'}</code> on an offer (not introductory offers, which have no key). The plan snaps
+            <code>{'pricing: { type: fixed, pricesFile: offers.csv }'}</code> on an offer (not introductory offers, which have no key, nor in-app purchase offers, whose prices go inline). The plan snaps
             the rows like any target and lists every row that wasn&apos;t planned exactly as written. An offer row whose currency isn&apos;t the
             territory&apos;s is refused. The file must be relative to the spec, inside the working directory, and at most 5 MB. Errors give the line and
             column, never a cell&apos;s contents. Exporting and importing an unchanged file plans no changes.

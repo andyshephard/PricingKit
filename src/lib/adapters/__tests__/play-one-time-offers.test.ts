@@ -151,6 +151,37 @@ describe('applying one-time product offers', () => {
     expect(undone.ops[0]).toMatchObject({ status: 'skipped', skipReason: 'ALREADY_AT_TARGET' });
   });
 
+  it('re-reads just before a create: an offer with that ID made since the executor read it is never overwritten', async () => {
+    const plan = planOf({ kind: 'createOffer', before: null, after: offer() });
+    let lists = 0;
+    fetchMock.mockImplementation((async (credentials: unknown, path: string, options: { method?: string } = {}) => {
+      // Someone else creates the offer between the executor's read and the create
+      if ((options.method ?? 'GET') === 'GET' && path.endsWith('/offers') && ++lists === 2) {
+        store.seed({ ...discountedOfferResource('DRAFT'), regionalPricingAndAvailabilityConfigs: [{ regionCode: 'US', availability: 'AVAILABLE', absoluteDiscount: otMoney('USD', '2') }] });
+      }
+      return store.handle(credentials, path, options as never);
+    }) as never);
+    const run = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash });
+    expect(lists).toBe(2);
+    expect(run.ops[0]).toMatchObject({ status: 'failed', error: { code: 'STATE_CHANGED', status: 409 } });
+    expect(store.writes()).toEqual([]);
+    expect(store.offers.get('winter-sale')?.regionalPricingAndAvailabilityConfigs).toHaveLength(1);
+  });
+
+  it('a create whose earlier attempt left the planned DRAFT goes on to activate it without re-sending the create', async () => {
+    const plan = planOf({ kind: 'createOffer', before: null, after: offer() });
+    let lists = 0;
+    fetchMock.mockImplementation((async (credentials: unknown, path: string, options: { method?: string } = {}) => {
+      if ((options.method ?? 'GET') === 'GET' && path.endsWith('/offers') && ++lists === 2) {
+        store.seed({ ...(await import('@/lib/google-play/one-time-offers')).oneTimeOfferResource({ packageName: OT_PKG, productId: OT_PRODUCT, purchaseOptionId: OT_OPTION }, offer()), state: 'DRAFT' });
+      }
+      return store.handle(credentials, path, options as never);
+    }) as never);
+    const run = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash });
+    expect(run.status).toBe('completed');
+    expect(store.writes()).toEqual(['POST coins_100/purchaseOptions/buy/offers/winter-sale:activate']);
+  });
+
   it('updates prices and the end time with an updateMask of the changed fields; a changed offer is never written', async () => {
     store.seed(discountedOfferResource());
     const after = offer({ endTime: '2027-02-28T00:00:00Z', regions: { ...offer().regions, US: { availability: 'AVAILABLE', price: { type: 'absoluteDiscount', currency: 'USD', amount: '2' } } } });

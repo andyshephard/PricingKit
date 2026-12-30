@@ -24,6 +24,7 @@ import { FakeIapOfferCodes, IAP_ID, IAP_SKU } from '@/lib/adapters/__tests__/fak
 import { changeSetHash, parseChangeSet } from '@/lib/pricing';
 import { fakeAppleEnv, run, tempDir, throwawayRsaPem } from './fixtures';
 import { TOOLS } from '../mcp';
+import { applySummary } from '../commands/apply';
 
 let tmp: ReturnType<typeof tempDir>;
 const writeJson = (name: string, value: unknown) => writeFileSync(join(tmp.dir, name), JSON.stringify(value));
@@ -61,7 +62,9 @@ describe('Google Play one-time product offers', () => {
       kind: 'pricingkit.offerPlanSpec',
       schemaVersion: 1,
       app: { packageName: OT_PKG },
-      inAppOffers: [{ id: 'spring', kind: 'play.oneTimeOffer', product: OT_PRODUCT, pricing: { type: 'percentOfCurrent', percent: '75', basis: 'perPeriod', snap: 'floor' } }],
+      inAppOffers: [
+        { id: 'spring', kind: 'play.oneTimeOffer', product: OT_PRODUCT, pricing: { type: 'percentOfCurrent', percent: '75', basis: 'perPeriod', snap: 'floor' }, play: { endTime: '2031-03-31T00:00:00Z' } },
+      ],
     });
     const planned = await run(['plan', '--spec', 'offers.json', '--out', 'plan.json'], { env, cwd: tmp.dir });
     expect(planned.code).toBe(2);
@@ -74,6 +77,10 @@ describe('Google Play one-time product offers', () => {
     const diff = await run(['diff', 'plan.json'], { env: {}, cwd: tmp.dir });
     expect(diff.code).toBe(2);
     expect(diff.stdout).toMatch(/op-0001 +US +createOffer play\.oneTimeOffer spring +- +- +- -> 1\.25 USD off/);
+    expect(diff.stdout).toMatch(/Play one-time product offer times:\n {2}spring on [^\n]*: endTime: none -> 2031-03-31T00:00:00Z/);
+    const diffJson = JSON.parse((await run(['diff', 'plan.json', '--json'], { env: {}, cwd: tmp.dir })).stdout);
+    expect(diffJson.inAppOfferTimeChanges).toEqual([expect.objectContaining({ opId: 'op-0001', offerId: 'spring', timeChanges: ['endTime: none -> 2031-03-31T00:00:00Z'] })]);
+    expect(applySummary(plan)).toContain('  Play one-time product offer spring: endTime: none -> 2031-03-31T00:00:00Z');
 
     const applied = await run(['apply', 'plan.json', '--confirm', changeSetHash(plan)], { env, cwd: tmp.dir });
     expect(applied.code).toBe(0);

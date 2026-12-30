@@ -123,6 +123,10 @@ export function inAppOfferSpecProblems(spec: InAppOfferSpec, app?: AppRef): stri
   if (pricing.type === 'play.relativeDiscount' && isDecimalString(pricing.fraction) && (compareDecimal(pricing.fraction, '0') <= 0 || compareDecimal(pricing.fraction, '1') >= 0)) {
     problems.push('pricing: fraction must be above 0 and below 1 ("0.25" = 25% off)');
   }
+  // Play takes the fraction as a JSON number: more places than a double keeps would never read back equal
+  if (pricing.type === 'play.relativeDiscount' && isDecimalString(pricing.fraction) && (normalizeDecimal(pricing.fraction).split('.')[1]?.length ?? 0) > 4) {
+    problems.push('pricing: fraction has at most 4 decimal places ("0.1234" = 12.34% off)');
+  }
   if (play) {
     if (!PLAY_OFFER_ID_PATTERN.test(spec.id)) problems.push(`id "${spec.id}" must be lower-case letters, digits and hyphens (at most 63), Play's offer ID rule`);
     if (spec.apple) problems.push('apple settings are for App Store offer codes');
@@ -253,6 +257,28 @@ function derivePlay(input: InAppOfferPlanInput): Derived & { regions: Record<str
       warn('CONVERTED', `billing now in ${currency} (was ${state.current.currency} ${state.current.amount}); base converted: ${describeConversion(conversion)}`);
     }
     row.currentPrice = baseAmount;
+    /**
+     * A spec's fixed price or amount off for this region, in the offer's
+     * currency: when the region's billing currency moved, the amount is read
+     * in the old currency (checked against its minor unit) and converted,
+     * rounded to the new one's (as `ruleAmount` in play-offer-plan.ts).
+     */
+    const ruleAmount = (amount: Decimal, what: string): Decimal | undefined => {
+      const writtenIn = state.current!.currency;
+      if (!fitsScale(amount, writtenIn)) {
+        skip(region, 'INVALID_TARGET', `${amount} has more decimals than ${writtenIn} allows (${currencyScale(writtenIn)})`);
+        return undefined;
+      }
+      if (writtenIn === currency) return normalizeDecimal(amount);
+      const converted = convertAmount(amount, writtenIn, currency, sources);
+      if (!converted) {
+        skip(region, 'CURRENCY_MISMATCH', `${region} is billed in ${currency} now and no rate converts the spec's ${what} from ${writtenIn}`);
+        return undefined;
+      }
+      const rounded = normalizeDecimal(roundDecimal(converted.converted, scale));
+      warn('CURRENCY_CONVERTED', `the spec's ${what} ${describeConversion(converted)}, rounded to ${currency} ${rounded}`);
+      return rounded;
+    };
 
     if (pricing.type === 'play.relativeDiscount') {
       const fraction = normalizeDecimal(pricing.fraction);
@@ -273,22 +299,18 @@ function derivePlay(input: InAppOfferPlanInput): Derived & { regions: Record<str
         skip(region, 'NO_TARGET', `the spec gives no price for ${region}`);
         continue;
       }
-      if (!fitsScale(amount, currency)) {
-        skip(region, 'INVALID_TARGET', `${amount} has more decimals than ${currency} allows (${scale})`);
-        continue;
-      }
-      target = normalizeDecimal(amount);
+      const price = ruleAmount(amount, 'price');
+      if (price === undefined) continue;
+      target = price;
     } else if (pricing.type === 'play.absoluteDiscount') {
       const amount = pricing.amounts[region];
       if (amount === undefined) {
         skip(region, 'NO_TARGET', `the spec gives no amount off for ${region}`);
         continue;
       }
-      if (!fitsScale(amount, currency)) {
-        skip(region, 'INVALID_TARGET', `${amount} has more decimals than ${currency} allows (${scale})`);
-        continue;
-      }
-      target = normalizeDecimal(subtractDecimal(baseAmount, amount));
+      const off = ruleAmount(amount, 'amount off');
+      if (off === undefined) continue;
+      target = normalizeDecimal(subtractDecimal(baseAmount, off));
     } else {
       // free / strategy are refused or priced elsewhere before this point
       skip(region, 'NO_TARGET', `${pricing.type} pricing can't price ${region}`);
@@ -511,7 +533,11 @@ function planPlayOne(input: InAppOfferPlanInput, entry: InAppOfferPlanEntry, now
   if (settings.endTime && Date.parse(settings.endTime) <= Date.parse(now)) return refuse('INVALID_SCHEDULE', `The end time ${settings.endTime} has already passed`);
 
   // Regions are never removed: the offer's other regions keep their config
-  const merged = { ...(existing?.regions ?? {}), ...derived.regions };
+  // and a re-priced region keeps its availability (never forced back on); AVAILABLE only for added regions
+  const repriced = Object.fromEntries(
+    Object.entries(derived.regions).map(([r, c]) => [r, existing?.regions[r] ? { ...c, availability: existing.regions[r].availability } : c])
+  );
+  const merged = { ...(existing?.regions ?? {}), ...repriced };
   const regions = Object.fromEntries(Object.keys(merged).sort().map((r) => [r, merged[r]]));
   const stale = Object.entries(existing?.regions ?? {})
     .filter(([r, c]) => !derived.regions[r] && c.price.type === 'absoluteDiscount' && input.base.territories[r]?.currency && input.base.territories[r]!.currency !== c.price.currency)

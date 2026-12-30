@@ -499,6 +499,9 @@ export function classifyInAppOfferOp(op: InAppOfferOp, offers: StoreOffer[]): In
       if (inAppOfferStateMatches(observed, op.before!)) return { kind: 'ready', observed, offer };
       return { kind: 'drifted', observed, message: `The ${label} changed since the plan was made (it is ${describeLifecycle(observed)}). ${NOTHING_SENT}` };
     default: {
+      // Apple's API can't delete an offer code, so a missing one was never created (e.g. undo of a create that
+      // failed having created nothing): no code can be redeemed, which is what a deactivation leaves
+      if (!observed && op.kind === 'deactivateOffer' && op.target.offer.kind === APPLE_IAP_OFFER_CODE_KIND) return { kind: 'atTarget', observed: null };
       if (!observed) return { kind: 'drifted', observed: null, message: `The ${label} no longer exists. ${NOTHING_SENT}` };
       if (inAppOfferStateMatches(observed, op.after!)) return { kind: 'atTarget', observed };
       if (inAppOfferStateMatches(observed, op.before!)) return { kind: 'ready', observed, offer };
@@ -573,6 +576,10 @@ export function invertInAppOfferOp(op: InAppOfferOp, history: { failed?: boolean
     case 'createOffer': {
       const created = after as PlayOneTimeOfferState;
       const deleteDraft = (caveat: string): InAppOfferInverse => ({ op: makeInverse(op, 'deleteOffer', { ...created, state: 'DRAFT' }, null), caveat });
+      const deactivate = (): InAppOfferInverse => ({
+        op: makeInverse(op, 'deactivateOffer', created, { ...created, state: 'INACTIVE' }),
+        caveat: "PricingKit deletes only draft Play offers, so undo deactivates the offer instead: customers can't take it any more, and its offer ID stays taken.",
+      });
       if (created.state === 'DRAFT') return deleteDraft('Deleting the draft offer is irreversible and needs force.');
       if (history.failed) {
         const r = history.response ?? {};
@@ -585,14 +592,12 @@ export function invertInAppOfferOp(op: InAppOfferOp, history: { failed?: boolean
           );
         }
         if (r.activated === false) return deleteDraft('The run created the offer but Play refused to activate it; undo deletes the draft (irreversible, needs force).');
+        if (r.activated === true) return deactivate();
         return {
           notReversible: 'The activation got no answer, so the offer may be ACTIVE or still a draft. Check it (pricingkit offers or Play Console): deactivate it if it is active, delete it if it is a draft.',
         };
       }
-      return {
-        op: makeInverse(op, 'deactivateOffer', created, { ...created, state: 'INACTIVE' }),
-        caveat: "PricingKit deletes only draft Play offers, so undo deactivates the offer instead: customers can't take it any more, and its offer ID stays taken.",
-      };
+      return deactivate();
     }
     case 'updateOffer': {
       const x = before as PlayOneTimeOfferState;
@@ -627,4 +632,14 @@ export function invertInAppOfferOp(op: InAppOfferOp, history: { failed?: boolean
         caveat: 'Undo re-creates the draft offer under the same offer ID. Whether Play accepts a deleted offer ID again is not confirmed.',
       };
   }
+}
+
+/** The Play one-time product offer ops of a plan that set, change or clear a start / end time, with those changes */
+export function inAppOfferTimeChanges(changeSet: { ops: readonly unknown[] }): Array<{ op: InAppOfferOp; timeChanges: string[] }> {
+  return changeSet.ops.flatMap((o) => {
+    const op = o as InAppOfferOp;
+    if ((op as { target?: { offer?: { kind?: string } } }).target?.offer?.kind !== PLAY_ONE_TIME_OFFER_KIND || !op.after) return [];
+    const timeChanges = playOfferWindowChanges((op.before as PlayOneTimeOfferState | null) ?? null, op.after as PlayOneTimeOfferState);
+    return timeChanges.length ? [{ op, timeChanges }] : [];
+  });
 }
