@@ -6,6 +6,10 @@ PricingKit follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). E
 
 ## [Unreleased]
 
+### Added
+
+- **Command line and agents section on the home page**, with links to the CLI and MCP server setup guides.
+
 ## [2.0.1] - 2026-12-30
 
 ### Changed

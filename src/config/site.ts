@@ -50,4 +50,6 @@ export const ROUTES = {
 export const DOC_LINKS = {
   changelog: '/docs/changelog',
   security: '/docs/security',
+  cliInstall: '/docs/cli-install',
+  agents: '/docs/agents',
 } as const;
