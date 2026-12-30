@@ -576,6 +576,10 @@ export class PlayAdapter implements PlatformAdapter {
     const cache = new Map<string, { billingPeriod: string; base: ProductPriceState; offers: StoreOffer[] }>();
     const inputs: PlayOfferPlanInput[] = [];
     const conversionRates = await this.conversionRates();
+    // Strategy pricing: PPP staleness at the plan's own date; Play's own conversion for currencies no offline rate covers
+    // (read with the live regions, no extra request)
+    const now = input.createdAt ? new Date(input.createdAt) : new Date();
+    const storeRates = input.offers.some((o) => o.pricing.type === 'strategy') ? await this.fetchStoreExchangeRates() : undefined;
     for (const spec of input.offers) {
       const product = spec.productRef;
       const key = productKey(product);
@@ -586,8 +590,17 @@ export class PlayAdapter implements PlatformAdapter {
         cache.set(key, data);
       }
       let snapped: PlayOfferPlanInput['snapped'];
-      if (spec.pricing.type === 'percentOfCurrent') {
-        const targets = playPercentTargets({ pricing: spec.pricing as PlayPhasePricing, phase: playSpecPhase(spec), billingPeriod: data.billingPeriod, base: data.base, territories: spec.territories, conversionRates });
+      const strategy = spec.pricing.type === 'strategy';
+      if (spec.pricing.type === 'percentOfCurrent' || strategy) {
+        const targets = playPercentTargets({
+          pricing: spec.pricing as PlayPhasePricing,
+          phase: playSpecPhase(spec),
+          billingPeriod: data.billingPeriod,
+          base: data.base,
+          territories: spec.territories,
+          conversionRates,
+          ...(strategy ? { now, ...(storeRates ? { storeRates } : {}) } : {}),
+        });
         snapped = await this.snap(product, targets);
       }
       // fetchState already read Play's live regions (version and currencies): no extra request
@@ -600,6 +613,7 @@ export class PlayAdapter implements PlatformAdapter {
         existing: data.offers,
         ...(snapped ? { snapped } : {}),
         conversionRates,
+        ...(strategy ? { now, ...(storeRates ? { storeRates } : {}) } : {}),
         ...(regionsVersion ? { regionsVersion } : {}),
         ...(currentRegionsVersion ? { currentRegionsVersion } : {}),
         ...(input.deviationThreshold ? { deviationThreshold: input.deviationThreshold } : {}),

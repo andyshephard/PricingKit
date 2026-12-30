@@ -173,8 +173,8 @@ export interface OfferPlanInput {
 export interface OfferStrategyPreview {
   strategy: string;
   base: { territory: string; amount: Decimal; currency?: string };
-  /** Snapped rows, one per territory the strategy priced */
-  derivation: OfferTargetDerivation;
+  /** App Store: snapped rows, one per territory the strategy priced (Google Play: the rows are in `play`) */
+  derivation?: OfferTargetDerivation;
   /** custom: territories priced with their PPP multiplier (table units) */
   filled: Record<string, Decimal>;
   /** Territories priced with PPP data past the staleness policy */

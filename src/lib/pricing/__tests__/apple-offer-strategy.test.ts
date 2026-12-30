@@ -51,7 +51,7 @@ describe('App Store offer plans with strategy pricing', () => {
     expect(prices.GB).toBe('29.99 GBP gb-2999');
     expect(prices.US).toBe('37.99 USD us-3799');
     expect(entry.strategy?.strategy).toBe('direct');
-    expect(entry.strategy?.derivation.rows.find((r) => r.territory === 'US')?.exactTarget).toBe('37.5');
+    expect(entry.strategy?.derivation?.rows.find((r) => r.territory === 'US')?.exactTarget).toBe('37.5');
     expect(entry.strategy?.referenceData).toEqual(['exchangeRates']);
   });
 
@@ -60,7 +60,7 @@ describe('App Store offer plans with strategy pricing', () => {
     // JP: 30 / 0.8 x 150 = 5625 -> 5600, not below 1000: 900 instead, with a warning
     expect(entry.changes.find((c) => c.territory === 'JP')?.after.amount).toBe('900');
     expect(entry.warnings.join('\n')).toMatch(/^JP: .*not below the current price.*used 900 JPY/m);
-    expect(entry.strategy?.derivation.rows.find((r) => r.territory === 'JP')?.flags.map((f) => f.code)).toContain('NOT_BELOW_CURRENT');
+    expect(entry.strategy?.derivation?.rows.find((r) => r.territory === 'JP')?.flags.map((f) => f.code)).toContain('NOT_BELOW_CURRENT');
   });
 
   it('snaps on the side the rule names', () => {
