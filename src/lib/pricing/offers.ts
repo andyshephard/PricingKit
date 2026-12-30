@@ -9,6 +9,7 @@ import { compareDecimal, isDecimalString, normalizeDecimal, type Decimal } from 
 import type { ProductRef } from './model';
 import { productRefSchema } from './refs';
 import type { SnapMode } from './snap';
+import { SPEC_ROUNDINGS, SPEC_STRATEGIES, type SpecRounding, type SpecStrategy } from './strategy-options';
 import {
   isRfc3339Timestamp,
   MAX_PLAY_OFFER_TAGS,
@@ -118,11 +119,43 @@ export interface PercentOfCurrentRule {
   percent: Decimal;
   basis: 'perPeriod' | 'totalOverDuration';
   snap: SnapMode;
+  /** Rounding before snapping (absent: snap only, as before rounding existed; the hash of older plans is unchanged) */
+  rounding?: SpecRounding;
+}
+
+/**
+ * One offer price in a base territory spread to every territory by a pricing
+ * strategy, exactly as a pricingkit.spec strategy target (calculateRegionalPrice,
+ * each territory's live currency, the PRI-197 rate chain, PPP fill for custom
+ * tables), then snapped and checked by the usual offer rules.
+ *
+ * `base.amount` is in the same unit as the offer's own price: the total for
+ * the whole duration for a pay-up-front subscription offer, the per-period
+ * price for pay as you go, the offer price itself for an in-app purchase offer.
+ */
+export interface StrategyOfferRule {
+  type: 'strategy';
+  strategy: SpecStrategy;
+  /** The offer price in one territory (currency defaults to that territory's billing currency) */
+  base: { territory: string; amount: Decimal; currency?: string };
+  /** Default: as a spec's strategy target ("none" on the App Store, "nearest-99" on Google Play) */
+  rounding?: SpecRounding;
+  /** Apple: how each target snaps to the territory's price points (default nearest) */
+  snap?: SnapMode;
+  /** custom strategy: multiplier per territory relative to the base territory (the CLI inlines multipliersFile) */
+  multipliers?: Record<string, Decimal>;
+  /** ppp strategy (and custom's PPP fills): what to do with PPP data older than maxAgeYears */
+  pppStaleness?: { mode?: 'cap' | 'inflate'; maxAgeYears?: number; cpi?: Record<string, Decimal> };
+  /** Units of each currency per US dollar; overrides the built-in fallback rates for those currencies */
+  exchangeRates?: Record<string, Decimal>;
+  /** The date of `exchangeRates` (YYYY-MM-DD), for the freshness check */
+  exchangeRatesAsOf?: string;
 }
 
 export type OfferPricingRule =
   | PercentOfCurrentRule
-  | { type: 'fixed'; prices: Record<string, Decimal> }
+  | { type: 'fixed'; prices: Record<string, Decimal>; rounding?: SpecRounding }
+  | StrategyOfferRule
   | { type: 'free' }
   /** Play only: a native relative discount that follows the base price by itself */
   | { type: 'play.relativeDiscount'; fraction: Decimal }
@@ -243,6 +276,7 @@ export const percentOfCurrentRuleSchema = z
     percent: decimalSchema,
     basis: z.enum(['perPeriod', 'totalOverDuration']),
     snap: z.enum(['nearest', 'floor', 'ceil']),
+    rounding: z.enum(SPEC_ROUNDINGS).optional(),
   })
   .strict()
   // A malformed percent is already reported by decimalSchema; only range-check a real decimal
@@ -256,9 +290,51 @@ export const percentOfCurrentRuleSchema = z
     path: ['percent'],
   });
 
+const currencySchema = z.string().regex(/^[A-Z]{3}$/, 'currency must be ISO 4217, e.g. "EUR"');
+const positiveDecimal = decimalSchema.refine((v) => !isDecimalString(v) || compareDecimal(v, '0') > 0, { message: 'must be above 0' });
+/** Custom multipliers: within [0.01, 10], as in a spec's custom strategy */
+const multiplierSchema = decimalSchema.refine((v) => !isDecimalString(v) || (compareDecimal(v, '0.01') >= 0 && compareDecimal(v, '10') <= 0), { message: 'must be from 0.01 to 10' });
+
+/** The spec's strategy target rules (spec.ts targetsSchema), with the base territory required: an offer has no product baseTerritory */
+export const strategyOfferRuleSchema = z
+  .object({
+    type: z.literal('strategy'),
+    strategy: z.enum(SPEC_STRATEGIES),
+    base: z.object({ territory: territorySchema, amount: positiveDecimal, currency: currencySchema.optional() }).strict(),
+    rounding: z.enum(SPEC_ROUNDINGS).optional(),
+    snap: z.enum(['nearest', 'floor', 'ceil']).optional(),
+    multipliers: z.record(territorySchema, multiplierSchema).optional(),
+    pppStaleness: z
+      .object({
+        mode: z.enum(['cap', 'inflate']).optional(),
+        maxAgeYears: z.number().int().min(0).max(50).optional(),
+        cpi: z.record(territorySchema, positiveDecimal).optional(),
+      })
+      .strict()
+      .optional(),
+    exchangeRates: z.record(currencySchema, positiveDecimal).optional(),
+    exchangeRatesAsOf: dateSchema.optional(),
+  })
+  .strict()
+  .superRefine((r, ctx) => {
+    if (r.strategy === 'custom') {
+      if (!r.multipliers || Object.keys(r.multipliers).length === 0) {
+        ctx.addIssue({ code: 'custom', message: 'the custom strategy needs "multipliers" (territory -> multiplier) or, in the CLI, "multipliersFile"', path: ['multipliers'] });
+      }
+    } else if (r.multipliers) {
+      ctx.addIssue({ code: 'custom', message: 'multipliers go with the custom strategy only', path: ['multipliers'] });
+    }
+    if (r.pppStaleness && r.strategy !== 'ppp' && r.strategy !== 'ppp-household' && r.strategy !== 'custom') ctx.addIssue({ code: 'custom', message: 'pppStaleness goes with the ppp and ppp-household strategies, or custom (for the territories it fills from PPP)', path: ['pppStaleness'] });
+    if (r.pppStaleness?.mode === 'inflate' && !r.pppStaleness.cpi?.[r.base.territory]) {
+      ctx.addIssue({ code: 'custom', message: `the inflate policy needs cpi for the base territory ${r.base.territory}`, path: ['pppStaleness', 'cpi'] });
+    }
+    if (r.exchangeRatesAsOf && !r.exchangeRates) ctx.addIssue({ code: 'custom', message: 'exchangeRatesAsOf goes with exchangeRates', path: ['exchangeRatesAsOf'] });
+  });
+
 export const pricingSchema = z.discriminatedUnion('type', [
   percentOfCurrentRuleSchema,
-  z.object({ type: z.literal('fixed'), prices: z.record(territorySchema, decimalSchema) }).strict(),
+  z.object({ type: z.literal('fixed'), prices: z.record(territorySchema, decimalSchema), rounding: z.enum(SPEC_ROUNDINGS).optional() }).strict(),
+  strategyOfferRuleSchema,
   z.object({ type: z.literal('free') }).strict(),
   z.object({ type: z.literal('play.relativeDiscount'), fraction: decimalSchema }).strict(),
   z.object({ type: z.literal('play.absoluteDiscount'), amounts: z.record(territorySchema, decimalSchema) }).strict(),

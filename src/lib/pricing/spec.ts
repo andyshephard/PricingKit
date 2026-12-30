@@ -64,6 +64,7 @@
 // from a prices CSV ("pricesFile", read by the CLI, see prices-csv.ts).
 
 import { z } from 'zod';
+import { SPEC_ROUNDINGS, SPEC_STRATEGIES, type SpecRounding, type SpecStrategy } from './strategy-options';
 import { appRefSchema, productRefSchema, type PlanSkip } from './changeset';
 import { compareDecimal, decimalFromNumber, decimalToNumber, divideDecimal, isDecimalString, multiplyDecimal, normalizeDecimal, roundDecimal, type Decimal } from './decimal';
 import { isCalendarDate, type AppRef, type ProductPriceState, type ProductRef } from './model';
@@ -122,16 +123,7 @@ export type SpecTargets =
   /** One base price spread to each territory by a pricing strategy (strategies.ts) */
   | StrategyTargets;
 
-/**
- * Strategies a spec can name: the price-parity indexes (ppp = GDP PPP,
- * ppp-household = household consumption PPP), plain conversion, and "custom"
- * (a per-territory multiplier table)
- */
-export const SPEC_STRATEGIES = ['ppp', 'ppp-household', 'bigmac', 'netflix', 'direct', 'custom'] as const;
-export type SpecStrategy = (typeof SPEC_STRATEGIES)[number];
-/** Rounding before snapping (rounding.ts); "nearest-tier" needs a tier ladder, which snapping to store prices replaces */
-export const SPEC_ROUNDINGS = ['none', 'nearest-99', 'round-up'] as const;
-export type SpecRounding = (typeof SPEC_ROUNDINGS)[number];
+export { SPEC_STRATEGIES, SPEC_ROUNDINGS, type SpecStrategy, type SpecRounding } from './strategy-options';
 
 export interface StrategyTargets {
   type: 'strategy';
