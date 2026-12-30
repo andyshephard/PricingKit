@@ -61,14 +61,14 @@ export function CustomStrategyOption({ checked, onSelect }: { checked: boolean; 
 }
 
 /** The table input with its parse result, and the territories filled from PPP */
-export function CustomMultipliersInput({ custom, baseRegion, pricing }: { custom: CustomMultipliers; baseRegion: string; pricing?: CustomPricing }) {
+export function CustomMultipliersInput({ custom, baseRegion, pricing, id = 'custom-multipliers' }: { custom: CustomMultipliers; baseRegion: string; pricing?: CustomPricing; id?: string }) {
   const count = custom.table ? Object.keys(custom.table).length : 0;
   const filled = Object.keys(pricing?.filled ?? {});
   return (
     <div className="space-y-2">
-      <Label htmlFor="custom-multipliers">Custom multipliers</Label>
+      <Label htmlFor={id}>Custom multipliers</Label>
       <textarea
-        id="custom-multipliers"
+        id={id}
         value={custom.text}
         onChange={(e) => custom.setText(e.target.value)}
         rows={5}

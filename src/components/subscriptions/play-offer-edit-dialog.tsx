@@ -12,7 +12,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ReviewDialog } from '@/components/pricing/review-dialog';
 import { countChanges } from '@/components/pricing/review-summary';
-import { describePlayPhase, describePlayRegionPrice, serializeChangeSet, serializeRun, type PlayOfferPhase, type PlayPreviewRow, type StoreOffer } from '@/lib/pricing';
+import { describePlayPhase, describePlayRegionPrice, serializeChangeSet, serializeRun, type OfferStrategyPreview, type PlayOfferPhase, type PlayPreviewRow, type StoreOffer } from '@/lib/pricing';
+import { RoundingSelect, StrategyFields } from '@/components/pricing/offer-pricing-picker';
+import { isPppFill, strategyDetail } from '@/components/pricing/offer-pricing';
 import { useApplyPlayOfferPlan, usePlanPlayOffer } from '@/hooks/use-play-subscription-offers';
 import {
   editRequest,
@@ -53,12 +55,15 @@ function PhaseFields({
   form,
   regions,
   onChange,
+  preview,
 }: {
   index: number;
   phase: PlayOfferPhase;
   form: PhaseForm;
   regions: string[];
   onChange: (form: PhaseForm) => void;
+  /** The last plan's strategy preview, when it is this phase's (PPP fills to copy into the table) */
+  preview?: OfferStrategyPreview;
 }) {
   const id = `play-offer-phase-${index}`;
   const perRegion = form.type === 'fixed' || form.type === 'play.absoluteDiscount';
@@ -89,6 +94,9 @@ function PhaseFields({
             <Input id={`${id}-pct`} className="w-24" inputMode="decimal" value={form.percent} onChange={(e) => onChange({ ...form, percent: e.target.value })} />
           </div>
         )}
+        {(form.type === 'percentOfCurrent' || form.type === 'fixed') && (
+          <RoundingSelect id={`${id}-rounding`} value={form.rounding} onChange={(rounding) => onChange({ ...form, rounding })} />
+        )}
         {form.type === 'play.relativeDiscount' && (
           <div className="space-y-1">
             <Label htmlFor={`${id}-off`}>Percent off</Label>
@@ -96,6 +104,15 @@ function PhaseFields({
           </div>
         )}
       </div>
+      {form.type === 'strategy' && (
+        <StrategyFields
+          idPrefix={id}
+          form={form.strategy}
+          onChange={(strategy) => onChange({ ...form, strategy })}
+          preview={preview}
+          unit="the price of each charge in this phase"
+        />
+      )}
       {perRegion && (
         <div className="max-h-56 overflow-auto rounded-lg border border-line">
           <Table>
@@ -198,7 +215,7 @@ function TargetingFields({ form, onChange }: { form: TargetingForm; onChange: (f
   );
 }
 
-function PreviewTable({ rows, phaseCount }: { rows: PlayPreviewRow[]; phaseCount: number }) {
+function PreviewTable({ rows, phaseCount, strategy }: { rows: PlayPreviewRow[]; phaseCount: number; strategy?: OfferStrategyPreview }) {
   if (rows.length === 0) return null;
   return (
     <div className="max-h-72 overflow-auto rounded-xl border border-line">
@@ -215,15 +232,22 @@ function PreviewTable({ rows, phaseCount }: { rows: PlayPreviewRow[]; phaseCount
           </TableRow>
         </TableHeader>
         <TableBody>
-          {rows.map((r) => (
+          {rows.map((r) => {
+            // The strategy-priced phase: how each region was priced, PPP fills marked
+            const priced = strategy && (r.phase ?? 1) === (strategy.phase ?? 1) ? strategy : undefined;
+            return (
             <TableRow key={`${r.region}-${r.phase ?? 1}`}>
-              <TableCell className="font-mono">{r.region}</TableCell>
+              <TableCell className="font-mono">
+                {r.region}
+                {isPppFill(priced, r.region) && <span className="ml-1 text-xs text-muted-foreground">PPP fill</span>}
+              </TableCell>
               {phaseCount > 1 && <TableCell>{r.phase ?? 1}</TableCell>}
               <TableCell>{r.basePrice ? `${r.basePrice} ${r.currency}` : '–'}</TableCell>
               <TableCell>{r.proratedBase ? `${r.proratedBase} ${r.currency}` : '–'}</TableCell>
               <TableCell>{r.offerPrice !== null ? `${r.estimated ? '≈ ' : ''}${r.offerPrice} ${r.currency}` : '–'}</TableCell>
               <TableCell>{r.discountPercent !== null ? `${r.discountPercent}%` : '–'}</TableCell>
               <TableCell className="text-xs">
+                {priced && <span className="block text-muted-foreground">{strategyDetail(priced, r.region, r.exactTarget ? { amount: r.exactTarget, currency: r.currency } : undefined)}</span>}
                 {r.flags.map((f) => (
                   <span key={f.code} className={f.severity === 'error' ? 'text-destructive' : 'text-change'}>
                     {f.message}{' '}
@@ -231,7 +255,8 @@ function PreviewTable({ rows, phaseCount }: { rows: PlayPreviewRow[]; phaseCount
                 ))}
               </TableCell>
             </TableRow>
-          ))}
+            );
+          })}
         </TableBody>
       </Table>
     </div>
@@ -325,6 +350,7 @@ export function PlayOfferEditDialog({
                 form={form.phases[i]}
                 regions={regions}
                 onChange={(next) => setForm({ ...form, phases: form.phases.map((p, j) => (j === i ? next : p)) })}
+                preview={entry?.strategy && (entry.strategy.phase ?? 1) === i + 1 ? entry.strategy : undefined}
               />
             ))}
             <div className="flex flex-wrap items-end gap-3">
@@ -396,7 +422,7 @@ export function PlayOfferEditDialog({
                 )}
               </div>
             )}
-            {preview && <PreviewTable rows={preview.rows} phaseCount={phaseCount} />}
+            {preview && <PreviewTable rows={preview.rows} phaseCount={phaseCount} strategy={entry?.strategy} />}
           </div>
         )}
 

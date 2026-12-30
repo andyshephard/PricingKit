@@ -138,6 +138,7 @@ export function ReviewDialog({
                             {c.note}
                           </span>
                         )}
+                        {c.detail && <span className="mt-0.5 block text-xs font-normal text-muted-foreground">{c.detail}</span>}
                         {/* Phones: before and after under the name, two columns in all */}
                         <span className="mt-0.5 block font-mono text-[13px] font-normal text-muted-foreground sm:hidden">
                           {c.before} <span aria-hidden="true">→</span> <span className="text-foreground">{c.after}</span>

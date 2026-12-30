@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ApplyRun, ChangeSet, OfferPlanEntry, OpStatus, StoreOffer } from '@/lib/pricing';
 import { apiFetch } from '@/lib/web/client';
+import type { AppleOfferPricingRequest } from '@/components/pricing/offer-pricing';
 
 async function getJson<T>(url: string, fallback: string): Promise<T> {
   const response = await apiFetch(url);
@@ -33,15 +34,9 @@ async function postJson<T>(url: string, body: unknown, fallback: string): Promis
   return response.json();
 }
 
-export interface OfferRuleInput {
-  percent: string;
-  basis: 'perPeriod' | 'totalOverDuration';
-  snap: 'nearest' | 'floor' | 'ceil';
-}
-
 export type OfferPlanRequest =
-  | ({ action: 'create'; offerCode: string; name: string; mode: 'PAY_UP_FRONT' | 'PAY_AS_YOU_GO'; duration: string; periods?: number } & OfferRuleInput)
-  | ({ action: 'updatePrices'; offer: string } & OfferRuleInput)
+  | { action: 'create'; offerCode: string; name: string; mode: 'PAY_UP_FRONT' | 'PAY_AS_YOU_GO'; duration: string; periods?: number; pricing: AppleOfferPricingRequest }
+  | { action: 'updatePrices'; offer: string; pricing: AppleOfferPricingRequest }
   | OfferLifecycleRequest;
 
 /** End (deactivate) or re-activate an offer code, introductory or win-back offer; `offer` is its lifecycle key (`offerLifecycleKey`) */

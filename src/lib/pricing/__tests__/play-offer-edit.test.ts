@@ -214,7 +214,7 @@ describe('editing a Play offer phase priced by a strategy (PRI-257)', () => {
     expect(targets).toEqual({ GB: { currency: 'GBP', amount: '19.99' }, US: { currency: 'USD', amount: '24.99' } });
     const p = plan({ phases: [direct] }, { snapped: [{ resolved: targets!, unresolved: {} }] });
     expect(p.entries[0].action).toBe('updatePrices');
-    expect(theOp(p).after.phases[0].regions).toMatchObject({ GB: { type: 'price', amount: '19.99' }, US: { type: 'price', amount: '24.99' } });
+    expect(theOp(p).after!.phases[0].regions).toMatchObject({ GB: { type: 'price', amount: '19.99' }, US: { type: 'price', amount: '24.99' } });
     expect(p.entries[0].strategy).toMatchObject({
       strategy: 'direct',
       base: { territory: 'GB', amount: '20' },

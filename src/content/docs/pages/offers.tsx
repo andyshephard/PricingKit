@@ -20,8 +20,11 @@ export const appleOffers: DocPage = {
           <p>The Offers card can change offers in these ways:</p>
           <ul>
             <li>
-              <strong>Create from rule:</strong> a new promotional offer priced at a percent of each territory&apos;s own current price (basis,
-              snapping, duration, mode, offer code and name).
+              <strong>Create from rule:</strong> a new promotional offer (duration, mode, offer code and name) priced by one of the same options as
+              base prices: a percent of each territory&apos;s own current price (basis), a fixed price per territory (one per line, e.g.{' '}
+              <code>GB=15.99</code>, each in the territory&apos;s billing currency), or an index strategy (see{' '}
+              <DocLink to="apple-offers#pricing-by-strategy">Pricing by strategy</DocLink>), with optional rounding, then snapped to each territory&apos;s
+              price points (nearest, down or up).
             </li>
             <li>
               <strong>Update prices to rule:</strong> re-price an existing promotional offer to such a rule. Its terms stay as they are.
@@ -165,6 +168,14 @@ pricingkit apply offers-plan.json --confirm <hash from diff>`}
               checks it against the base prices the plan sets.
             </li>
           </ul>
+          <p>
+            In the web app, the App Store promotional offer dialog and each phase of the Google Play offer edit have the same choice: pick the
+            strategy, the base territory and the offer&apos;s price there, the rounding, and for <code>custom</code> type or paste the multiplier table
+            (as in the bulk price modals). The server prices it like a plan made from a spec, with the operator&apos;s exchange rates (recorded in the
+            plan&apos;s warnings with their date) where it has them, else the built-in fallback rates, else the store&apos;s own conversion. The
+            preview shows each territory&apos;s strategy price, multiplier and its source, a rate from the fallback table or the store, and marks PPP
+            fills, which you can copy into the table to edit; the review lists the same for every price that changes.
+          </p>
         </>
       ),
     },
@@ -270,8 +281,9 @@ export const googlePlayOffers: DocPage = {
           <ul>
             <li>
               <strong>Prices, phase by phase:</strong> keep them, a percent of the base price over the phase (made a valid price with Play&apos;s own
-              price conversion), a fixed price per region, a percent off (Play&apos;s relative discount), or an amount off per region. A free phase (a
-              free trial) stays free. A per-region table starts empty and shows each region&apos;s current price beside its field; type a value only where it should change (in the region&apos;s billing currency), and an empty field keeps that region&apos;s price.
+              price conversion), a fixed price per region, an index strategy from one region&apos;s price (see{' '}
+              <DocLink to="apple-offers#pricing-by-strategy">Pricing by strategy</DocLink>), a percent off (Play&apos;s relative discount), or an amount
+              off per region. Percent and fixed prices take an optional rounding (nearest .99, round up). A free phase (a free trial) stays free. A per-region table starts empty and shows each region&apos;s current price beside its field; type a value only where it should change (in the region&apos;s billing currency), and an empty field keeps that region&apos;s price.
             </li>
             <li>
               <strong>Regions:</strong> add regions of the base plan the offer doesn&apos;t have yet; every phase needs a price for them. Regions are

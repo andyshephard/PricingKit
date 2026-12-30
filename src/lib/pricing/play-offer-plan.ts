@@ -1356,6 +1356,7 @@ export function planPlayOfferEdit(input: PlayOfferEditInput): OfferPlan {
           needsStoreRates: computed.needsStoreRates,
           referenceData: computed.referenceData,
           territories: computed.details,
+          phase: i + 1,
         };
       }
     }

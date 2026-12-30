@@ -128,6 +128,50 @@ describe('Play offer edit form', () => {
     expect(removedTags(offer, form)).toEqual(['rc-ignore-offer']);
   });
 
+  it('sends a strategy phase (shared offer pricing picker, PRI-257) and rounding on percent / fixed only when chosen', () => {
+    const offer = state(retention);
+    const form = initialEditForm(offer);
+    expect(phaseRuleTypes(offer.phases[0])).toContain('strategy');
+    expect(form.phases[0].strategy).toMatchObject({ strategy: 'ppp', rounding: 'nearest-99' });
+    form.phases[0] = { ...form.phases[0], type: 'strategy', strategy: { ...form.phases[0].strategy, strategy: 'custom', baseTerritory: 'US', baseAmount: '30', multipliers: 'GB=0.9' } };
+    expect(editRequest(offer, 'annual', form)).toMatchObject({
+      request: { phases: [{ type: 'strategy', strategy: 'custom', base: { territory: 'US', amount: '30' }, rounding: 'nearest-99', multipliers: { GB: '0.9' } }] },
+    });
+    form.phases[0] = { ...form.phases[0], strategy: { ...form.phases[0].strategy, multipliers: '' } };
+    expect(editRequest(offer, 'annual', form)).toEqual({ error: expect.stringMatching(/^Phase 1: Custom multipliers/) });
+    form.phases[0] = { ...form.phases[0], type: 'percentOfCurrent', percent: '40' };
+    expect(editRequest(offer, 'annual', form)).toMatchObject({ request: { phases: [{ type: 'percentOfCurrent', percent: '40' }] } });
+    expect((editRequest(offer, 'annual', form) as { request: { phases: object[] } }).request.phases[0]).not.toHaveProperty('rounding');
+    form.phases[0] = { ...form.phases[0], rounding: 'round-up' };
+    expect(editRequest(offer, 'annual', form)).toMatchObject({ request: { phases: [{ type: 'percentOfCurrent', percent: '40', rounding: 'round-up' }] } });
+  });
+
+  it('review rows of a strategy phase say how each region was priced and mark PPP fills', () => {
+    const entry = {
+      strategy: {
+        strategy: 'custom',
+        base: { territory: 'US', amount: '30' },
+        filled: { JP: '0.6' },
+        pppPastLimit: [],
+        needsStoreRates: [],
+        referenceData: [],
+        phase: 1,
+        territories: { JP: { multiplier: '0.6', source: 'ppp-fill', exchangeRateSource: 'fallback' }, GB: { multiplier: '0.9', source: 'custom', exchangeRateSource: 'spec' } },
+      },
+      play: {
+        rows: [{ region: 'JP', phase: 1, currency: 'JPY', exactTarget: '2700', flags: [] }],
+        changes: [
+          { region: 'JP', phase: 1, before: { type: 'price', currency: 'JPY', amount: '3000' }, after: { type: 'price', currency: 'JPY', amount: '2700' } },
+          { region: 'GB', phase: 1, before: { type: 'price', currency: 'GBP', amount: '20' }, after: { type: 'price', currency: 'GBP', amount: '19.99' } },
+        ],
+      },
+    } as unknown as OfferPlanEntry;
+    const [jp, gb] = playOfferReviewChanges(entry, 1);
+    expect(jp).toMatchObject({ note: 'PPP fill', detail: 'computed 2700 JPY · ×0.6 (PPP fill) · rate from built-in fallback rates' });
+    expect(gb).toMatchObject({ detail: '×0.9 (your table)' });
+    expect(gb).not.toHaveProperty('note');
+  });
+
   it('review rows label phases and count only same-currency prices', () => {
     const entry = {
       play: {
@@ -190,6 +234,15 @@ describe('Play offer edit dialog', () => {
       tags: ['rc-customer-center', 'rc-ignore-offer', 'promo'],
       targeting: { type: 'developerDetermined' },
     });
+  });
+
+  it('plans a strategy phase from the shared picker fields', () => {
+    const harness = new Harness(PlayOfferEditDialog, props).render();
+    const phase = () => find(harness.tree, (el) => (el.props as { index?: number }).index === 0 && typeof (el.props as { onChange?: unknown }).onChange === 'function');
+    const form = phase().props.form as { strategy: object };
+    harness.act(() => (phase().props.onChange as (f: unknown) => void)({ ...form, type: 'strategy', strategy: { ...form.strategy, strategy: 'bigmac', baseTerritory: 'GB', baseAmount: '20' } }));
+    (preview(harness.tree).props.onClick as () => void)();
+    expect(planMutation.mutate.mock.calls[0][0]).toMatchObject({ phases: [{ type: 'strategy', strategy: 'bigmac', base: { territory: 'GB', amount: '20' }, rounding: 'nearest-99' }] });
   });
 
   it('asks for consent before removing a tag, and sends it', () => {

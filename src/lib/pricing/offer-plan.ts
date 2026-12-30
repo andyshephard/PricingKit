@@ -185,6 +185,8 @@ export interface OfferStrategyPreview {
   referenceData: ReferenceDataId[];
   /** Per priced territory: the multiplier relative to the base, its source, the exchange rate and its source */
   territories?: Record<string, StrategyTargetDetail>;
+  /** Google Play offer edits: the phase (1-based) this preview is for (the first strategy-priced phase) */
+  phase?: number;
 }
 
 export type OfferRefusalCode =

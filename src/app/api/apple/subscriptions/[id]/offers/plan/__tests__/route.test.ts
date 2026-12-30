@@ -28,12 +28,15 @@ vi.mock('@/lib/adapters/apple', () => ({
   },
 }));
 
+const getExchangeRates = vi.fn();
+vi.mock('@/lib/exchange-rates/client', () => ({ getExchangeRates: () => getExchangeRates() }));
+
 import { POST } from '../route';
 
 const call = (body: unknown, id = '123') =>
   POST(new NextRequest(`http://localhost/api/apple/subscriptions/${id}/offers/plan`, { method: 'POST', headers: { 'content-type': 'application/json', ...(signedIn ? appleHeaders() : {}) }, body: JSON.stringify(body) }), { params: Promise.resolve({ id }) });
 
-const create = { action: 'create', offerCode: 'example_half', name: 'Half', mode: 'PAY_UP_FRONT', duration: 'P1Y', percent: '50', basis: 'totalOverDuration', snap: 'nearest' };
+const create = { action: 'create', offerCode: 'example_half', name: 'Half', mode: 'PAY_UP_FRONT', duration: 'P1Y', pricing: { type: 'percentOfCurrent', percent: '50', basis: 'totalOverDuration', snap: 'nearest' } };
 
 beforeEach(() => {
   signedIn = true;
@@ -44,6 +47,8 @@ beforeEach(() => {
   verifyProduct.mockResolvedValue(undefined);
   constructed.length = 0;
   planOfferLifecycle.mockClear();
+  getExchangeRates.mockReset();
+  getExchangeRates.mockRejectedValue(new Error('no operator key'));
   existing = [offerCode(true), intro(), winBack()];
 });
 
@@ -102,15 +107,56 @@ describe('POST offers/plan', () => {
 
   it('re-prices an existing promo with its own terms', async () => {
     fetchOffer.mockResolvedValue({ kind: 'apple.promo', storeId: 'p1', key: 'example_half', name: 'Half', mode: 'PAY_UP_FRONT', duration: 'P6M', periods: 1, prices: {} });
-    const response = await call({ action: 'updatePrices', offer: 'p1', percent: '40', basis: 'perPeriod', snap: 'floor' });
+    const response = await call({ action: 'updatePrices', offer: 'p1', pricing: { type: 'percentOfCurrent', percent: '40', basis: 'perPeriod', snap: 'floor' } });
     expect(response.status).toBe(200);
     expect(planOffers.mock.calls[0][0].offers[0]).toMatchObject({ id: 'example_half', duration: 'P6M', pricing: { percent: '40', snap: 'floor' } });
     fetchOffer.mockResolvedValue(null);
-    expect((await call({ action: 'updatePrices', offer: 'nope', percent: '40', basis: 'perPeriod' })).status).toBe(404);
+    expect((await call({ action: 'updatePrices', offer: 'nope', pricing: { type: 'percentOfCurrent', percent: '40', basis: 'perPeriod' } })).status).toBe(404);
+  });
+
+  it('plans a strategy-priced or fixed promo, and percent with rounding (PRI-257)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const strategy = { type: 'strategy', strategy: 'custom', base: { territory: 'US', amount: '29.99' }, multipliers: { US: '1', IN: '0.4' }, rounding: 'nearest-99', snap: 'floor' };
+    expect((await call({ ...create, pricing: strategy })).status).toBe(200);
+    expect(planOffers.mock.calls[0][0].offers[0].pricing).toEqual(strategy);
+    expect((await call({ ...create, pricing: { type: 'fixed', prices: { US: '19.99', GB: '15.99' } } })).status).toBe(200);
+    expect(planOffers.mock.calls[1][0].offers[0].pricing).toEqual({ type: 'fixed', prices: { US: '19.99', GB: '15.99' } });
+    expect((await call({ ...create, pricing: { ...create.pricing, rounding: 'round-up' } })).status).toBe(200);
+    expect(planOffers.mock.calls[2][0].offers[0].pricing).toMatchObject({ type: 'percentOfCurrent', rounding: 'round-up' });
+  });
+
+  it("prices a strategy rule at the operator's exchange rates, recorded in the rule with their date", async () => {
+    getExchangeRates.mockResolvedValue({ base: 'USD', rates: { USD: 1, INR: 83.25, GBP: 0.79, bad: 2, XXX: 0 }, timestamp: Date.parse('2030-01-02T10:00:00Z') / 1000, fetchedAt: '2030-01-02T11:00:00Z' });
+    const strategy = { type: 'strategy', strategy: 'ppp', base: { territory: 'US', amount: '29.99' }, rounding: 'none' };
+    expect((await call({ ...create, pricing: strategy })).status).toBe(200);
+    expect(planOffers.mock.calls[0][0].offers[0].pricing).toEqual({ ...strategy, exchangeRates: { USD: '1', INR: '83.25', GBP: '0.79' }, exchangeRatesAsOf: '2030-01-02' });
+    // Rates the rule names itself are kept; percent rules never read rates
+    const own = { ...strategy, exchangeRates: { INR: '80' } };
+    expect((await call({ ...create, pricing: own })).status).toBe(200);
+    expect(planOffers.mock.calls[1][0].offers[0].pricing).toEqual(own);
+    getExchangeRates.mockClear();
+    expect((await call(create)).status).toBe(200);
+    expect(getExchangeRates).not.toHaveBeenCalled();
+  });
+
+  it('refuses a strategy or fixed rule the core would refuse, before planning', async () => {
+    // custom without multipliers; no base territory; an unknown strategy; a lower-case territory; unknown rounding
+    for (const pricing of [
+      { type: 'strategy', strategy: 'custom', base: { territory: 'US', amount: '29.99' } },
+      { type: 'strategy', strategy: 'ppp', base: { amount: '29.99' } },
+      { type: 'strategy', strategy: 'nearest-tier', base: { territory: 'US', amount: '29.99' } },
+      { type: 'fixed', prices: { us: '19.99' } },
+      { type: 'fixed', prices: {} },
+      { ...create.pricing, rounding: 'nearest-tier' },
+    ]) {
+      expect((await call({ ...create, pricing })).status).toBe(400);
+    }
+    expect((await call({ ...create, pricing: undefined })).status).toBe(400);
+    expect(planOffers).not.toHaveBeenCalled();
   });
 
   it('refuses bad input before reading anything', async () => {
-    expect((await call({ ...create, percent: '150' })).status).toBe(400);
+    expect((await call({ ...create, pricing: { ...create.pricing, percent: '150' } })).status).toBe(400);
     expect((await call({ ...create, mode: 'FREE_TRIAL' })).status).toBe(400);
     expect((await call({ ...create, extra: 1 })).status).toBe(400);
     expect((await call(create, 'com.example.sub')).status).toBe(400);

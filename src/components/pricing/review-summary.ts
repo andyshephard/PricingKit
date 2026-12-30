@@ -16,6 +16,8 @@ export interface ReviewChange {
   afterAmount?: number | null;
   /** A short tag such as "Base region". */
   note?: string;
+  /** A muted line under the label, e.g. how a strategy priced the row (computed price, multiplier, source, warnings). */
+  detail?: string;
 }
 
 export interface ReviewCounts {
