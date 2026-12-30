@@ -122,18 +122,28 @@ const APPLE_TYPES: Array<[AppleOfferPricingForm['type'], string]> = [
   ['strategy', 'Index strategy'],
 ];
 
-/** The App Store promotional offer's pricing: percent of current, fixed per territory, or an index strategy; then snapped to price points */
+/**
+ * An offer's pricing: percent of current, fixed per territory, or an index
+ * strategy; then snapped to price points. The App Store promotional offer
+ * dialog shows it whole; in-app purchase offers (one charge, no billing
+ * period) hide the basis, and Google Play ones the snap (Play has no ladder).
+ */
 export function ApplePricingPicker({
   form,
   onChange,
   preview,
   payUpFront,
+  inApp,
 }: {
   form: AppleOfferPricingForm;
   onChange: (form: AppleOfferPricingForm) => void;
   preview?: OfferStrategyPreview;
   payUpFront: boolean;
+  /** In-app purchase offers: no basis; `snap` false for Google Play */
+  inApp?: { snap: boolean };
 }) {
+  const showSnap = !inApp || inApp.snap;
+  const unit = inApp ? 'the offer price' : payUpFront ? 'the total for the offer’s duration' : 'per billing period';
   return (
     <div className="flex w-full flex-wrap items-end gap-3">
       <div className="space-y-1">
@@ -157,36 +167,40 @@ export function ApplePricingPicker({
             <Label htmlFor="offer-rule-pct">Percent of current price</Label>
             <Input id="offer-rule-pct" className="w-24" inputMode="decimal" value={form.percent} onChange={(e) => onChange({ ...form, percent: e.target.value.trim() })} />
           </div>
-          <div className="space-y-1">
-            <Label htmlFor="offer-rule-basis">Basis</Label>
-            <Select value={form.basis} onValueChange={(v) => onChange({ ...form, basis: v as AppleOfferPricingForm['basis'] })}>
-              <SelectTrigger id="offer-rule-basis" className="w-48">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="perPeriod">Per billing period</SelectItem>
-                <SelectItem value="totalOverDuration">Total over offer duration</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
+          {!inApp && (
+            <div className="space-y-1">
+              <Label htmlFor="offer-rule-basis">Basis</Label>
+              <Select value={form.basis} onValueChange={(v) => onChange({ ...form, basis: v as AppleOfferPricingForm['basis'] })}>
+                <SelectTrigger id="offer-rule-basis" className="w-48">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="perPeriod">Per billing period</SelectItem>
+                  <SelectItem value="totalOverDuration">Total over offer duration</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          )}
         </>
       )}
       {(form.type === 'percentOfCurrent' || form.type === 'fixed') && (
         <RoundingSelect id="offer-rule-rounding" value={form.rounding} onChange={(rounding) => onChange({ ...form, rounding })} />
       )}
-      <div className="space-y-1">
-        <Label htmlFor="offer-rule-snap">Snap</Label>
-        <Select value={form.snap} onValueChange={(v) => onChange({ ...form, snap: v as AppleOfferPricingForm['snap'] })}>
-          <SelectTrigger id="offer-rule-snap" className="w-32">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="nearest">Nearest</SelectItem>
-            <SelectItem value="floor">Round down</SelectItem>
-            <SelectItem value="ceil">Round up</SelectItem>
-          </SelectContent>
-        </Select>
-      </div>
+      {showSnap && (
+        <div className="space-y-1">
+          <Label htmlFor="offer-rule-snap">Snap</Label>
+          <Select value={form.snap} onValueChange={(v) => onChange({ ...form, snap: v as AppleOfferPricingForm['snap'] })}>
+            <SelectTrigger id="offer-rule-snap" className="w-32">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="nearest">Nearest</SelectItem>
+              <SelectItem value="floor">Round down</SelectItem>
+              <SelectItem value="ceil">Round up</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+      )}
       {form.type === 'fixed' && (
         <div className="w-full space-y-1">
           <Label htmlFor="offer-rule-fixed">Offer prices</Label>
@@ -200,8 +214,8 @@ export function ApplePricingPicker({
             className="w-full rounded-md border border-input bg-transparent px-3 py-2 font-mono text-sm shadow-xs focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
           />
           <p className="text-xs text-muted-foreground">
-            One territory per line, each in its own billing currency{payUpFront ? ', the total for the offer’s duration' : ''}; snapped to that territory&apos;s
-            price points. Territories you leave out get no offer price.
+            One territory per line, each in its own billing currency{!inApp && payUpFront ? ', the total for the offer’s duration' : ''}
+            {showSnap ? '; snapped to that territory’s price points' : ''}. Territories you leave out get no offer price.
           </p>
         </div>
       )}
@@ -211,7 +225,7 @@ export function ApplePricingPicker({
           form={form.strategy}
           onChange={(strategy) => onChange({ ...form, strategy })}
           preview={preview}
-          unit={payUpFront ? 'the total for the offer’s duration' : 'per billing period'}
+          unit={unit}
         />
       )}
     </div>

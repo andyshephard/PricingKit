@@ -718,6 +718,11 @@ export const inAppPurchaseOffers: DocPage = {
                 'Current price x percent, snapped to the in-app purchase’s price points in that territory',
               ],
               [<code key="f">fixed</code>, 'The price per region, sent as the exact amount off', 'The nearest price point per territory'],
+              [
+                <code key="s">strategy</code>,
+                'The index strategy’s price per region (from one territory’s offer price), sent as the exact amount off',
+                'The index strategy’s price per territory, snapped to the in-app purchase’s price points',
+              ],
               [<code key="r">play.relativeDiscount</code>, 'Sent as given (fraction taken off; Play rounds the result)', 'Refused'],
               [<code key="a">play.absoluteDiscount</code>, 'Sent as given (amount off per region)', 'Refused'],
             ]}
@@ -730,7 +735,9 @@ export const inAppPurchaseOffers: DocPage = {
             <code>play.absoluteDiscount</code> amount, which is read in the old currency (<code>CURRENCY_CONVERTED</code>); an existing offer that
             still prices a region in its old currency can&apos;t be changed (<code>REGION_CURRENCY_CHANGED</code>). Re-pricing an existing offer keeps
             each region&apos;s availability; only added regions are made available. A <code>play.relativeDiscount</code> fraction has at most 4
-            decimal places. Every op must be on the product&apos;s first purchase option. App Store: a price that isn&apos;t below the current price takes the highest
+            decimal places. Every op must be on the product&apos;s first purchase option. <code>strategy</code> pricing works as for subscription
+            offers (<DocLink to="apple-offers#pricing-by-strategy">Pricing by strategy</DocLink>); its <code>base.amount</code> is the offer price
+            itself. <code>percentOfCurrent</code> and <code>fixed</code> take the optional <code>rounding</code> too. App Store: a price that isn&apos;t below the current price takes the highest
             price point below it (<code>NOT_BELOW_CURRENT</code>); a <code>floor</code> or <code>ceil</code> snap with no point on its side uses the
             nearest one (<code>NEAREST_PRICE_POINT</code>).
           </p>
@@ -816,10 +823,11 @@ pricingkit offer deactivate --bundle-id com.example.app --in-app com.example.app
           <p>
             A Google Play one-time product&apos;s page has an Offers card, an App Store in-app purchase&apos;s page an Offer codes card: each offer&apos;s
             state and prices, Deactivate or Activate on readable offers, and New offer / New offer code, priced at a percentage of the current price in
-            every territory (Google Play: optional end time, redemption limit, or as a draft; App Store: who can redeem it). Each previews every
-            territory (current price, offer price, amount off on Google Play, warnings), then the review and apply with the plan&apos;s hash; nothing is
-            sent if the offer changed since the preview. Download the plan and run log: the command line resumes and undoes the run. Fixed prices,
-            Play&apos;s own discounts, tags and deleting a draft are command-line only.
+            every territory, a fixed price per territory or an index strategy, with rounding (the same picker as the App Store promotional offer
+            dialog; Google Play: optional end time, redemption limit, or as a draft; App Store: who can redeem it). Each previews every territory
+            (current price, offer price, amount off on Google Play, warnings, and for a strategy the multiplier, its source and PPP fills), then the
+            review and apply with the plan&apos;s hash; nothing is sent if the offer changed since the preview. Download the plan and run log: the
+            command line resumes and undoes the run. Play&apos;s own discounts, tags and deleting a draft are command-line only.
           </p>
           <p>
             Routes: <code>GET /api/products/[sku]/offers</code>, <code>POST /api/products/[sku]/offers/plan</code> (reads only) and{' '}

@@ -15,6 +15,8 @@ import {
   MAX_PLAY_REDEMPTION_LIMIT,
   normalizeDecimal,
   PLAY_OFFER_TAG_PATTERN,
+  SPEC_ROUNDINGS,
+  strategyOfferRuleSchema,
   type ChangeSet,
   type InAppOfferKind,
   type InAppOfferSpec,
@@ -30,16 +32,21 @@ const amounts = z.record(territory, decimal).refine((r) => Object.keys(r).length
 const time = z.string().max(40).refine(isRfc3339Timestamp, { message: 'must be an RFC 3339 timestamp such as "2027-01-31T00:00:00Z"' }).nullable().optional();
 const offerKey = z.string().min(1).max(200);
 
-/** The pricing a web dialog can ask for (a subset of the shared OfferPricingRule; in-app offers price per purchase) */
+/**
+ * The pricing a web dialog can ask for (a subset of the shared OfferPricingRule; in-app offers price per purchase):
+ * percent of current, fixed per territory, or (PRI-257) an index strategy, with the optional rounding
+ */
+const rounding = z.enum(SPEC_ROUNDINGS).optional();
 const percentSchema = z
-  .object({ type: z.literal('percentOfCurrent'), percent: decimal, snap: z.enum(['nearest', 'floor', 'ceil']).optional() })
+  .object({ type: z.literal('percentOfCurrent'), percent: decimal, snap: z.enum(['nearest', 'floor', 'ceil']).optional(), rounding })
   .strict()
-  .transform((p) => ({ type: 'percentOfCurrent' as const, percent: p.percent, basis: 'perPeriod' as const, snap: p.snap ?? ('floor' as const) }));
-const fixedSchema = z.object({ type: z.literal('fixed'), prices: amounts }).strict();
-const applePricingSchema = z.union([percentSchema, fixedSchema]);
+  .transform((p) => ({ type: 'percentOfCurrent' as const, percent: p.percent, basis: 'perPeriod' as const, snap: p.snap ?? ('floor' as const), ...(p.rounding ? { rounding: p.rounding } : {}) }));
+const fixedSchema = z.object({ type: z.literal('fixed'), prices: amounts, rounding }).strict();
+const applePricingSchema = z.union([percentSchema, fixedSchema, strategyOfferRuleSchema]);
 const playPricingSchema = z.union([
   percentSchema,
   fixedSchema,
+  strategyOfferRuleSchema,
   z.object({ type: z.literal('play.relativeDiscount'), fraction: decimal }).strict(),
   z.object({ type: z.literal('play.absoluteDiscount'), amounts }).strict(),
 ]);
