@@ -69,7 +69,7 @@ import { currencyCodeSchema, googlePlayBasePlanIdSchema, googlePlaySkuSchema, re
 // all) uses Google Play's own conversion (`LiveRegions.usdRates`, read with
 // the billing currencies), then PricingKit's built-in fallback rates. The
 // amount is rounded by `operation.rounding` (nearest-99 by default, round-up,
-// or none: only to the currency's decimals), then fitted to Play's price range
+// nearest-x9, round-up-x9, or none: only to the currency's decimals), then fitted to Play's price range
 // like every other new price. Each converted region carries a
 // CONVERTED_FIXED_PRICE warning with the rate and its source. A non-zero
 // amount never converts to 0 (at least the currency's smallest unit), and a
@@ -306,6 +306,8 @@ const SOURCE_RANK: Record<ExchangeRateSource, number> = { live: 0, store: 1, fal
 const ROUNDING_LABEL: Record<FixedConversionRounding, string> = {
   'nearest-99': 'rounded to the nearest price ending',
   'round-up': 'rounded up to a price ending',
+  'nearest-x9': 'rounded to the nearest price ending in 9',
+  'round-up-x9': 'rounded up to a price ending in 9',
   none: "rounded to the currency's decimals",
 };
 
@@ -411,7 +413,7 @@ function planRegions(
           ? {
               regionCode,
               code: CONVERTED_PRICE_ADJUSTED,
-              message: `${converted} is below the smallest price ending (${billedIn} ${smallestPriceEnding(billedIn)}), so it is rounded up to the decimals instead: ${formatMoney(computed)}`,
+              message: `${converted} is below the smallest price ending (${billedIn} ${smallestPriceEnding(billedIn, conversion.rounding)}), so it is rounded up to the decimals instead: ${formatMoney(computed)}`,
             }
           : undefined;
     change(

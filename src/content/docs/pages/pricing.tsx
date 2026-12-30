@@ -164,7 +164,7 @@ export const pricingStrategies: DocPage = {
             </li>
             <li>
               <code>rounding</code>: <code>none</code> (the App Store default: snapping picks the price point), <code>nearest-99</code> (the Google Play
-              default) or <code>round-up</code>.
+              default), <code>round-up</code>, <code>nearest-x9</code> or <code>round-up-x9</code> (see <DocLink to="pricing-strategies#rounding">Rounding</DocLink>).
             </li>
             <li>
               <code>territories</code> defaults to every priced territory. A territory with no price yet is skipped with the reason.
@@ -183,6 +183,44 @@ export const pricingStrategies: DocPage = {
               difference from the target).
             </li>
           </ul>
+        </>
+      ),
+    },
+    {
+      id: 'rounding',
+      title: 'Rounding',
+      body: (
+        <>
+          <p>
+            A strategy price is rounded before it is snapped to a store price (App Store price points, Google Play&apos;s minimum and maximum). The
+            bulk pricing dialogs, a spec&apos;s <code>rounding</code> and the conversion of a Google Play bulk &quot;Set fixed price&quot;
+            (<code>operation.rounding</code>) take the same modes:
+          </p>
+          <ul>
+            <li>
+              <code>nearest-99</code>: the closest .99 ending (12.30 becomes 11.99, 12.70 becomes 12.99).
+            </li>
+            <li>
+              <code>round-up</code>: the next .99 ending at or above the price (12.30 becomes 12.99).
+            </li>
+            <li>
+              <code>nearest-x9</code>: the closest price whose last digit is 9 (4.23 becomes 4.19, 4.26 becomes 4.29; exactly halfway, 4.24, goes up).
+            </li>
+            <li>
+              <code>round-up-x9</code>: the next price whose last digit is 9, at or above the price (4.23 becomes 4.29, 4.29 stays).
+            </li>
+            <li>
+              <code>none</code>: only to the currency&apos;s decimals. The App Store dialogs also have <strong>Nearest tier</strong>, the closest
+              price tier.
+            </li>
+          </ul>
+          <p>
+            The smallest .99 ending is 0.99, and the smallest ending in 9 is 0.09: a lower price becomes that ending. Currencies without decimals
+            (JPY, KRW, and others) get the same endings in all four charm modes: 9 from 100 (123 becomes 119), 90 from 1,000 (1,234 becomes 1,190),
+            whole units below 100. CFA francs (XOF, XAF) are rounded to a multiple of 100. Google Play&apos;s price range still applies after
+            rounding: a price below the region&apos;s minimum is raised to it, with a warning (see{' '}
+            <DocLink to="plans#google-play-price-ranges">Google Play price ranges</DocLink>).
+          </p>
         </>
       ),
     },
@@ -346,9 +384,9 @@ export const plans: DocPage = {
             numbers for JPY, KRW and other zero-decimal currencies). &quot;Set fixed price&quot; names its
             currency; regions billed in another currency (or moved to a new billing currency by Google Play) get it converted with the day&apos;s
             exchange rate (for a currency without a live rate, or when live rates are unavailable: Google Play&apos;s own price conversion, then the
-            built-in fallback rates), rounded as chosen (nearest price ending by default, up to a price ending, or only to the currency&apos;s decimals) and
+            built-in fallback rates), rounded as chosen (nearest .99 ending by default, up to a .99 ending, nearest or up to a price ending in 9, or only to the currency&apos;s decimals; see <DocLink to="pricing-strategies#rounding">Rounding</DocLink>) and
             checked against Google Play&apos;s price range. A non-zero amount never converts to 0 (it gets at least the currency&apos;s
-            smallest unit), and an amount that converts to less than the smallest price ending (USD 0.99, JPY 1) is rounded up to the
+            smallest unit), and an amount that converts to less than the smallest price ending (USD 0.99, or 0.09 with the endings in 9; JPY 1) is rounded up to the
             currency&apos;s decimals instead of jumping to it; the review says when either happens. The review lists each converted region with its rate and where the rate came from, and the
             update uses the preview&apos;s rates only: if a rate or its source changed in between, that item is refused and you preview again. Only a
             region whose currency has no rate in any of the three refuses its item; it is never priced at a rate of 1. A fixed price with more decimals than its currency has (USD 4.999, JPY 100.5) is

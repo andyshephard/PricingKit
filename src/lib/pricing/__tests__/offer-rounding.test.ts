@@ -28,4 +28,16 @@ describe('roundOfferAmount', () => {
     expect(roundOfferAmount('10000000000000000000000', 'round-up', 'USD')).toBe('9999999999999999999999.99');
     expect(roundOfferAmount('10000000000000000000000', 'nearest-99', 'JPY')).toBe('9999999999999999999990');
   });
+
+  it('rounds to a price ending in 9 with nearest-x9 / round-up-x9 (PRI-261)', () => {
+    expect(roundOfferAmount('4.23', 'nearest-x9', 'USD')).toBe('4.19');
+    expect(roundOfferAmount('4.26', 'nearest-x9', 'USD')).toBe('4.29');
+    expect(roundOfferAmount('4.23', 'round-up-x9', 'USD')).toBe('4.29');
+    expect(roundOfferAmount('0.03', 'round-up-x9', 'EUR')).toBe('0.09');
+    // zero-decimal and CFA currencies: the same endings as nearest-99 / round-up
+    expect(roundOfferAmount('1234', 'nearest-x9', 'JPY')).toBe(roundOfferAmount('1234', 'nearest-99', 'JPY'));
+    expect(roundOfferAmount('1234', 'round-up-x9', 'JPY')).toBe('1290');
+    expect(roundOfferAmount('2949', 'nearest-x9', 'XOF')).toBe('2900');
+    expect(roundOfferAmount('2901', 'round-up-x9', 'XOF')).toBe('3000');
+  });
 });

@@ -34,6 +34,8 @@ export const ROUNDING_LABELS: Record<SpecRounding, string> = {
   none: 'No rounding (snap only)',
   'nearest-99': 'Nearest .99',
   'round-up': 'Round up',
+  'nearest-x9': 'Nearest .x9',
+  'round-up-x9': 'Round up to .x9',
 };
 
 const SOURCE_LABELS: Record<string, string> = {

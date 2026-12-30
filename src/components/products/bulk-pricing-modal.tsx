@@ -1101,6 +1101,26 @@ export function BulkPricingModal({
                 <input
                   type="radio"
                   name="rounding"
+                  value="nearest-x9"
+                  checked={rounding === 'nearest-x9'}
+                  onChange={() => setRounding('nearest-x9')}
+                />
+                <span className="text-sm">Nearest .x9</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="radio"
+                  name="rounding"
+                  value="round-up-x9"
+                  checked={rounding === 'round-up-x9'}
+                  onChange={() => setRounding('round-up-x9')}
+                />
+                <span className="text-sm">Round up to .x9</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="radio"
+                  name="rounding"
                   value="none"
                   checked={rounding === 'none'}
                   onChange={() => setRounding('none')}
@@ -1112,6 +1132,8 @@ export function BulkPricingModal({
               {rounding === 'nearest-tier' && 'Snaps to the closest Apple tier price.'}
               {rounding === 'nearest-99' && 'Closest .99 ending by absolute distance.'}
               {rounding === 'round-up' && 'Always rounds up to the next .99 ending.'}
+              {rounding === 'nearest-x9' && 'Closest price ending in 9 (4.23 to 4.19, 4.26 to 4.29).'}
+              {rounding === 'round-up-x9' && 'Always rounds up to the next price ending in 9 (4.23 to 4.29).'}
               {rounding === 'none' && 'Use the calculated value as-is.'}
             </p>
           </div>

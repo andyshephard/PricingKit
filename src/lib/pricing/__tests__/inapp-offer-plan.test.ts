@@ -297,6 +297,15 @@ describe('in-app purchase offers: strategy pricing and rounding (PRI-257)', () =
     expect(fixed.entries[0].rows[0]).toMatchObject({ target: '4.99', discount: '5' });
   });
 
+  it('Google Play: the x9 roundings set an ending in 9 before the amount off (PRI-261)', () => {
+    const base = state(playProduct, { US: ['USD', '9.99'] });
+    // 9.99 x 0.42345 = 4.2302...
+    const nearest = planInAppOfferChanges([playInput(playSpec({ ...half, percent: '42.345', rounding: 'nearest-x9' }), base)], { now: NOW });
+    expect(nearest.entries[0].rows[0]).toMatchObject({ target: '4.19', discount: '5.8' });
+    const up = planInAppOfferChanges([playInput(playSpec({ ...half, percent: '42.345', rounding: 'round-up-x9' }), base)], { now: NOW });
+    expect(up.entries[0].rows[0]).toMatchObject({ target: '4.29', discount: '5.7' });
+  });
+
   it('App Store: strategy targets snap to the in-app purchase ladder; fixed prices take the rounding first', () => {
     const part = planInAppOfferChanges([{ ...appleInput(appleSpec(direct)), now: new Date(NOW) }], { now: NOW });
     const [entry] = part.entries;

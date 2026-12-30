@@ -1,9 +1,27 @@
 // Rounding rules for regional prices (charm endings, zero-decimal and CFA
 // currencies, tier ladders). Framework-free; part of the pricing core.
 
-import { addDecimal, compareDecimal, multiplyDecimal, normalizeDecimal, roundDecimal, subtractDecimal, type Decimal, type DecimalRoundingMode } from './decimal';
+import {
+  addDecimal,
+  compareDecimal,
+  decimalFromNumber,
+  decimalToNumber,
+  divideDecimal,
+  multiplyDecimal,
+  normalizeDecimal,
+  roundDecimal,
+  subtractDecimal,
+  type Decimal,
+  type DecimalRoundingMode,
+} from './decimal';
 
-export type RoundingMode = 'nearest-tier' | 'nearest-99' | 'round-up' | 'none';
+/**
+ * nearest-99 / round-up: a .99 ending (nearest, or the next one up).
+ * nearest-x9 / round-up-x9: a last minor-unit digit of 9 (4.23 -> 4.19 / 4.29),
+ * from GitHub PR #12. Zero-decimal currencies and CFA francs use the same
+ * endings in both families.
+ */
+export type RoundingMode = 'nearest-tier' | 'nearest-99' | 'round-up' | 'nearest-x9' | 'round-up-x9' | 'none';
 
 export interface RoundingTier {
   price: number;
@@ -60,6 +78,40 @@ export function roundDownToPriceEnding(
   return result > 0 ? result : price;
 }
 
+/** Which x9 ending: the closest (a tie goes up) or the next one at or above the amount */
+export type X9Direction = 'nearest' | 'up';
+
+/**
+ * `amount` rounded to a price whose last minor-unit digit is 9, in Decimal
+ * maths (no floats): nearest (4.23 -> 4.19, 4.26 -> 4.29, a tie goes up) or
+ * up (4.23 -> 4.29, 4.29 stays). Judged on the exact amount. The smallest
+ * result is 9 minor units (USD 0.09). Currencies without decimals
+ * (`currencyScale` 0) get the same endings as nearest-99 / round-up: CFA
+ * francs a multiple of 100, others 9 from 100 and 90 from 1000 (1234 JPY ->
+ * 1190 / 1290), whole units below 100.
+ */
+export function roundToX9Ending(amount: Decimal, currencyCode: string, direction: X9Direction): Decimal {
+  const mode = direction === 'up' ? 'ceil' : 'half-up';
+  // k rounded from (value + offset) / step, then k * step - offset
+  const ending = (value: Decimal, offset: string, step: string): Decimal =>
+    subtractDecimal(multiplyDecimal(divideDecimal(addDecimal(value, offset), step, 0, mode), step), offset);
+  const atLeast = (value: Decimal, min: string): Decimal => (compareDecimal(value, min) < 0 ? min : value);
+
+  const scale = currencyScale(currencyCode);
+  if (scale === 0) {
+    if (CFA_FRANCS.includes(currencyCode)) return ending(amount, '0', '100');
+    if (compareDecimal(amount, '1000') >= 0) return atLeast(ending(amount, '10', '100'), '90');
+    if (compareDecimal(amount, '100') >= 0) return atLeast(ending(amount, '1', '10'), '9');
+    return roundDecimal(amount, 0, mode);
+  }
+  const unit = divideDecimal('1', String(10 ** scale), scale);
+  const nine = multiplyDecimal(unit, '9');
+  const tenUnits = multiplyDecimal(unit, '10');
+  // Candidates are 10k + 9 minor units: k from (amount - 9 units) / 10 units
+  const result = ending(amount, normalizeDecimal(`-${nine}`), tenUnits);
+  return normalizeDecimal(roundDecimal(atLeast(result, nine), scale));
+}
+
 // Apply rounding based on mode. `tiers` (optional) is the list of allowed
 // price points for the target currency (used by 'nearest-tier' mode when
 // the platform exposes a tier ladder, e.g. Apple App Store Connect).
@@ -71,6 +123,13 @@ export function applyRounding(
 ): number {
   if (mode === 'none') {
     return Math.round(price * 100) / 100;
+  }
+
+  if (mode === 'nearest-x9' || mode === 'round-up-x9') {
+    // Strategy output is a float: 6 decimals drop its noise (1.5900000000000003)
+    // before the exact Decimal rounding
+    const amount = decimalFromNumber(price, 6);
+    return decimalToNumber(roundToX9Ending(amount, currencyCode, mode === 'round-up-x9' ? 'up' : 'nearest'));
   }
 
   // Snap to closest provided tier (e.g. Apple). Falls through to nearest-99
@@ -170,6 +229,7 @@ export function amountInCurrency(value: number, currencyCode: string): { amount:
  */
 export function roundOfferAmount(amount: Decimal, mode: Exclude<RoundingMode, 'nearest-tier'> | undefined, currencyCode: string): Decimal {
   if (!mode || mode === 'none') return amount;
+  if (mode === 'nearest-x9' || mode === 'round-up-x9') return roundToX9Ending(amount, currencyCode, mode === 'round-up-x9' ? 'up' : 'nearest');
   // applyRounding's endings, on Decimal strings: money never goes through a float here
   const up = mode === 'round-up';
   const to: DecimalRoundingMode = up ? 'ceil' : 'half-up';
