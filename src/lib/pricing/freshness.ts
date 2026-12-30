@@ -27,9 +27,10 @@
 import { PRICE_TIER_DATA_GENERATED_AT } from '../apple-connect/price-tier-meta';
 import { FALLBACK_EXCHANGE_RATES_AS_OF } from './indexes/exchange-rates';
 import { PRICE_INCREASE_RULES_RETRIEVED } from './price-increase';
+import { HOUSEHOLD_PPP_DATA_YEAR, HOUSEHOLD_PPP_SYNCED } from './indexes/ppp-household';
 import { PLAY_PRICE_RANGES_PUBLISHED, PLAY_PRICE_RANGES_SOURCE_URL, PLAY_PRICE_RANGES_TRANSCRIBED } from './play-price-ranges';
 
-export const REFERENCE_DATA_IDS = ['ppp', 'pppImf', 'bigmac', 'netflix', 'fallbackExchangeRates', 'exchangeRates', 'appleTiers', 'priceIncreaseThresholds', 'playPriceRanges'] as const;
+export const REFERENCE_DATA_IDS = ['ppp', 'pppImf', 'pppHousehold', 'bigmac', 'netflix', 'fallbackExchangeRates', 'exchangeRates', 'appleTiers', 'priceIncreaseThresholds', 'playPriceRanges'] as const;
 export type ReferenceDataId = (typeof REFERENCE_DATA_IDS)[number];
 
 export interface ReferenceDataInfo {
@@ -50,6 +51,8 @@ export const DEFAULT_MAX_AGE_DAYS: Record<ReferenceDataId, number> = {
   ppp: 913,
   // Live IMF WEO PPP (/api/ppp): the IMF publishes each April and October, so an edition over ~8 months old means one was missed
   pppImf: 240,
+  // Household consumption PPP (World Bank): annual like GDP PPP, same limit
+  pppHousehold: 913,
   // The Economist publishes the Big Mac index twice a year
   bigmac: 400,
   netflix: 400,
@@ -85,6 +88,13 @@ export const LIVE_PPP_SOURCES = {
     source: 'World Bank API v2, indicator PA.NUS.PPP (PPP conversion factor, GDP, LCU per international $), most recent non-empty value per country',
     published: 'yearly, usually 1-2 years behind',
   },
+  /** The ppp-household strategy's only live source: the IMF publishes no household consumption PPP */
+  worldBankHousehold: {
+    id: 'pppHousehold',
+    label: 'Household consumption PPP (World Bank, live)',
+    source: 'World Bank API v2, indicator PA.NUS.PRVT.PP (PPP conversion factor, private consumption, LCU per international $), most recent non-empty value per country',
+    published: 'yearly, usually 1-2 years behind',
+  },
 } as const;
 
 export const REFERENCE_DATA: Record<Exclude<ReferenceDataId, 'exchangeRates' | 'pppImf'>, ReferenceDataInfo> = {
@@ -95,6 +105,14 @@ export const REFERENCE_DATA: Record<Exclude<ReferenceDataId, 'exchangeRates' | '
     asOf: '2024-12-31',
     dataYear: 2024,
     caveat: 'the snapshot did not record each country\'s data year; 2024 (the latest year the World Bank published at the sync date) is assumed',
+  },
+  pppHousehold: {
+    id: 'pppHousehold',
+    label: 'Household consumption PPP index (World Bank PA.NUS.PRVT.PP, static)',
+    source: `src/lib/pricing/indexes/ppp-household.ts, synced from the World Bank API on ${HOUSEHOLD_PPP_SYNCED}`,
+    asOf: `${HOUSEHOLD_PPP_DATA_YEAR}-12-31`,
+    dataYear: HOUSEHOLD_PPP_DATA_YEAR,
+    caveat: `most figures are ${HOUSEHOLD_PPP_DATA_YEAR} data; a few countries' latest are older (each entry records its year)`,
   },
   bigmac: {
     id: 'bigmac',
@@ -177,6 +195,7 @@ export function checkFreshness(
 /** The reference data a strategy reads, besides exchange rates */
 export function strategyReferenceData(strategy: string): Array<Exclude<ReferenceDataId, 'exchangeRates' | 'pppImf' | 'fallbackExchangeRates' | 'appleTiers' | 'priceIncreaseThresholds' | 'playPriceRanges'>> {
   if (strategy === 'ppp') return ['ppp'];
+  if (strategy === 'ppp-household') return ['pppHousehold'];
   if (strategy === 'bigmac') return ['bigmac'];
   if (strategy === 'netflix') return ['netflix'];
   return [];

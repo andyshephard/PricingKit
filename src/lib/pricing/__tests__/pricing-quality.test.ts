@@ -373,7 +373,7 @@ describe('proceeds and consent spec options', () => {
     expect(problems(spec([{ product: appleSub, targets: ppp }], { freshness: { maxAgeDays: { ppp: 400, fallbackExchangeRates: 30 }, refuseStale: true } }))).toEqual([]);
     expect(problems(spec([{ product: appleSub, targets: ppp }], { freshness: { maxAgeDays: { nope: 1 } } }))).toHaveLength(1);
     expect(problems(spec([{ product: appleSub, targets: { ...ppp, pppStaleness: { mode: 'inflate', cpi: { IN: '1.2' } } } }]))).toEqual([expect.stringMatching(/needs cpi for the base territory US/)]);
-    expect(problems(spec([{ product: appleSub, targets: { ...ppp, strategy: 'direct', pppStaleness: { maxAgeYears: 2 } } }]))).toEqual([expect.stringMatching(/pppStaleness goes with the ppp strategy, or custom/)]);
+    expect(problems(spec([{ product: appleSub, targets: { ...ppp, strategy: 'direct', pppStaleness: { maxAgeYears: 2 } } }]))).toEqual([expect.stringMatching(/pppStaleness goes with the ppp and ppp-household strategies, or custom/)]);
     expect(problems(spec([{ product: appleSub, targets: { ...ppp, exchangeRatesAsOf: '2030-01-01' } }]))).toEqual([expect.stringMatching(/goes with exchangeRates/)]);
   });
 });

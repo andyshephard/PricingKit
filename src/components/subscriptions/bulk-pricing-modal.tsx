@@ -1,6 +1,7 @@
 'use client';
 
-import { pppSourceLabel, pppSourceSummary, type PppSourceInfo } from '@/components/pricing/ppp-source';
+import { pppSourceLabel, pppSourceSummary, type HouseholdPppInfo, type PppSourceInfo } from '@/components/pricing/ppp-source';
+import { HouseholdPppStrategyOption } from '@/components/pricing/household-ppp-option';
 import { ReferenceDataBadges, referenceDataFor } from '@/components/pricing/reference-data-badges';
 import type { FreshnessEntry } from '@/lib/pricing';
 import { CustomMultipliersInput, CustomStrategyOption, FilledMarker, useCustomMultipliers } from '@/components/pricing/custom-multipliers';
@@ -80,6 +81,7 @@ interface PPPApiResponse {
     fetchedAt: string;
     worldBankRegions: number;
     pppSources?: PppSourceInfo[];
+    householdPpp?: HouseholdPppInfo;
     totalRegions: number;
     fallback?: boolean;
     error?: string;
@@ -656,7 +658,7 @@ export function SubscriptionBulkPricingModal({
               )}
             </div>
             <TooltipProvider delayDuration={200}>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <label className="flex items-center gap-2 p-3 rounded-lg border cursor-pointer hover:bg-muted/50 transition-colors has-[:checked]:border-primary has-[:checked]:bg-primary/5">
@@ -734,6 +736,8 @@ export function SubscriptionBulkPricingModal({
                     )}
                   </TooltipContent>
                 </Tooltip>
+
+                <HouseholdPppStrategyOption checked={strategy === 'ppp-household'} onSelect={() => setStrategy('ppp-household')} info={pppMetadata?.householdPpp} />
 
                 <Tooltip>
                   <TooltipTrigger asChild>
@@ -966,7 +970,7 @@ export function SubscriptionBulkPricingModal({
                                 </TooltipTrigger>
                                 <TooltipContent side="top">
                                   <p className="text-xs">
-                                    {pppSourceLabel(calculated.multiplierSource, pppData?.[calculated.regionCode])}
+                                    {pppSourceLabel(calculated.multiplierSource, pppData?.[calculated.regionCode], strategy)}
                                     {calculated.multiplierSource === 'big-mac' && 'Big Mac Index'}
                                     {calculated.multiplierSource === 'netflix' && 'Netflix Price Index'}
                                     {calculated.multiplierSource === 'static' && 'Static fallback data'}

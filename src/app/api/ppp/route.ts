@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
-import { getCpiSeries, getPPPMultipliers } from '@/lib/world-bank/ppp';
+import { getCpiSeries, getHouseholdPPPMultipliers, getPPPMultipliers } from '@/lib/world-bank/ppp';
 import { getImfPpp, type ImfPppSnapshot } from '@/lib/imf/client';
-import { worldBankLiveFigures } from '@/lib/world-bank/figure-currency';
+import { WORLD_BANK_HOUSEHOLD_FIGURE_CURRENCY, worldBankLiveFigures } from '@/lib/world-bank/figure-currency';
 import {
   checkFreshness,
   cpiRatioSince,
@@ -14,7 +14,9 @@ import {
   chooseLivePppFigures,
   type LivePppSet,
   type LivePppSource,
+  type PppMeasureData,
 } from '@/lib/pricing';
+import { HOUSEHOLD_PPP_INDEX } from '@/lib/pricing/indexes/ppp-household';
 import { PRICING_INDEX, LOCAL_CURRENCIES } from '@/lib/pricing/indexes/ppp';
 import { BIG_MAC_INDEX, DEFAULT_BIG_MAC_MULTIPLIER } from '@/lib/pricing/indexes/big-mac';
 import { NETFLIX_PRICE_INDEX, DEFAULT_NETFLIX_MULTIPLIER } from '@/lib/pricing/indexes/netflix';
@@ -27,12 +29,13 @@ const FALLBACK_RATES_SNAPSHOT_DATE = REFERENCE_DATA.fallbackExchangeRates.asOf;
 /**
  * How old each data set behind the index is (freshness badges in the UI).
  * `pppImf` is the live IMF WEO edition (when it was used); `ppp` the live
- * World Bank set (its base year) or the static snapshot; `rates` the live
+ * World Bank set (its base year) or the static snapshot; `pppHousehold` the
+ * live World Bank household set or its static snapshot; `rates` the live
  * Open Exchange Rates timestamp or the fallback snapshot.
  */
 function referenceFreshness(
   now: Date,
-  ppp: { baseYear?: number; imf?: Pick<ImfPppSnapshot, 'edition' | 'lastModified' | 'fetchedAt'> },
+  ppp: { baseYear?: number; imf?: Pick<ImfPppSnapshot, 'edition' | 'lastModified' | 'fetchedAt'>; householdBaseYear?: number },
   rates: { asOf?: string }
 ): FreshnessEntry[] {
   return [
@@ -51,6 +54,9 @@ function referenceFreshness(
     ppp.baseYear !== undefined
       ? checkFreshness({ id: 'ppp', label: `PPP (World Bank, live, ${ppp.baseYear} data)`, asOf: `${ppp.baseYear}-12-31` }, now)
       : checkFreshness(REFERENCE_DATA.ppp, now),
+    ppp.householdBaseYear !== undefined
+      ? checkFreshness({ id: 'pppHousehold', label: `Household consumption PPP (World Bank, live, ${ppp.householdBaseYear} data)`, asOf: `${ppp.householdBaseYear}-12-31` }, now)
+      : checkFreshness(REFERENCE_DATA.pppHousehold, now),
     checkFreshness(REFERENCE_DATA.bigmac, now),
     checkFreshness(REFERENCE_DATA.netflix, now),
     rates.asOf !== undefined
@@ -93,51 +99,18 @@ export async function GET(request: Request) {
   // Run the fetches independently so one failed source does not nuke the
   // entire response with static fallback. PPP per region: IMF WEO, else World
   // Bank, else the static index (chooseLivePppFigures).
-  const [imfResult, pppResult, ratesResult] = await Promise.allSettled([
+  const [imfResult, pppResult, householdResult, ratesResult] = await Promise.allSettled([
     getImfPpp(forceRefresh),
     getPPPMultipliers(forceRefresh),
+    getHouseholdPPPMultipliers(forceRefresh),
     getExchangeRates(),
   ]);
   if (imfResult.status === 'rejected') console.error('IMF WEO PPP error:', imfResult.reason);
-
-  if (pppResult.status === 'rejected' && imfResult.status === 'rejected') {
-    const error = pppResult.reason;
-    console.error('PPP API error:', error);
-
-    const staticData: Record<string, {
-      pppMultiplier: number;
-      bigMacMultiplier?: number;
-      netflixMultiplier?: number;
-      source: 'static';
-    }> = {};
-
-    for (const [regionCode, entry] of Object.entries(PRICING_INDEX)) {
-      staticData[regionCode] = {
-        pppMultiplier: entry.pppMultiplier,
-        bigMacMultiplier: BIG_MAC_INDEX[regionCode] ?? DEFAULT_BIG_MAC_MULTIPLIER,
-        netflixMultiplier: NETFLIX_PRICE_INDEX[regionCode]?.multiplier ?? DEFAULT_NETFLIX_MULTIPLIER,
-        source: 'static',
-      };
-    }
-
-    return NextResponse.json({
-      success: true,
-      data: staticData,
-      metadata: {
-        baseYear: null,
-        fetchedAt: new Date().toISOString(),
-        worldBankRegions: 0,
-        imfRegions: 0,
-        totalRegions: Object.keys(staticData).length,
-        fallback: true,
-        error: 'Live PPP data unavailable',
-        freshness: referenceFreshness(now, {}, {}),
-      },
-    });
-  }
+  if (householdResult.status === 'rejected') console.error('World Bank household PPP error:', householdResult.reason);
 
   const imf = imfResult.status === 'fulfilled' ? imfResult.value : undefined;
   const worldBank = pppResult.status === 'fulfilled' ? pppResult.value : undefined;
+  const householdLive = householdResult.status === 'fulfilled' ? householdResult.value : undefined;
   const liveSets: LivePppSet[] = [];
   if (imf) liveSets.push({ source: 'imf-weo', figures: imf.figures });
   if (worldBank) {
@@ -146,6 +119,11 @@ export async function GET(request: Request) {
     liveSets.push({ source: 'world-bank', figures: worldBankLiveFigures(worldBank.pppConversionFactors, worldBank.years ?? {}) });
   }
   const liveFigures = chooseLivePppFigures(liveSets);
+  // Household consumption PPP (ppp-household): World Bank only (the IMF publishes none), each
+  // figure in its own currency (Liberia and Somalia in US dollars, ...); Zimbabwe left out
+  const householdFigures = householdLive
+    ? worldBankLiveFigures(householdLive.pppConversionFactors, householdLive.years ?? {}, WORLD_BANK_HOUSEHOLD_FIGURE_CURRENCY)
+    : {};
   // Raw upstream error is logged below; clients only get a generic message.
   const exchangeRatesError = ratesResult.status === 'rejected'
     ? 'Live exchange rates unavailable'
@@ -165,10 +143,21 @@ export async function GET(request: Request) {
       : { base: 'USD', rates: FALLBACK_EXCHANGE_RATES };
   const exchangeRatesAsOf =
     ratesResult.status === 'fulfilled' && Number.isFinite(ratesResult.value.timestamp) ? new Date(ratesResult.value.timestamp * 1000).toISOString() : undefined;
+  const marketRateFor = (currencyCode: string | undefined): number | undefined => {
+    const rate = currencyCode !== undefined && Object.hasOwn(exchangeRates.rates, currencyCode) ? exchangeRates.rates[currencyCode] : undefined;
+    return typeof rate === 'number' && Number.isFinite(rate) && rate > 0 ? rate : undefined;
+  };
 
-  // Stale PPP factors: cap (used as they are, flagged) or inflate by CPI relative to the US
+  // Stale PPP factors: cap (used as they are, flagged) or inflate by CPI relative to the US.
+  // One CPI request covers both measures (GDP live figures; household live figures and the
+  // static household entries, which record their own years).
   const currentYear = now.getUTCFullYear();
-  const staleYears = Object.values(liveFigures).map((f) => f.year).filter((y) => currentYear - y > (policy.maxAgeYears ?? DEFAULT_PPP_MAX_AGE_YEARS));
+  const maxAgeYears = policy.maxAgeYears ?? DEFAULT_PPP_MAX_AGE_YEARS;
+  const householdYears = [
+    ...Object.values(householdFigures).map((f) => f.year),
+    ...Object.values(HOUSEHOLD_PPP_INDEX).map((e) => e.year),
+  ];
+  const staleYears = [...Object.values(liveFigures).map((f) => f.year), ...householdYears].filter((y) => currentYear - y > maxAgeYears);
   let cpi: Awaited<ReturnType<typeof getCpiSeries>> | undefined;
   let cpiError: string | undefined;
   if (policy.mode === 'inflate' && staleYears.length > 0) {
@@ -179,7 +168,109 @@ export async function GET(request: Request) {
       cpiError = 'CPI data unavailable: stale PPP factors are used as they are';
     }
   }
-  const staleRegions: Array<{ region: string; year: number; action: 'used' | 'inflated'; factorRatio?: number }> = [];
+  type StaleRegion = { region: string; year: number; action: 'used' | 'inflated'; factorRatio?: number };
+  /** The stale-PPP policy for one region's figure from `year`: the ratio to scale it by, and how it was judged */
+  const judgeStale = (regionCode: string, year: number): { factorRatio: number; stale?: StaleRegion } => {
+    if (regionCode === 'US') return { factorRatio: 1 };
+    // The region and the US over the same years: up to the earlier of their latest CPI years
+    const endYear = cpi ? Math.min(latestCpiYear(cpi[regionCode], year) ?? -Infinity, latestCpiYear(cpi.US, year) ?? -Infinity) : undefined;
+    const adjustment = pppStalenessAdjustment(year, currentYear, policy, {
+      ...(cpi && endYear !== undefined && Number.isFinite(endYear)
+        ? { cpiRatio: cpiRatioSince(cpi[regionCode], year, endYear), baseCpiRatio: cpiRatioSince(cpi.US, year, endYear) }
+        : {}),
+    });
+    // Past the limit (cap, or inflate without CPI): the stale figure is used as it is, flagged pppStale,
+    // so the price carries a warning (board decision PRI-211: no skips)
+    if (!adjustment.ok) return { factorRatio: 1, stale: { region: regionCode, year, action: 'used' } };
+    if (adjustment.stale) return { factorRatio: adjustment.factorRatio, stale: { region: regionCode, year, action: 'inflated', factorRatio: adjustment.factorRatio } };
+    return { factorRatio: 1 };
+  };
+
+  // Household consumption PPP per region: the live figure over its currency's market rate,
+  // else the static household index (its own data year, same stale policy), else nothing
+  // (calculateRegionalPrice then uses the default multiplier, with a warning)
+  const householdStale: StaleRegion[] = [];
+  const household: Record<string, PppMeasureData> = {};
+  for (const regionCode of new Set([...Object.keys(HOUSEHOLD_PPP_INDEX), ...Object.keys(householdFigures)])) {
+    const figure = Object.hasOwn(householdFigures, regionCode) ? householdFigures[regionCode] : undefined;
+    const marketRate = figure ? marketRateFor(figure.currency ?? LOCAL_CURRENCIES[regionCode]) : undefined;
+    if (figure && marketRate !== undefined) {
+      const { factorRatio, stale } = judgeStale(regionCode, figure.year);
+      if (stale) householdStale.push(stale);
+      const factor = figure.factor * factorRatio;
+      household[regionCode] = {
+        pppMultiplier: factor / marketRate,
+        pppConversionFactor: factor,
+        marketExchangeRate: marketRate,
+        source: 'world-bank',
+        pppYear: figure.year,
+        ...(stale ? { pppStale: true } : {}),
+      };
+      continue;
+    }
+    if (!Object.hasOwn(HOUSEHOLD_PPP_INDEX, regionCode)) continue;
+    const entry = HOUSEHOLD_PPP_INDEX[regionCode];
+    const { factorRatio, stale } = judgeStale(regionCode, entry.year);
+    if (stale) householdStale.push(stale);
+    household[regionCode] = { pppMultiplier: entry.pppMultiplier * factorRatio, source: 'static', pppYear: entry.year, ...(stale ? { pppStale: true } : {}) };
+  }
+  const householdCount = (source: PppMeasureData['source']) => Object.values(household).filter((h) => h.source === source).length;
+  const householdMetadata = {
+    source: 'world-bank' as const,
+    indicator: 'PA.NUS.PRVT.PP',
+    ...(householdLive ? { baseYear: householdLive.baseYear, fetchedAt: householdLive.fetchedAt.toISOString() } : { error: 'Live household PPP data unavailable: the static snapshot is used' }),
+    worldBankRegions: householdCount('world-bank'),
+    staticRegions: householdCount('static'),
+    staleRegions: householdStale,
+    ...(cpiError ? { cpiError } : {}),
+  };
+  const withHousehold = <T extends object>(regionCode: string, entry: T): T & { household?: PppMeasureData } =>
+    Object.hasOwn(household, regionCode) ? { ...entry, household: household[regionCode] } : entry;
+  const freshnessFor = (ppp: { baseYear?: number; imf?: ImfPppSnapshot }) =>
+    referenceFreshness(now, { ...ppp, ...(householdLive ? { householdBaseYear: householdLive.baseYear } : {}) }, { ...(exchangeRatesAsOf ? { asOf: exchangeRatesAsOf } : {}) });
+
+  /** Both GDP sources failed (or merging threw): the static GDP index, household PPP as computed */
+  const staticResponse = () => {
+    const staticData: Record<string, {
+      pppMultiplier: number;
+      bigMacMultiplier?: number;
+      netflixMultiplier?: number;
+      source: 'static';
+      household?: PppMeasureData;
+    }> = {};
+
+    for (const [regionCode, entry] of Object.entries(PRICING_INDEX)) {
+      staticData[regionCode] = withHousehold(regionCode, {
+        pppMultiplier: entry.pppMultiplier,
+        bigMacMultiplier: BIG_MAC_INDEX[regionCode] ?? DEFAULT_BIG_MAC_MULTIPLIER,
+        netflixMultiplier: NETFLIX_PRICE_INDEX[regionCode]?.multiplier ?? DEFAULT_NETFLIX_MULTIPLIER,
+        source: 'static' as const,
+      });
+    }
+
+    return NextResponse.json({
+      success: true,
+      data: staticData,
+      metadata: {
+        baseYear: null,
+        fetchedAt: new Date().toISOString(),
+        worldBankRegions: 0,
+        imfRegions: 0,
+        totalRegions: Object.keys(staticData).length,
+        fallback: true,
+        error: 'Live PPP data unavailable',
+        householdPpp: householdMetadata,
+        freshness: referenceFreshness(now, householdLive ? { householdBaseYear: householdLive.baseYear } : {}, {}),
+      },
+    });
+  };
+
+  if (pppResult.status === 'rejected' && imfResult.status === 'rejected') {
+    console.error('PPP API error:', pppResult.reason);
+    return staticResponse();
+  }
+
+  const staleRegions: StaleRegion[] = [];
 
   if (exchangeRatesError) {
     console.warn(
@@ -201,6 +292,8 @@ export async function GET(request: Request) {
       pppYear?: number;
       /** Older than the staleness policy allows: used as it is (with a warning), or inflated by CPI */
       pppStale?: boolean;
+      /** Household consumption PPP (ppp-household strategy) */
+      household?: PppMeasureData;
     }> = {};
 
     // Start with static data
@@ -215,41 +308,25 @@ export async function GET(request: Request) {
 
     // Override with live data (IMF WEO, else World Bank) and calculate REAL PPP multipliers
     for (const [regionCode, figure] of Object.entries(liveFigures)) {
-      let conversionFactor = figure.factor;
       // The figure's own currency when the source reports another one
       // (IMF_FIGURE_CURRENCY, WORLD_BANK_FIGURE_CURRENCY: LR in US dollars, BG in euros, ...)
-      const currencyCode = figure.currency ?? LOCAL_CURRENCIES[regionCode];
-      const marketRate = currencyCode !== undefined && Object.hasOwn(exchangeRates.rates, currencyCode) ? exchangeRates.rates[currencyCode] : undefined;
+      const marketRate = marketRateFor(figure.currency ?? LOCAL_CURRENCIES[regionCode]);
       const year = figure.year;
-      if (!(typeof marketRate === 'number' && Number.isFinite(marketRate) && marketRate > 0)) {
+      if (marketRate === undefined) {
         // No currency or no rate to divide the figure by: keep the static index
         // entry (calculateRegionalPrice warns when there is none), never a
         // made-up ratio such as 1 / factor
         continue;
       }
-      if (regionCode !== 'US') {
-        // The region and the US over the same years: up to the earlier of their latest CPI years
-        const endYear = cpi ? Math.min(latestCpiYear(cpi[regionCode], year) ?? -Infinity, latestCpiYear(cpi.US, year) ?? -Infinity) : undefined;
-        const adjustment = pppStalenessAdjustment(year, currentYear, policy, {
-          ...(cpi && endYear !== undefined && Number.isFinite(endYear)
-            ? { cpiRatio: cpiRatioSince(cpi[regionCode], year, endYear), baseCpiRatio: cpiRatioSince(cpi.US, year, endYear) }
-            : {}),
-        });
-        if (!adjustment.ok) {
-          // Past the limit (cap, or inflate without CPI): the stale figure is used as it is, flagged pppStale,
-          // so the price carries a warning (board decision PRI-211: no skips)
-          staleRegions.push({ region: regionCode, year, action: 'used' });
-        } else if (adjustment.stale) {
-          conversionFactor = conversionFactor * adjustment.factorRatio;
-          staleRegions.push({ region: regionCode, year, action: 'inflated', factorRatio: adjustment.factorRatio });
-        }
-      }
+      const { factorRatio, stale } = judgeStale(regionCode, year);
+      if (stale) staleRegions.push(stale);
+      const conversionFactor = figure.factor * factorRatio;
 
       // The real PPP multiplier: PPP_Factor / Market_Rate, used as it is (no
       // clamp): calculateRegionalPrice warns when it looks suspect
       const realPPPMultiplier = conversionFactor / marketRate;
 
-      const yearFields = { pppYear: year, ...(staleRegions.some((r) => r.region === regionCode) ? { pppStale: true } : {}) };
+      const yearFields = { pppYear: year, ...(stale ? { pppStale: true } : {}) };
       if (mergedData[regionCode]) {
         mergedData[regionCode].pppMultiplier = realPPPMultiplier;
         mergedData[regionCode].pppConversionFactor = conversionFactor;
@@ -269,6 +346,7 @@ export async function GET(request: Request) {
         };
       }
     }
+    for (const regionCode of Object.keys(mergedData)) mergedData[regionCode] = withHousehold(regionCode, mergedData[regionCode]);
 
     const warning =
       exchangeRatesSource === 'fallback'
@@ -298,44 +376,14 @@ export async function GET(request: Request) {
           exchangeRatesSource === 'fallback' ? FALLBACK_RATES_SNAPSHOT_DATE : undefined,
         ...(exchangeRatesAsOf ? { exchangeRatesAsOf } : {}),
         pppStaleness: { ...policy, regions: staleRegions, ...(cpiError ? { error: cpiError } : {}) },
-        freshness: referenceFreshness(now, { ...(worldBank ? { baseYear: worldBank.baseYear } : {}), ...(imf ? { imf } : {}) }, { ...(exchangeRatesAsOf ? { asOf: exchangeRatesAsOf } : {}) }),
+        householdPpp: householdMetadata,
+        freshness: freshnessFor({ ...(worldBank ? { baseYear: worldBank.baseYear } : {}), ...(imf ? { imf } : {}) }),
         ...(warning ? { warning } : {}),
         ...(exchangeRatesError ? { exchangeRatesError } : {}),
       },
     });
   } catch (error) {
     console.error('PPP API error:', error);
-
-    // Fallback to static data
-    const staticData: Record<string, {
-      pppMultiplier: number;
-      bigMacMultiplier?: number;
-      netflixMultiplier?: number;
-      source: 'static';
-    }> = {};
-
-    for (const [regionCode, entry] of Object.entries(PRICING_INDEX)) {
-      staticData[regionCode] = {
-        pppMultiplier: entry.pppMultiplier,
-        bigMacMultiplier: BIG_MAC_INDEX[regionCode] ?? DEFAULT_BIG_MAC_MULTIPLIER,
-        netflixMultiplier: NETFLIX_PRICE_INDEX[regionCode]?.multiplier ?? DEFAULT_NETFLIX_MULTIPLIER,
-        source: 'static',
-      };
-    }
-
-    return NextResponse.json({
-      success: true,
-      data: staticData,
-      metadata: {
-        baseYear: null,
-        fetchedAt: new Date().toISOString(),
-        worldBankRegions: 0,
-        imfRegions: 0,
-        totalRegions: Object.keys(staticData).length,
-        fallback: true,
-        error: 'Live PPP data unavailable',
-        freshness: referenceFreshness(now, {}, {}),
-      },
-    });
+    return staticResponse();
   }
 }

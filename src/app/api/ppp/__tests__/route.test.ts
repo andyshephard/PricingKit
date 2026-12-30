@@ -6,8 +6,10 @@ const getExchangeRates = vi.fn();
 vi.mock('@/lib/exchange-rates/client', () => ({ getExchangeRates: (...a: unknown[]) => getExchangeRates(...a) }));
 const getPPPMultipliers = vi.fn();
 const getCpiSeries = vi.fn();
+const getHouseholdPPPMultipliers = vi.fn();
 vi.mock('@/lib/world-bank/ppp', () => ({
   getPPPMultipliers: (...a: unknown[]) => getPPPMultipliers(...a),
+  getHouseholdPPPMultipliers: (...a: unknown[]) => getHouseholdPPPMultipliers(...a),
   getCpiSeries: (...a: unknown[]) => getCpiSeries(...a),
 }));
 
@@ -37,6 +39,8 @@ beforeEach(() => {
   });
   // The IMF is down unless a test says otherwise: World Bank alone, as before PRI-164
   getImfPpp.mockReset().mockRejectedValue(new Error('IMF down'));
+  // Household PPP is down unless a test says otherwise (the static household index is used)
+  getHouseholdPPPMultipliers.mockReset().mockRejectedValue(new Error('World Bank household down'));
   getCpiSeries.mockReset().mockResolvedValue({ IN: { 2020: 100, 2029: 150 }, US: { 2020: 100, 2029: 110 } });
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
@@ -56,7 +60,7 @@ describe('GET /api/ppp staleness and freshness', () => {
     expect(body.metadata.pppStaleness).toEqual({ mode: 'cap', maxAgeYears: 3, regions: [{ region: 'IN', year: 2020, action: 'used' }] });
     expect(getCpiSeries).not.toHaveBeenCalled();
     expect(body.metadata.exchangeRatesAsOf).toBe('2030-05-31T12:00:00.000Z');
-    expect(body.metadata.freshness.map((f) => `${f.id}:${f.stale}`)).toEqual(['ppp:false', 'bigmac:true', 'netflix:true', 'exchangeRates:false', 'appleTiers:true']);
+    expect(body.metadata.freshness.map((f) => `${f.id}:${f.stale}`)).toEqual(['ppp:false', 'pppHousehold:true', 'bigmac:true', 'netflix:true', 'exchangeRates:false', 'appleTiers:true']);
   });
 
   it('passes the real PPP multiplier through as it is, outside 0.1 to 2.0 too (no clamp, PRI-26)', async () => {
@@ -251,5 +255,66 @@ describe('GET /api/ppp live source order (IMF WEO -> World Bank -> static)', () 
     expect((await GET(new Request('http://localhost/api/ppp?refresh=true', { headers: header }))).status).toBe(200);
     expect(getImfPpp).toHaveBeenCalledWith(true);
     expect(getPPPMultipliers).toHaveBeenCalledWith(true);
+  });
+});
+
+describe('GET /api/ppp household consumption PPP (ppp-household, PRI-260)', () => {
+  type Household = { pppMultiplier: number; pppConversionFactor?: number; marketExchangeRate?: number; source: string; pppYear?: number; pppStale?: boolean };
+  const householdOf = (body: Body, region: string) => (body.data[region] as unknown as { household?: Household }).household;
+  const live = (factors: Record<string, number>, years: Record<string, number>) => ({ pppConversionFactors: factors, years, baseYear: 2029, fetchedAt: NOW });
+
+  it('divides each live World Bank household figure by its own currency (Liberia and Somalia in US dollars), beside the GDP measure', async () => {
+    getHouseholdPPPMultipliers.mockResolvedValue(live({ US: 1, GB: 0.76, IN: 22, LR: 0.53, SO: 0.4, ZW: 0.029 }, { US: 2029, GB: 2029, IN: 2029, LR: 2029, SO: 2029, ZW: 2029 }));
+    const { body } = await get();
+    expect(householdOf(body, 'GB')).toMatchObject({ source: 'world-bank', pppConversionFactor: 0.76, marketExchangeRate: 0.8, pppYear: 2029 });
+    expect(householdOf(body, 'GB')!.pppMultiplier).toBeCloseTo(0.76 / 0.8, 9);
+    expect(householdOf(body, 'IN')!.pppMultiplier).toBeCloseTo(22 / 80, 9);
+    // Converted from US dollars, never excluded (PR #13 left Liberia out)
+    expect(householdOf(body, 'LR')).toMatchObject({ source: 'world-bank', marketExchangeRate: 1, pppMultiplier: 0.53 });
+    expect(householdOf(body, 'SO')).toMatchObject({ source: 'world-bank', marketExchangeRate: 1, pppMultiplier: 0.4 });
+    // Zimbabwe's figure matches no rate: the static household entry (its own 2021 year, stale in 2030)
+    expect(householdOf(body, 'ZW')).toMatchObject({ source: 'static', pppYear: 2021, pppStale: true });
+    // The GDP measure is untouched
+    expect(body.data.GB).toMatchObject({ source: 'world-bank', pppConversionFactor: 0.7 });
+    expect(body.metadata.householdPpp).toMatchObject({ source: 'world-bank', indicator: 'PA.NUS.PRVT.PP', baseYear: 2029 });
+    expect(body.metadata.freshness.find((f) => f.id === 'pppHousehold')).toMatchObject({ asOf: '2029-12-31', stale: false });
+  });
+
+  it('keeps the static household entry for a region whose live figure has no exchange rate', async () => {
+    getHouseholdPPPMultipliers.mockResolvedValue(live({ US: 1, DE: 0.7 }, { US: 2029, DE: 2029 }));
+    const { body } = await get();
+    // No EUR rate in this response: DE keeps the static household index entry
+    expect(householdOf(body, 'DE')).toMatchObject({ source: 'static', pppYear: 2025 });
+  });
+
+  it('when World Bank household PPP is down: the static household index with each entry year, flagged by the stale policy', async () => {
+    const { body } = await get();
+    expect(householdOf(body, 'GB')).toMatchObject({ source: 'static', pppYear: 2025, pppStale: true });
+    expect(householdOf(body, 'US')).toMatchObject({ source: 'static', pppMultiplier: 1 });
+    expect(householdOf(body, 'US')!.pppStale).toBeUndefined();
+    expect(body.metadata.householdPpp).toMatchObject({ error: expect.stringContaining('static snapshot'), worldBankRegions: 0 });
+    expect(body.metadata.freshness.find((f) => f.id === 'pppHousehold')).toMatchObject({ asOf: '2025-12-31', stale: true });
+  });
+
+  it('applies the stale policy to household figures: inflate carries an old one forward by CPI relative to the US', async () => {
+    getHouseholdPPPMultipliers.mockResolvedValue(live({ US: 1, IN: 22 }, { US: 2029, IN: 2020 }));
+    const capped = await get();
+    expect(householdOf(capped.body, 'IN')).toMatchObject({ source: 'world-bank', pppYear: 2020, pppStale: true, pppConversionFactor: 22 });
+    const inflated = await get('?pppStale=inflate');
+    expect(householdOf(inflated.body, 'IN')!.pppMultiplier).toBeCloseTo((22 * 1.5) / 1.1 / 80, 6);
+    expect(inflated.body.metadata.householdPpp).toMatchObject({ staleRegions: expect.arrayContaining([{ region: 'IN', year: 2020, action: 'inflated', factorRatio: expect.any(Number) }]) });
+  });
+
+  it('still answers household PPP when both GDP sources fail, and passes a forced refresh to it', async () => {
+    getPPPMultipliers.mockRejectedValue(new Error('World Bank down'));
+    getHouseholdPPPMultipliers.mockResolvedValue(live({ US: 1, GB: 0.76 }, { US: 2029, GB: 2029 }));
+    const { body } = await get();
+    expect(body.metadata.fallback).toBe(true);
+    expect(householdOf(body, 'GB')).toMatchObject({ source: 'world-bank' });
+
+    getImfPpp.mockResolvedValue({ figures: {}, fetchedAt: NOW.toISOString() });
+    const header = { 'X-PK-Google-Token': 'ya29.' + 'a'.repeat(40) };
+    expect((await GET(new Request('http://localhost/api/ppp?refresh=true', { headers: header }))).status).toBe(200);
+    expect(getHouseholdPPPMultipliers).toHaveBeenCalledWith(true);
   });
 });

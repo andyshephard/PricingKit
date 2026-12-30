@@ -11,8 +11,10 @@ vi.mock('@/lib/exchange-rates/client', async (importOriginal) => {
 });
 
 const getPPPMultipliersMock = vi.fn();
+const getHouseholdPPPMultipliersMock = vi.fn((..._args: unknown[]) => Promise.reject(new Error('World Bank down')));
 vi.mock('@/lib/world-bank/ppp', () => ({
   getPPPMultipliers: (...args: unknown[]) => getPPPMultipliersMock(...args),
+  getHouseholdPPPMultipliers: (...args: unknown[]) => getHouseholdPPPMultipliersMock(...args),
 }));
 
 const getImfPppMock = vi.fn();

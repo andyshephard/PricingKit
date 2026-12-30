@@ -140,6 +140,41 @@ describe('specTargets', () => {
       expect(Object.keys(given.targets)).toEqual(['GB']);
     });
 
+    describe('ppp-household (PRI-260)', () => {
+      const household = (extra: object = {}) => ppp({ strategy: 'ppp-household', ...extra });
+      const withAr = (): ProductPriceState => ({
+        ...state(appleSub),
+        territories: { ...state(appleSub).territories, AR: { territory: 'AR', currency: 'USD', current: { currency: 'USD', amount: '2.99' } }, TW: { territory: 'TW', currency: 'TWD', current: { currency: 'TWD', amount: '150' } } },
+      });
+      const now = new Date('2026-06-01T00:00:00Z');
+
+      it('parses, and prices each territory as calculateRegionalPrice does with the household index', () => {
+        expect(parsePricingSpec(spec([{ product: appleSub, targets: household({ pppStaleness: { mode: 'cap' } }) }])).products[0].targets).toMatchObject({ strategy: 'ppp-household', pppStaleness: { mode: 'cap' } });
+        const result = specTargets({ product: appleSub, targets: household({ territories: ['GB', 'JP'] }) }, state(appleSub), { now });
+        const expected = calculateRegionalPrice(4.99, 'JP', 'ppp-household', 'none', undefined, undefined, { JP: 'JPY' }, undefined, 'GBP', 'GB').rawPrice;
+        expect(result.targets.JP).toEqual({ currency: 'JPY', amount: String(Math.round(expected)) });
+        expect(result.targets.JP).not.toEqual(specTargets({ product: appleSub, targets: ppp({ territories: ['GB', 'JP'] }) }, state(appleSub), { now }).targets.JP);
+        expect(result.warnings).toBeUndefined();
+      });
+
+      it("judges each territory by its own figure's year: an old one is priced anyway with a warning (cap), or inflated by CPI", () => {
+        const capped = specTargets({ product: appleSub, targets: household({ territories: ['GB', 'AR'] }) }, withAr(), { now });
+        expect(Object.keys(capped.targets)).toEqual(['AR', 'GB']);
+        expect(capped.pppPastLimit).toEqual(['AR']);
+        expect(capped.warnings).toEqual([{ territory: 'AR', message: expect.stringMatching(/^PPP data from 2021 is 5 years old .*; priced with it anyway \(no skips\)$/) }]);
+        const inflated = specTargets({ product: appleSub, targets: household({ territories: ['GB', 'AR'], pppStaleness: { mode: 'inflate', cpi: { AR: '3', GB: '1.5' } } }) }, withAr(), { now });
+        expect(inflated.pppPastLimit).toBeUndefined();
+        expect(Number(inflated.targets.AR.amount)).toBeCloseTo(2 * Number(capped.targets.AR.amount), 1);
+      });
+
+      it('a territory with no household figure is priced with the default multiplier and a warning, never skipped', () => {
+        const result = specTargets({ product: appleSub, targets: household({ territories: ['GB', 'TW'] }) }, withAr(), { now });
+        expect(result.targets.TW).toBeDefined();
+        expect(result.skipped).toEqual([]);
+        expect(result.warnings).toEqual([{ territory: 'TW', message: expect.stringMatching(/^no household consumption PPP figure in the built-in index; the default multiplier 0\.5 was used/) }]);
+      });
+    });
+
     it('parses strategy targets and refuses what the core cannot price', () => {
       expect(parsePricingSpec(spec([{ product: appleSub, targets: ppp({ rounding: 'nearest-99', exchangeRates: { EUR: '0.920' } }) }])).products[0].targets).toEqual({
         type: 'strategy',
@@ -148,6 +183,7 @@ describe('specTargets', () => {
         rounding: 'nearest-99',
         exchangeRates: { EUR: '0.92' },
       });
+      expect(problems(spec([{ product: appleSub, targets: ppp({ strategy: 'bigmac', pppStaleness: { mode: 'cap' } }) }]))).toEqual([expect.stringMatching(/pppStaleness goes with the ppp and ppp-household strategies/)]);
       // custom needs its multiplier table
       expect(problems(spec([{ product: appleSub, targets: ppp({ strategy: 'custom' }) }]))).toEqual([expect.stringMatching(/^products\.0\.targets\.multipliers: the custom strategy needs "multipliers"/)]);
       expect(problems(spec([{ product: appleSub, targets: ppp({ rounding: 'nearest-tier' }) }]))).toEqual([expect.stringMatching(/^products\.0\.targets\.rounding/)]);

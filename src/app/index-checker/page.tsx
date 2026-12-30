@@ -5,7 +5,7 @@ import { ReferenceDataBadges, referenceDataFor } from '@/components/pricing/refe
 import { useEffect, useMemo, useState } from 'react';
 import { SiteHeader } from '@/components/site/site-header';
 import { SiteFooter } from '@/components/site/site-footer';
-import { AlertTriangle, ArrowUpDown, ChevronUp, ChevronDown, Hamburger, Globe, RefreshCw, Tv } from 'lucide-react';
+import { AlertTriangle, ArrowUpDown, ChevronUp, ChevronDown, Hamburger, Globe, RefreshCw, ShoppingBasket, Tv } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
@@ -53,6 +53,8 @@ interface PPPMetadata {
   warning?: string;
   freshness?: FreshnessEntry[];
   pppStaleness?: { mode: string; maxAgeYears: number; regions: Array<{ region: string; year: number; action: string }>; error?: string };
+  /** Household consumption PPP (ppp-household): its stale regions, judged by the same policy */
+  householdPpp?: { staleRegions: Array<{ region: string; year: number; action: string }> };
 }
 
 interface ExchangeRatesApiResponse {
@@ -68,7 +70,7 @@ type SortKey = 'region' | 'name' | 'currency' | 'multiplier' | 'price';
 type SortDirection = 'asc' | 'desc' | null;
 
 export default function IndexCheckerPage() {
-  const [strategy, setStrategy] = useState<'ppp' | 'bigmac' | 'netflix'>('ppp');
+  const [strategy, setStrategy] = useState<'ppp' | 'ppp-household' | 'bigmac' | 'netflix'>('ppp');
   const [baseRegion, setBaseRegion] = useState<string>('US');
   const [baseAmount, setBaseAmount] = useState<string>('49.99');
   const [pppData, setPppData] = useState<DynamicPPPData | null>(null);
@@ -200,7 +202,7 @@ export default function IndexCheckerPage() {
         <div className="mb-8">
           <h1 className="text-[32px] leading-tight font-extrabold tracking-[-0.02em] sm:text-4xl">Index checker</h1>
           <p className="mt-3 max-w-2xl text-[17px] leading-relaxed text-soft">
-            Calculate equivalent prices across countries using PPP (IMF World Economic Outlook, else World Bank), Big Mac Index, or Netflix Index data.
+            Calculate equivalent prices across countries using PPP (IMF World Economic Outlook, else World Bank), household consumption PPP (World Bank), Big Mac Index, or Netflix Index data.
           </p>
         </div>
 
@@ -222,6 +224,13 @@ export default function IndexCheckerPage() {
                 {pppMetadata.pppStaleness.regions.length} countries have PPP data older than {pppMetadata.pppStaleness.maxAgeYears} years:{' '}
                 {pppMetadata.pppStaleness.mode === 'inflate' ? 'carried forward by consumer price inflation where available, ' : ''}
                 otherwise used as they are, so check those prices ({pppMetadata.pppStaleness.regions.map((r) => `${r.region} ${r.year}`).join(', ')}).
+              </p>
+            )}
+            {strategy === 'ppp-household' && pppMetadata.pppStaleness && pppMetadata.householdPpp && pppMetadata.householdPpp.staleRegions.length > 0 && (
+              <p className="text-xs text-muted-foreground">
+                {pppMetadata.householdPpp.staleRegions.length} countries have household PPP data older than {pppMetadata.pppStaleness.maxAgeYears} years:{' '}
+                {pppMetadata.pppStaleness.mode === 'inflate' ? 'carried forward by consumer price inflation where available, ' : ''}
+                otherwise used as they are, so check those prices ({pppMetadata.householdPpp.staleRegions.map((r) => `${r.region} ${r.year}`).join(', ')}).
               </p>
             )}
           </div>
@@ -247,6 +256,22 @@ export default function IndexCheckerPage() {
                 />
                 <Globe className="h-4 w-4" aria-hidden="true" />
                 <span className="text-sm">PPP (IMF / World Bank)</span>
+              </label>
+              <label
+                className={`flex h-10 items-center gap-2 whitespace-nowrap px-3.5 rounded-full border cursor-pointer transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ring ${
+                  strategy === 'ppp-household' ? 'border-primary bg-accent text-accent-foreground font-semibold' : 'bg-card hover:bg-muted/50'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="strategy"
+                  value="ppp-household"
+                  checked={strategy === 'ppp-household'}
+                  onChange={() => setStrategy('ppp-household')}
+                  className="sr-only"
+                />
+                <ShoppingBasket className="h-4 w-4" aria-hidden="true" />
+                <span className="text-sm">Household PPP (World Bank)</span>
               </label>
               <label
                 className={`flex h-10 items-center gap-2 whitespace-nowrap px-3.5 rounded-full border cursor-pointer transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ring ${
@@ -403,7 +428,7 @@ export default function IndexCheckerPage() {
                             </TooltipTrigger>
                             <TooltipContent side="top">
                               <p className="text-xs">
-                                {pppSourceLabel(calc.multiplierSource, pppData?.[calc.regionCode])}
+                                {pppSourceLabel(calc.multiplierSource, pppData?.[calc.regionCode], strategy)}
                                 {calc.multiplierSource === 'big-mac' && 'Big Mac Index'}
                                 {calc.multiplierSource === 'netflix' && 'Netflix Price Index'}
                                 {calc.multiplierSource === 'static' && 'Static fallback data'}
@@ -418,6 +443,13 @@ export default function IndexCheckerPage() {
                                   PPP data year {pppData[calc.regionCode].pppYear}
                                   {pppData[calc.regionCode].source === 'imf-weo' ? ' (IMF WEO)' : pppData[calc.regionCode].source === 'world-bank' ? ' (World Bank)' : ' (static index used)'}
                                   {pppData[calc.regionCode].pppStale ? ' (stale: see the note above the table)' : ''}
+                                </p>
+                              )}
+                              {strategy === 'ppp-household' && pppData?.[calc.regionCode]?.household?.pppYear !== undefined && (
+                                <p className={`text-xs ${pppData[calc.regionCode].household!.pppStale ? 'text-change' : 'text-muted-foreground'}`}>
+                                  Household PPP data year {pppData[calc.regionCode].household!.pppYear}
+                                  {pppData[calc.regionCode].household!.source === 'world-bank' ? ' (World Bank)' : ' (static index used)'}
+                                  {pppData[calc.regionCode].household!.pppStale ? ' (stale: see the note above the table)' : ''}
                                 </p>
                               )}
                             </TooltipContent>

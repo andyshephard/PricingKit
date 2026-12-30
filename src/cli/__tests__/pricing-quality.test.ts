@@ -380,6 +380,22 @@ describe('reference data freshness', () => {
     expect(JSON.parse(refused.stdout).error.code).toBe('STALE_REFERENCE_DATA');
   });
 
+  it('ppp-household records the household index (not the GDP one), and its own past-limit territories make it stale (PRI-260)', async () => {
+    const household = (extra: object = {}) => ppp({ strategy: 'ppp-household', territories: ['US', 'GB'], exchangeRates: { USD: '1', GBP: '0.8', EUR: '0.9' }, exchangeRatesAsOf: '2029-12-30', ...extra });
+    writeSpec(household(), { freshness: { maxAgeDays: { pppHousehold: 5000 } } });
+    const planned = await plan(appleEnv, ['--json']);
+    expect(planned.code).toBe(2);
+    const changeSet = parseChangeSet(planned.stdout);
+    expect(changeSet.ops.length).toBeGreaterThan(0);
+    expect(changeSet.dataFreshness?.map((f) => f.id)).toEqual(['pppHousehold', 'exchangeRates']);
+    // 2025 data is 5 years old in 2030: past the 3-year cap, priced anyway, the entry marked stale
+    expect(changeSet.dataFreshness?.[0]).toMatchObject({ stale: true, message: expect.stringMatching(/^Household consumption PPP index .*used past the PPP staleness limit \(pppStaleness\) for apple:subscription:\S+ GB, US$/) });
+    writeSpec(household(), { freshness: { refuseStale: true, maxAgeDays: { pppHousehold: 5000 } } });
+    expect(JSON.parse((await plan(appleEnv, ['--json'])).stdout).error.code).toBe('STALE_REFERENCE_DATA');
+    writeSpec(household({ pppStaleness: { maxAgeYears: 10 } }), { freshness: { refuseStale: true, maxAgeDays: { pppHousehold: 5000 } } });
+    expect((await plan()).code).toBe(2);
+  });
+
   it('refuseStale stops the plan; larger limits and spec rates with a date pass', async () => {
     writeSpec(ppp(), { freshness: { refuseStale: true } });
     const refused = await plan(appleEnv, ['--json']);
