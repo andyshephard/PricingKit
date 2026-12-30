@@ -161,8 +161,8 @@ async function planApp(loaded: LoadedWorkspaceApp, adapter: WorkspacePlanningVie
     out.csv.push(...csv);
     // Strategy-priced offers add their reference data, as `plan --spec` with an offer plan spec does
     const freshness = offerStrategyFreshness(
-      strategyRulesOf(loaded.offers.offers.map((o) => o.pricing)),
-      plan.entries.flatMap((e) => (e.strategy ? [e.strategy] : [])),
+      strategyRulesOf([...loaded.offers.offers, ...(loaded.offers.inAppOffers ?? [])].map((o) => o.pricing)),
+      [...plan.entries, ...(plan.inAppEntries ?? [])].flatMap((e) => (e.strategy ? [e.strategy] : [])),
       new Date(createdAt)
     );
     const changeSet = withOfferFreshness(withCsvWarnings(plan.changeSet, csv), freshness);

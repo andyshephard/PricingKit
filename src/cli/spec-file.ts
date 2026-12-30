@@ -173,6 +173,7 @@ export async function readContainedFile(
  * Custom multipliers from a CSV ("multipliersFile", see src/lib/pricing/multipliers.ts):
  *   pricingkit.spec                          products[].targets { "strategy": "custom", "multipliersFile": "m.csv" }
  *   pricingkit.offerPlanSpec / offerRules    offers[].pricing   { "type": "strategy", "strategy": "custom", "multipliersFile": "m.csv" }
+ *   pricingkit.offerPlanSpec                 inAppOffers[].pricing (the same)
  * inlined as `multipliers` before the core parser checks the file.
  */
 export async function inlineMultiplierFiles(ctx: CommandContext, specText: string, specPath: string): Promise<string> {
@@ -188,10 +189,12 @@ export async function inlineMultiplierFiles(ctx: CommandContext, specText: strin
     const targets = (entry as { targets?: Record<string, unknown> } | null)?.targets;
     if (targets && typeof targets === 'object') holders.push({ where: `products.${index}.targets.multipliersFile`, holder: targets });
   }
-  const offers = (spec as { offers?: unknown })?.offers;
-  for (const [index, entry] of (Array.isArray(offers) ? offers : []).entries()) {
-    const pricing = (entry as { pricing?: Record<string, unknown> } | null)?.pricing;
-    if (pricing && typeof pricing === 'object') holders.push({ where: `offers.${index}.pricing.multipliersFile`, holder: pricing });
+  for (const list of ['offers', 'inAppOffers'] as const) {
+    const offers = (spec as Record<string, unknown> | null)?.[list];
+    for (const [index, entry] of (Array.isArray(offers) ? offers : []).entries()) {
+      const pricing = (entry as { pricing?: Record<string, unknown> } | null)?.pricing;
+      if (pricing && typeof pricing === 'object') holders.push({ where: `${list}.${index}.pricing.multipliersFile`, holder: pricing });
+    }
   }
   let changed = false;
   for (const { where, holder } of holders) {

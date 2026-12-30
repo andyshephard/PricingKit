@@ -554,8 +554,8 @@ async function planOffersCommand(ctx: CommandContext, rawSpecText: string, out: 
   if (offerPlan.hash !== changeSetHash(offerPlan.changeSet)) throw new CliError('Internal error: plan hash mismatch');
   const csvOutcomes = csvImportOutcomes(imports, offerPlan.changeSet, await offerImportStates(imports, readOnly(adapter)));
   const freshness = offerStrategyFreshness(
-    strategyRulesOf(spec.offers.map((o) => o.pricing)),
-    offerPlan.entries.flatMap((e) => (e.strategy ? [e.strategy] : [])),
+    strategyRulesOf([...spec.offers, ...(spec.inAppOffers ?? [])].map((o) => o.pricing)),
+    [...offerPlan.entries, ...(offerPlan.inAppEntries ?? [])].flatMap((e) => (e.strategy ? [e.strategy] : [])),
     ctx.now()
   );
   const plan = { ...offerPlan, changeSet: withOfferFreshness(withCsvWarnings(offerPlan.changeSet, csvOutcomes), freshness) };

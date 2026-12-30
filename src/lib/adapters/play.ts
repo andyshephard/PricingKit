@@ -649,6 +649,9 @@ export class PlayAdapter implements PlatformAdapter {
     const cache = new Map<string, { product: ProductRef; base: ProductPriceState; offers: StoreOffer[] }>();
     const inputs: InAppOfferPlanInput[] = [];
     const currentRegionsVersion = await this.fetchRegionsVersion();
+    const now = createdAt ? new Date(createdAt) : new Date();
+    // Strategy pricing: Play's own conversion for currencies the offline tables lack (read with the live regions: no extra request)
+    const storeRates = specs.some((s) => s.pricing.type === 'strategy') ? await this.fetchStoreExchangeRates() : undefined;
     for (const spec of specs) {
       if (spec.kind !== PLAY_ONE_TIME_OFFER_KIND) throw unsupported(`${spec.kind} offers belong to an App Store app`);
       let data = cache.get(spec.product);
@@ -659,7 +662,7 @@ export class PlayAdapter implements PlatformAdapter {
         cache.set(spec.product, data);
       }
       const regionsVersion = spec.play?.regionsVersion ?? currentRegionsVersion;
-      inputs.push({ spec, product: data.product, base: data.base, existing: data.offers, conversionRates, ...(regionsVersion ? { regionsVersion } : {}) });
+      inputs.push({ spec, product: data.product, base: data.base, existing: data.offers, conversionRates, now, ...(storeRates ? { storeRates } : {}), ...(regionsVersion ? { regionsVersion } : {}) });
     }
     return planInAppOfferChanges(inputs, createdAt ? { now: createdAt } : {});
   }

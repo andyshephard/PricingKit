@@ -5,7 +5,9 @@
 // planInAppOfferChanges.
 //
 // Pricing uses the shared OfferPricingRule (`pricingSchema` in offers.ts,
-// extended by PRI-257); the in-app refusals are checked after parsing:
+// extended by PRI-257: `strategy`, and `rounding` on percentOfCurrent / fixed;
+// a strategy target is priced as a fixed one, `base.amount` being the offer
+// price itself); the in-app refusals are checked after parsing:
 //   - `free` is refused (neither store has a free in-app purchase offer);
 //   - percentOfCurrent must use basis perPeriod (an in-app purchase has no
 //     billing period);
@@ -31,11 +33,14 @@ import { changeSetHash, checkChangeSetRules, ChangeSetValidationError, type Chan
 import { compareDecimal, divideDecimal, isDecimalString, multiplyDecimal, normalizeDecimal, roundDecimal, subtractDecimal, type Decimal } from './decimal';
 import { productKey, type AppRef, type ProductPriceState, type ProductRef } from './model';
 import { pricingSchema, type OfferPricingRule, type OfferTerritoryPrice, type StoreOffer } from './offers';
-import { deriveOfferPrices, type PriceLadder } from './offer-derivation';
+import { deriveOfferPrices, deriveOfferPricesFromTargets, type OfferTargetDerivation, type PriceLadder } from './offer-derivation';
+import { describeStrategyOffer, strategyOfferTargets, type StrategyOfferTargets } from './offer-strategy';
+import type { OfferStrategyPreview } from './offer-plan';
+import type { StoreExchangeRates } from './strategies';
 import { snapToPricePoints } from './snap';
 import { checkPlayPriceRange } from './play-price-ranges';
 import { BUILT_IN_CONVERSION_RATES, convertAmount, describeConversion, type ConversionRates } from './currency-change';
-import { currencyScale } from './rounding';
+import { currencyScale, roundOfferAmount } from './rounding';
 import { isRfc3339Timestamp, MAX_PLAY_OFFER_TAGS, PLAY_OFFER_ID_PATTERN, playOfferTagSchema } from './play-offers';
 import {
   APPLE_IAP_OFFER_CODE_ELIGIBILITIES,
@@ -172,6 +177,8 @@ export interface InAppOfferPlanEntry {
   rows: InAppOfferPreviewRow[];
   refusals: Array<{ code: OfferRefusalCode; message: string }>;
   warnings: string[];
+  /** Strategy pricing (PRI-257): how each territory's target was computed */
+  strategy?: OfferStrategyPreview;
 }
 
 export interface InAppOfferPlanInput {
@@ -188,6 +195,10 @@ export interface InAppOfferPlanInput {
   regionsVersion?: string;
   /** Play: conversion sources after the built-in rates (Play's own conversion) */
   conversionRates?: ConversionRates[];
+  /** Strategy pricing: the plan's time (judges PPP staleness) */
+  now?: Date;
+  /** Strategy pricing: the store's own conversion, for currencies no offline rate covers */
+  storeRates?: StoreExchangeRates;
 }
 
 /** The in-app part of an offer plan; planOfferChanges numbers its ops after the subscription offers' */
@@ -203,6 +214,40 @@ interface Derived {
   rows: InAppOfferPreviewRow[];
   skipped: PlanSkip[];
   warnings: string[];
+  strategy?: OfferStrategyPreview;
+}
+
+/**
+ * A strategy rule's targets for the offer's territories (PRI-257), with the
+ * territories it can't price already skipped and its plan warnings (how it
+ * was priced, PPP fills, suspect or stale data) added to `out`.
+ */
+function strategyTargetsFor(input: InAppOfferPlanInput, territories: string[], out: Derived, platform: 'apple' | 'google'): StrategyOfferTargets | undefined {
+  const rule = input.spec.pricing;
+  if (rule.type !== 'strategy') return undefined;
+  const computed = strategyOfferTargets(rule, input.base, {
+    territories,
+    ...(input.now ? { now: input.now } : {}),
+    ...(input.storeRates ? { storeRates: input.storeRates } : {}),
+  });
+  for (const s of computed.skipped) out.skipped.push({ ...s, product: input.product, offerKey: input.spec.id });
+  out.warnings.push(...describeStrategyOffer(rule, computed, platform), ...computed.warnings.map((w) => `${w.territory}: ${w.message}`));
+  return computed;
+}
+
+function strategyPreview(input: InAppOfferPlanInput, computed: StrategyOfferTargets, derivation?: OfferTargetDerivation): OfferStrategyPreview | undefined {
+  const rule = input.spec.pricing;
+  if (rule.type !== 'strategy') return undefined;
+  return {
+    strategy: rule.strategy,
+    base: rule.base,
+    ...(derivation ? { derivation } : {}),
+    filled: computed.filled,
+    pppPastLimit: computed.pppPastLimit,
+    needsStoreRates: computed.needsStoreRates,
+    referenceData: computed.referenceData,
+    territories: computed.details,
+  };
 }
 
 function scope(spec: InAppOfferSpec, base: ProductPriceState): string[] {
@@ -224,8 +269,13 @@ function derivePlay(input: InAppOfferPlanInput): Derived & { regions: Record<str
   const skip = (territory: string, reason: PlanSkip['reason'], detail: string) => out.skipped.push({ product, territory, offerKey: spec.id, reason, detail });
   const sources = [BUILT_IN_CONVERSION_RATES, ...(input.conversionRates ?? [])];
   const pricing = spec.pricing;
+  const regions = scope(spec, base);
+  const computed = strategyTargetsFor(input, regions, out, 'google');
+  const strategySkipped = new Set(computed?.skipped.map((s) => s.territory));
+  if (computed) out.strategy = strategyPreview(input, computed);
 
-  for (const region of scope(spec, base)) {
+  for (const region of regions) {
+    if (strategySkipped.has(region)) continue;
     const state = base.territories[region];
     if (!state) {
       skip(region, 'NOT_CONFIGURED', `${region} is not in the purchase option's regions`);
@@ -291,8 +341,22 @@ function derivePlay(input: InAppOfferPlanInput): Derived & { regions: Record<str
     let target: Decimal;
     if (pricing.type === 'percentOfCurrent') {
       const mode = pricing.snap === 'floor' ? 'floor' : pricing.snap === 'ceil' ? 'ceil' : 'half-up';
-      // base x percent / 100, rounded to the currency by the rule's snap side
-      target = normalizeDecimal(divideDecimal(multiplyDecimal(baseAmount, pricing.percent), '100', scale, mode));
+      // base x percent / 100, rounded to the currency by the rule's snap side; or (PRI-257) to the rule's price ending
+      target = pricing.rounding && pricing.rounding !== 'none'
+        ? roundOfferAmount(divideDecimal(multiplyDecimal(baseAmount, pricing.percent), '100', scale + 2), pricing.rounding, currency)
+        : normalizeDecimal(divideDecimal(multiplyDecimal(baseAmount, pricing.percent), '100', scale, mode));
+    } else if (pricing.type === 'strategy') {
+      // Priced in the region's live currency (strategyOfferTargets), then the same rules as a fixed price
+      const t = computed?.targets[region];
+      if (!t) {
+        skip(region, 'NO_TARGET', `the ${pricing.strategy} strategy gives no price for ${region}`);
+        continue;
+      }
+      if (t.currency !== currency) {
+        skip(region, 'CURRENCY_MISMATCH', `the strategy priced ${region} in ${t.currency}, but it is billed in ${currency}`);
+        continue;
+      }
+      target = normalizeDecimal(t.amount);
     } else if (pricing.type === 'fixed') {
       const amount = pricing.prices[region];
       if (amount === undefined) {
@@ -301,7 +365,7 @@ function derivePlay(input: InAppOfferPlanInput): Derived & { regions: Record<str
       }
       const price = ruleAmount(amount, 'price');
       if (price === undefined) continue;
-      target = price;
+      target = roundOfferAmount(price, pricing.rounding, currency);
     } else if (pricing.type === 'play.absoluteDiscount') {
       const amount = pricing.amounts[region];
       if (amount === undefined) {
@@ -312,7 +376,7 @@ function derivePlay(input: InAppOfferPlanInput): Derived & { regions: Record<str
       if (off === undefined) continue;
       target = normalizeDecimal(subtractDecimal(baseAmount, off));
     } else {
-      // free / strategy are refused or priced elsewhere before this point
+      // free is refused before this point
       skip(region, 'NO_TARGET', `${pricing.type} pricing can't price ${region}`);
       continue;
     }
@@ -367,16 +431,18 @@ function deriveApple(input: InAppOfferPlanInput): Derived & { prices: Record<str
   const territories = scope(spec, base);
   const pricing = spec.pricing;
 
-  if (pricing.type === 'percentOfCurrent') {
+  if (pricing.type === 'percentOfCurrent' || pricing.type === 'strategy') {
     // An in-app purchase price is one charge: the same derivation as a one-period offer on a one-period base
-    const derivation = deriveOfferPrices({
-      rule: { ...pricing, basis: 'perPeriod' },
-      offer: { mode: 'PAY_UP_FRONT', duration: 'P1M' },
-      billingPeriod: 'P1M',
-      base,
-      ladders,
-      territories,
-    });
+    const offer = { mode: 'PAY_UP_FRONT' as const, duration: 'P1M' as const };
+    let derivation: { rows: OfferTargetDerivation['rows'] };
+    if (pricing.type === 'percentOfCurrent') {
+      derivation = deriveOfferPrices({ rule: { ...pricing, basis: 'perPeriod' }, offer, billingPeriod: 'P1M', base, ladders, territories });
+    } else {
+      const computed = strategyTargetsFor(input, territories, out, 'apple')!;
+      const fromTargets = deriveOfferPricesFromTargets({ targets: computed.targets, snap: pricing.snap ?? 'nearest', offer, billingPeriod: 'P1M', base, ladders });
+      out.strategy = strategyPreview(input, computed, fromTargets);
+      derivation = fromTargets;
+    }
     for (const r of derivation.rows) {
       const errors = r.flags.filter((f) => f.severity === 'error');
       const row: InAppOfferPreviewRow = {
@@ -434,11 +500,13 @@ function deriveApple(input: InAppOfferPlanInput): Derived & { prices: Record<str
       continue;
     }
     const current = normalizeDecimal(state.current.amount);
-    const row: InAppOfferPreviewRow = { territory, currency, currentPrice: current, target: normalizeDecimal(amount), offerPrice: null, flags: [] };
-    let snapped = snapToPricePoints(normalizeDecimal(amount), points, 'nearest')!;
-    if (compareDecimal(snapped.point.customerPrice, amount) !== 0) {
+    // Optional rounding (PRI-257) before the price-point match; absent or "none": the amount as given
+    const rounded = roundOfferAmount(normalizeDecimal(amount), pricing.rounding, currency);
+    const row: InAppOfferPreviewRow = { territory, currency, currentPrice: current, target: rounded, offerPrice: null, flags: [] };
+    let snapped = snapToPricePoints(rounded, points, 'nearest')!;
+    if (compareDecimal(snapped.point.customerPrice, rounded) !== 0) {
       row.flags.push('NEAREST_PRICE_POINT');
-      out.warnings.push(`${territory}: ${currency} ${amount} is not one of ${territory}'s price points; used the nearest, ${snapped.point.customerPrice}`);
+      out.warnings.push(`${territory}: ${currency} ${rounded} is not one of ${territory}'s price points; used the nearest, ${snapped.point.customerPrice}`);
     }
     if (currency === state.current.currency && compareDecimal(snapped.point.customerPrice, current) >= 0) {
       const lower = points.filter((p) => compareDecimal(p.customerPrice, current) < 0);
@@ -506,6 +574,7 @@ function planPlayOne(input: InAppOfferPlanInput, entry: InAppOfferPlanEntry, now
   const derived = derivePlay(input);
   entry.rows = derived.rows;
   entry.warnings.push(...derived.warnings);
+  if (derived.strategy) entry.strategy = derived.strategy;
   const refuse = (code: OfferRefusalCode, message: string): PlannedOne => {
     entry.refusals.push({ code, message });
     entry.action = 'refused';
@@ -582,6 +651,7 @@ function planAppleOne(input: InAppOfferPlanInput, entry: InAppOfferPlanEntry): P
   const derived = deriveApple(input);
   entry.rows = derived.rows;
   entry.warnings.push(...derived.warnings);
+  if (derived.strategy) entry.strategy = derived.strategy;
   const refuse = (code: OfferRefusalCode, message: string): PlannedOne => {
     entry.refusals.push({ code, message });
     entry.action = 'refused';

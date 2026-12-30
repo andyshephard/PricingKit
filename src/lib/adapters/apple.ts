@@ -90,7 +90,7 @@ import {
   type OfferPriceInput,
 } from '@/lib/apple-connect/offer-writes';
 import type { StoreExchangeRates } from '@/lib/pricing/store-rates';
-import { subscriptionStoreRates } from '@/lib/apple-connect/store-rates';
+import { inAppPurchaseStoreRates, subscriptionStoreRates } from '@/lib/apple-connect/store-rates';
 import { AppleApiError } from '@/lib/apple-connect/client';
 import { SubscriptionOwnership } from '@/lib/apple-connect/ownership';
 import { getSubscriptionById } from '@/lib/apple-connect/subscriptions';
@@ -666,8 +666,9 @@ export class AppleAdapter implements PlatformAdapter {
    * priced in, and its offer codes; then plan them.
    */
   private async planInAppOfferCodes(specs: InAppOfferSpec[], createdAt?: string): Promise<InAppOfferPlanPart> {
-    const cache = new Map<string, { product: ProductRef; base: ProductPriceState; ladders: Record<string, PriceLadder>; offers: StoreOffer[] }>();
+    const cache = new Map<string, { product: ProductRef; base: ProductPriceState; ladders: Record<string, PriceLadder>; offers: StoreOffer[]; storeRates?: StoreExchangeRates | null }>();
     const inputs: InAppOfferPlanInput[] = [];
+    const now = createdAt ? new Date(createdAt) : new Date();
     for (const spec of specs) {
       if (spec.kind !== APPLE_IAP_OFFER_CODE_KIND) throw unsupported(`${spec.kind} offers belong to a Google Play app`);
       let data = cache.get(spec.product);
@@ -687,7 +688,14 @@ export class AppleAdapter implements PlatformAdapter {
         data = { product, base, ladders, offers: await listInAppPurchaseOfferCodes(this.connection, product.id, this.ctx) };
         cache.set(spec.product, data);
       }
-      inputs.push({ spec, product: data.product, base: data.base, existing: data.offers, ladders: data.ladders });
+      // A strategy currency no offline rate covers is priced at Apple's own conversion (PRI-197), read once per product only then
+      if (spec.pricing.type === 'strategy' && data.storeRates === undefined) {
+        const territories = spec.territories === 'all' ? Object.keys(data.base.territories) : spec.territories;
+        const offline = strategyOfferTargets(spec.pricing, data.base, { territories, now });
+        const id = data.product.platform === 'apple' ? data.product.id : '';
+        data.storeRates = offline.needsStoreRates.length > 0 ? await inAppPurchaseStoreRates(this.connection, id, this.ctx) : null;
+      }
+      inputs.push({ spec, product: data.product, base: data.base, existing: data.offers, ladders: data.ladders, now, ...(data.storeRates ? { storeRates: data.storeRates } : {}) });
     }
     return planInAppOfferChanges(inputs, createdAt ? { now: createdAt } : {});
   }

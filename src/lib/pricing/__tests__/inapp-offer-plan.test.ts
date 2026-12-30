@@ -267,3 +267,47 @@ describe('the offer plan spec', () => {
     expect(plan.changeSet.warnings).toBeUndefined();
   });
 });
+
+describe('in-app purchase offers: strategy pricing and rounding (PRI-257)', () => {
+  const direct = { type: 'strategy' as const, strategy: 'direct' as const, base: { territory: 'US', amount: '0.99' }, exchangeRates: { GBP: '0.8' }, rounding: 'none' as const };
+
+  it('Google Play: strategy targets become exact amounts off, with the preview and the plan warnings', () => {
+    const part = planInAppOfferChanges(
+      [{ ...playInput(playSpec(direct, { territories: ['GB', 'US'] }), state(playProduct, { US: ['USD', '1.99'], GB: ['GBP', '1.79'] })), now: new Date(NOW) }],
+      { now: NOW }
+    );
+    const [entry] = part.entries;
+    expect(entry.action).toBe('create');
+    expect((entry.after as PlayOneTimeOfferState).regions).toEqual({
+      GB: { availability: 'AVAILABLE', price: { type: 'absoluteDiscount', currency: 'GBP', amount: '1' } }, // 0.99 x 0.8 = 0.79
+      US: { availability: 'AVAILABLE', price: { type: 'absoluteDiscount', currency: 'USD', amount: '1' } },
+    });
+    expect(entry.strategy).toMatchObject({ strategy: 'direct', base: { territory: 'US', amount: '0.99' } });
+    expect(entry.strategy?.territories?.GB).toBeDefined();
+    expect(entry.warnings.join('\n')).toMatch(/Priced by the direct strategy from US 0\.99/);
+  });
+
+  it('Google Play: rounding on percentOfCurrent and fixed sets the price ending before the amount off is worked out', () => {
+    const base = state(playProduct, { US: ['USD', '9.99'] });
+    const percent = planInAppOfferChanges([playInput(playSpec({ ...half, percent: '33', rounding: 'nearest-99' }), base)], { now: NOW });
+    expect(percent.entries[0].rows[0]).toMatchObject({ target: '2.99', discount: '7' }); // 3.2967 -> 2.99
+    const unrounded = planInAppOfferChanges([playInput(playSpec({ ...half, percent: '33' }), base)], { now: NOW });
+    expect(unrounded.entries[0].rows[0]).toMatchObject({ target: '3.29' }); // floor, as before
+    const fixed = planInAppOfferChanges([playInput(playSpec({ type: 'fixed', prices: { US: '4.5' }, rounding: 'round-up' }), base)], { now: NOW });
+    expect(fixed.entries[0].rows[0]).toMatchObject({ target: '4.99', discount: '5' });
+  });
+
+  it('App Store: strategy targets snap to the in-app purchase ladder; fixed prices take the rounding first', () => {
+    const part = planInAppOfferChanges([{ ...appleInput(appleSpec(direct)), now: new Date(NOW) }], { now: NOW });
+    const [entry] = part.entries;
+    expect((entry.after as AppleIapOfferCodeState).prices).toMatchObject({
+      GB: { currency: 'GBP', amount: '0.89', pricePointId: 'pp-GB-0.89' }, // 0.79 -> nearest point
+      US: { currency: 'USD', amount: '0.99', pricePointId: 'pp-US-0.99' },
+    });
+    expect(entry.strategy?.derivation?.rows.map((r) => r.territory)).toEqual(['GB', 'US']);
+    expect(entry.warnings.join('\n')).toMatch(/Priced by the direct strategy/);
+
+    const fixed = planInAppOfferChanges([appleInput(appleSpec({ type: 'fixed', prices: { US: '0.5' }, rounding: 'round-up' }))], { now: NOW });
+    expect((fixed.entries[0].after as AppleIapOfferCodeState).prices.US).toMatchObject({ amount: '0.99', pricePointId: 'pp-US-0.99' });
+  });
+});
