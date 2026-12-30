@@ -19,7 +19,7 @@ import {
   type OfferMode,
   type PercentOfCurrentRule,
 } from './offers';
-import { snapToPricePoints, type PricePointCandidate } from './snap';
+import { snapToPricePoints, type PricePointCandidate, type SnapMode } from './snap';
 
 export const DEFAULT_OFFER_DEVIATION_THRESHOLD = '0.05';
 /** Fraction digits kept for an unsnapped target (e.g. 1/12 of a price) */
@@ -181,6 +181,113 @@ function emptyRow(territory: string, currency: string): OfferPreviewRow {
   };
 }
 
+interface SnapContext {
+  /** The exact target is N / D (D a positive integer string) */
+  N: Decimal;
+  D: string;
+  ladder: PriceLadder | undefined;
+  snap: SnapMode;
+  spanRatio: { numerator: number; denominator: number } | undefined;
+  /** The territory's current base price */
+  current: Decimal;
+  threshold: Decimal;
+  offer: { mode: OfferMode | null; duration: OfferDuration };
+  billingPeriod: BillingPeriod;
+}
+
+/**
+ * Snap one territory's exact target to its ladder and apply the offer rules:
+ * NEAREST_PRICE_POINT when the snap side has no point, NOT_BELOW_CURRENT (the
+ * highest point below the current price over the same span, never a skip:
+ * PRI-206), SPAN_NOT_COMPARABLE and DEVIATION_ABOVE_THRESHOLD. `row` carries
+ * territory, currency, currentPrice and exactTarget already.
+ */
+function snapOfferTarget(row: OfferPreviewRow, ctx: SnapContext): OfferPreviewRow {
+  const { N, D, ladder, spanRatio, current, threshold, offer, billingPeriod } = ctx;
+  const territory = row.territory;
+  const rule = { snap: ctx.snap };
+  if (!ladder || ladder.points.length === 0) {
+    row.flags.push(flag('NO_PRICE_LADDER', 'error', `No price points for ${territory}`));
+    return row;
+  }
+  if (ladder.currency && ladder.currency !== row.currency) {
+    row.flags.push(flag('CURRENCY_MISMATCH', 'error', `${territory} price points are in ${ladder.currency}, the base price is in ${row.currency}`));
+    return row;
+  }
+  // Snap in units of 1/D so the comparison with the target is exact (no rounded midpoints)
+  const points = ladder.points
+    .filter((p) => isDecimalString(p.customerPrice))
+    .map((p) => {
+      const customerPrice = normalizeDecimal(p.customerPrice);
+      return { original: { ...p, customerPrice }, id: p.id, customerPrice: multiplyDecimal(customerPrice, D) };
+    });
+  // No point on the rule's side of the target (floor below the lowest point, ceil above the
+  // highest): use the nearest point the store has and say so, never skip the territory.
+  let snapped = snapToPricePoints(N, points, rule.snap);
+  const usedNearest = !snapped;
+  if (!snapped) snapped = snapToPricePoints(N, points, 'nearest');
+  if (!snapped) {
+    row.flags.push(flag('NO_PRICE_LADDER', 'error', `No readable price points for ${territory}`));
+    return row;
+  }
+  // An offer must be below the current price over the same span (point x den < current x num).
+  // When the snapped point isn't, use the highest point that is; when none is, keep the
+  // snapped point. Either way warn and price the territory (board decision, PRI-206).
+  let notBelow: { snappedTo: Decimal; replaced: boolean } | null = null;
+  if (spanRatio) {
+    const isBelow = (price: Decimal) => compareDecimal(multiplyDecimal(price, String(spanRatio.denominator)), multiplyDecimal(current, String(spanRatio.numerator))) < 0;
+    if (!isBelow(snapped.point.original.customerPrice)) {
+      const highest = points
+        .filter((p) => isBelow(p.original.customerPrice))
+        .reduce<(typeof points)[number] | undefined>((best, p) => (!best || compareDecimal(p.customerPrice, best.customerPrice) > 0 ? p : best), undefined);
+      const below = highest && snapToPricePoints(N, [highest], 'nearest');
+      notBelow = { snappedTo: snapped.point.original.customerPrice, replaced: below !== undefined };
+      if (below) snapped = below;
+    }
+  }
+  const point = snapped.point.original;
+  row.snappedPrice = point.customerPrice;
+  if (point.id) row.pricePointId = point.id;
+  if (point.proceeds && isDecimalString(point.proceeds)) row.proceeds = normalizeDecimal(point.proceeds);
+  const scaledDeviation = subtractDecimal(snapped.point.customerPrice, N);
+  row.deviation = divideDecimal(scaledDeviation, D, TARGET_SCALE);
+  row.deviationRatio = snapped.deviationRatio; // |point x D - N| / N, exact up to its 4 places
+  if (usedNearest && !notBelow?.replaced) {
+    const side = rule.snap === 'floor' ? 'at or below' : 'at or above';
+    row.flags.push(
+      flag(
+        'NEAREST_PRICE_POINT',
+        'warning',
+        `No price point ${side} the target ${row.exactTarget} ${row.currency}; used the nearest one, ${row.snappedPrice} (${row.deviation} from the target, ratio ${row.deviationRatio})`
+      )
+    );
+  }
+
+  if (!spanRatio) {
+    row.flags.push(
+      flag('SPAN_NOT_COMPARABLE', 'warning', `Can't compare a ${offer.duration} offer with the ${billingPeriod} price over the same span; check it is below the current price by hand`)
+    );
+  } else if (notBelow) {
+    const snappedText = `The ${usedNearest ? 'nearest' : rule.snap} price point for the target ${row.exactTarget} ${row.currency}, ${notBelow.snappedTo}, is not below the current price over the same time (${row.fullPriceEquivalent})`;
+    row.flags.push(
+      flag(
+        'NOT_BELOW_CURRENT',
+        'warning',
+        notBelow.replaced
+          ? `${snappedText}; used ${row.snappedPrice} ${row.currency}, the highest price point below it`
+          : `${snappedText}, and no price point is; used ${row.snappedPrice} ${row.currency}`
+      )
+    );
+  }
+  if (compareDecimal(snapped.deviationRatio, threshold) > 0) {
+    row.flags.push(
+      flag('DEVIATION_ABOVE_THRESHOLD', 'warning', `Snapped price ${row.snappedPrice} is ${snapped.deviationRatio} away from the target ${row.exactTarget} (threshold ${threshold})`)
+    );
+  }
+  row.ok = !row.flags.some((f) => f.severity === 'error');
+  return row;
+}
+
 /**
  * Derive a percent-of-current offer's price in every territory. Each
  * territory uses its own current price and its own price points; nothing is
@@ -226,92 +333,82 @@ export function deriveOfferPrices(input: OfferDerivationInput): OfferDerivation 
     // Shown rounded to 6 places; snapping and deviation use the exact fraction N / D
     row.exactTarget = divideDecimal(N, D, TARGET_SCALE);
 
-    const ladder = ladders[territory];
-    if (!ladder || ladder.points.length === 0) {
-      row.flags.push(flag('NO_PRICE_LADDER', 'error', `No price points for ${territory}`));
-      return row;
-    }
-    if (ladder.currency && ladder.currency !== row.currency) {
-      row.flags.push(flag('CURRENCY_MISMATCH', 'error', `${territory} price points are in ${ladder.currency}, the base price is in ${row.currency}`));
-      return row;
-    }
-    // Snap in units of 1/D so the comparison with the target is exact (no rounded midpoints)
-    const points = ladder.points
-      .filter((p) => isDecimalString(p.customerPrice))
-      .map((p) => {
-        const customerPrice = normalizeDecimal(p.customerPrice);
-        return { original: { ...p, customerPrice }, id: p.id, customerPrice: multiplyDecimal(customerPrice, D) };
-      });
-    // No point on the rule's side of the target (floor below the lowest point, ceil above the
-    // highest): use the nearest point the store has and say so, never skip the territory.
-    let snapped = snapToPricePoints(N, points, rule.snap);
-    const usedNearest = !snapped;
-    if (!snapped) snapped = snapToPricePoints(N, points, 'nearest');
-    if (!snapped) {
-      row.flags.push(flag('NO_PRICE_LADDER', 'error', `No readable price points for ${territory}`));
-      return row;
-    }
-    // An offer must be below the current price over the same span (point x den < current x num).
-    // When the snapped point isn't, use the highest point that is; when none is, keep the
-    // snapped point. Either way warn and price the territory (board decision, PRI-206).
-    let notBelow: { snappedTo: Decimal; replaced: boolean } | null = null;
-    if (spanRatio) {
-      const isBelow = (price: Decimal) => compareDecimal(multiplyDecimal(price, String(spanRatio.denominator)), multiplyDecimal(current, String(spanRatio.numerator))) < 0;
-      if (!isBelow(snapped.point.original.customerPrice)) {
-        const highest = points
-          .filter((p) => isBelow(p.original.customerPrice))
-          .reduce<(typeof points)[number] | undefined>((best, p) => (!best || compareDecimal(p.customerPrice, best.customerPrice) > 0 ? p : best), undefined);
-        const below = highest && snapToPricePoints(N, [highest], 'nearest');
-        notBelow = { snappedTo: snapped.point.original.customerPrice, replaced: below !== undefined };
-        if (below) snapped = below;
-      }
-    }
-    const point = snapped.point.original;
-    row.snappedPrice = point.customerPrice;
-    if (point.id) row.pricePointId = point.id;
-    if (point.proceeds && isDecimalString(point.proceeds)) row.proceeds = normalizeDecimal(point.proceeds);
-    const scaledDeviation = subtractDecimal(snapped.point.customerPrice, N);
-    row.deviation = divideDecimal(scaledDeviation, D, TARGET_SCALE);
-    row.deviationRatio = snapped.deviationRatio; // |point x D - N| / N, exact up to its 4 places
-    if (usedNearest && !notBelow?.replaced) {
-      const side = rule.snap === 'floor' ? 'at or below' : 'at or above';
-      row.flags.push(
-        flag(
-          'NEAREST_PRICE_POINT',
-          'warning',
-          `No price point ${side} the target ${row.exactTarget} ${row.currency}; used the nearest one, ${row.snappedPrice} (${row.deviation} from the target, ratio ${row.deviationRatio})`
-        )
-      );
-    }
-
-    if (!spanRatio) {
-      row.flags.push(
-        flag('SPAN_NOT_COMPARABLE', 'warning', `Can't compare a ${offer.duration} offer with the ${billingPeriod} price over the same span; check it is below the current price by hand`)
-      );
-    } else if (notBelow) {
-      const snappedText = `The ${usedNearest ? 'nearest' : rule.snap} price point for the target ${row.exactTarget} ${row.currency}, ${notBelow.snappedTo}, is not below the current price over the same time (${row.fullPriceEquivalent})`;
-      row.flags.push(
-        flag(
-          'NOT_BELOW_CURRENT',
-          'warning',
-          notBelow.replaced
-            ? `${snappedText}; used ${row.snappedPrice} ${row.currency}, the highest price point below it`
-            : `${snappedText}, and no price point is; used ${row.snappedPrice} ${row.currency}`
-        )
-      );
-    }
-    if (compareDecimal(snapped.deviationRatio, threshold) > 0) {
-      row.flags.push(
-        flag('DEVIATION_ABOVE_THRESHOLD', 'warning', `Snapped price ${row.snappedPrice} is ${snapped.deviationRatio} away from the target ${row.exactTarget} (threshold ${threshold})`)
-      );
-    }
-    row.ok = !row.flags.some((f) => f.severity === 'error');
-    return row;
+    return snapOfferTarget(row, { N, D, ladder: ladders[territory], snap: rule.snap, spanRatio, current, threshold, offer, billingPeriod });
   });
 
   return {
     rule: { ...rule, percent },
     multiplier: { percent, ...multiplier },
+    deviationThreshold: threshold,
+    rows,
+    summary: {
+      territories: rows.length,
+      ok: rows.filter((r) => r.ok).length,
+      errors: rows.filter((r) => !r.ok).length,
+      warnings: rows.filter((r) => r.flags.some((f) => f.severity === 'warning')).length,
+    },
+  };
+}
+
+export interface OfferTargetDerivationInput {
+  /** Unsnapped offer price per alpha-2 territory (e.g. strategyOfferTargets), in the offer's own unit */
+  targets: Record<string, { currency: string; amount: Decimal }>;
+  snap: SnapMode;
+  offer: { mode: OfferMode | null; duration: OfferDuration };
+  billingPeriod: BillingPeriod;
+  /** Current base prices (alpha-2 keyed), for the below-current check */
+  base: ProductPriceState;
+  ladders: Record<string, PriceLadder>;
+  deviationThreshold?: Decimal;
+}
+
+export interface OfferTargetDerivation {
+  deviationThreshold: Decimal;
+  rows: OfferPreviewRow[];
+  summary: OfferDerivation['summary'];
+}
+
+/**
+ * Snap given per-territory targets (a strategy's, PRI-257) to each territory's
+ * ladder under the same offer rules as percent-of-current: NEAREST_PRICE_POINT,
+ * NOT_BELOW_CURRENT (never a skip), SPAN_NOT_COMPARABLE, deviation. One row
+ * per target; territories without a target are the caller's to report.
+ */
+export function deriveOfferPricesFromTargets(input: OfferTargetDerivationInput): OfferTargetDerivation {
+  const { offer, billingPeriod, base, ladders } = input;
+  const threshold = normalizeDecimal(input.deviationThreshold ?? DEFAULT_OFFER_DEVIATION_THRESHOLD);
+  const spanRatio = durationRatio(offer.duration, billingPeriod);
+  const rows = Object.keys(input.targets)
+    .sort()
+    .map((territory): OfferPreviewRow => {
+      const target = input.targets[territory];
+      const state = base.territories[territory];
+      const row = emptyRow(territory, target.currency);
+      if (!state) {
+        row.flags.push(flag('NO_CURRENT_PRICE', 'error', `${territory} has no base price`));
+        return row;
+      }
+      if (state.problems?.current) {
+        row.flags.push(flag('CURRENT_PRICE_UNREADABLE', 'error', `${territory} current price can't be read: ${state.problems.current}`));
+        return row;
+      }
+      if (!state.current) {
+        row.flags.push(flag('NO_CURRENT_PRICE', 'error', `${territory} has no current price`));
+        return row;
+      }
+      const current = normalizeDecimal(state.current.amount);
+      row.currentPrice = current;
+      if (state.current.pricePointId) row.currentPricePointId = state.current.pricePointId;
+      if (spanRatio) row.fullPriceEquivalent = divideDecimal(multiplyDecimal(current, String(spanRatio.numerator)), String(spanRatio.denominator), TARGET_SCALE);
+      const N = normalizeDecimal(target.amount);
+      row.exactTarget = N;
+      if (target.currency !== state.current.currency) {
+        row.flags.push(flag('CURRENCY_MISMATCH', 'error', `${territory} target is in ${target.currency}, the base price is in ${state.current.currency}`));
+        return row;
+      }
+      return snapOfferTarget(row, { N, D: '1', ladder: ladders[territory], snap: input.snap, spanRatio, current, threshold, offer, billingPeriod });
+    });
+  return {
     deviationThreshold: threshold,
     rows,
     summary: {

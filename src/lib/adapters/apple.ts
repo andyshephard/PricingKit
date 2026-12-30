@@ -71,6 +71,7 @@ import {
   type OfferSyncPlan,
   type OfferSyncProduct,
   type ScheduledBasePolicy,
+  strategyOfferTargets,
 } from '@/lib/pricing';
 import { getSubscriptionOffer, listSubscriptionOffers, listSubscriptionOffersOfKind } from '@/lib/apple-connect/offers';
 import {
@@ -599,8 +600,10 @@ export class AppleAdapter implements PlatformAdapter {
     description?: string;
   }): Promise<OfferPlan> {
     this.assertApp(input.app);
-    const products = new Map<string, { billingPeriod?: BillingPeriod; base?: ProductPriceState; ladders?: Record<string, PriceLadder>; offers: Map<string, StoreOffer[]> }>();
+    const products = new Map<string, { billingPeriod?: BillingPeriod; base?: ProductPriceState; ladders?: Record<string, PriceLadder>; storeRates?: StoreExchangeRates | null; offers: Map<string, StoreOffer[]> }>();
     const inputs: OfferPlanInput[] = [];
+    // Strategy pricing judges PPP staleness at the plan's own date
+    const now = input.createdAt ? new Date(input.createdAt) : (this.now?.() ?? new Date());
     for (const spec of input.offers) {
       const product = spec.productRef;
       const id = subscriptionId(product);
@@ -612,8 +615,14 @@ export class AppleAdapter implements PlatformAdapter {
       }
       cache.billingPeriod ??= await this.fetchBillingPeriod(product);
       cache.base ??= await this.fetchState(product);
-      const needsLadders = spec.pricing.type === 'percentOfCurrent' || spec.pricing.type === 'fixed';
+      const needsLadders = spec.pricing.type === 'percentOfCurrent' || spec.pricing.type === 'fixed' || spec.pricing.type === 'strategy';
       if (needsLadders && !cache.ladders) cache.ladders = await this.fetchPriceLadders(product, Object.keys(cache.base.territories));
+      // A strategy currency no offline rate covers is priced at Apple's own conversion (PRI-197), read once per product only then
+      if (spec.pricing.type === 'strategy' && cache.storeRates === undefined) {
+        const territories = spec.territories === 'all' ? Object.keys(cache.base.territories) : spec.territories;
+        const offline = strategyOfferTargets(spec.pricing, cache.base, { territories, now });
+        if (offline.needsStoreRates.length > 0) cache.storeRates = (await this.fetchStoreExchangeRates(cache.base)) ?? null;
+      }
       if (!cache.offers.has(spec.kind)) {
         cache.offers.set(spec.kind, await listSubscriptionOffersOfKind(this.connection, id, spec.kind as AppleOfferKind, this.ctx));
       }
@@ -624,6 +633,8 @@ export class AppleAdapter implements PlatformAdapter {
         ladders: cache.ladders ?? {},
         existing: cache.offers.get(spec.kind)!,
         ...(input.deviationThreshold ? { deviationThreshold: input.deviationThreshold } : {}),
+        ...(spec.pricing.type === 'strategy' ? { now } : {}),
+        ...(spec.pricing.type === 'strategy' && cache.storeRates ? { storeRates: cache.storeRates } : {}),
       });
     }
     const plan = planOfferChanges({
