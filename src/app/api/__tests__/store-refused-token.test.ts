@@ -12,6 +12,7 @@ import { NextRequest } from 'next/server';
 import { GooglePlayApiError } from '@/lib/google-play/client';
 import { AUTH_STAGE_HEADER, STORE_REFUSED_TOKEN } from '@/middleware/auth';
 import { appleHeaders, googleHeaders } from './helpers';
+import { planPlayOfferLifecycle } from '@/lib/pricing';
 
 const google = vi.hoisted(() => ({
   listInAppProducts: vi.fn(),
@@ -25,6 +26,8 @@ const google = vi.hoisted(() => ({
   deleteBasePlanRegionPrice: vi.fn(),
   fetchOffers: vi.fn(),
   fetchSubscriptionOffers: vi.fn(),
+  planOfferEdit: vi.fn(),
+  verifyProduct: vi.fn(),
   appleSubscription: vi.fn(),
 }));
 
@@ -45,6 +48,9 @@ vi.mock('@/lib/adapters/play', () => ({
   PlayAdapter: class {
     fetchOffers = google.fetchOffers;
     fetchSubscriptionOffers = google.fetchSubscriptionOffers;
+    planOfferEdit = google.planOfferEdit;
+    verifyApp = () => undefined;
+    verifyProduct = google.verifyProduct;
   },
 }));
 vi.mock('@/lib/apple-connect', () => ({
@@ -61,7 +67,25 @@ import * as product from '../products/[sku]/route';
 import * as subscriptions from '../subscriptions/route';
 import * as subscription from '../subscriptions/[id]/route';
 import * as offers from '../subscriptions/[id]/offers/route';
+import * as offersPlan from '../subscriptions/[id]/offers/plan/route';
+import * as offersApply from '../subscriptions/[id]/offers/apply/route';
 import * as exportRoute from '../export/route';
+
+/** A one-op Play offer plan (activate) for premium/monthly in the signed-in package */
+function playOfferPlan() {
+  const product = { platform: 'google' as const, type: 'subscription' as const, productId: 'premium', basePlanId: 'monthly' };
+  const offer = {
+    kind: 'play.offer' as const,
+    key: 'winback',
+    state: 'INACTIVE' as const,
+    phases: [{ duration: 'P1M', recurrenceCount: 1, regions: { US: { type: 'relativeDiscount' as const, fraction: '0.5' } } }],
+    targeting: { type: 'developerDetermined' as const },
+    tags: [],
+    regions: { US: { newSubscriberAvailability: true } },
+  };
+  const existing = [{ kind: 'play.offer' as const, storeId: 'premium/monthly/winback', key: 'winback', mode: null, duration: null, prices: {}, play: { productId: 'premium', basePlanId: 'monthly', offer } }];
+  return planPlayOfferLifecycle({ app: { packageName: 'com.example.app' }, product, existing, key: 'winback', action: 'activate', createdAt: '2030-01-01T00:00:00Z' }).changeSet;
+}
 
 const refused = () => new GooglePlayApiError({ code: 401, message: 'Request had invalid authentication credentials.' });
 
@@ -127,6 +151,16 @@ describe('a Google 401 becomes STORE_REFUSED_TOKEN', () => {
       'GET /api/subscriptions/[id]/offers',
       () => offers.GET(req('/api/subscriptions/premium/offers'), id()),
       () => google.fetchSubscriptionOffers.mockRejectedValue(refused()),
+    ],
+    [
+      'POST /api/subscriptions/[id]/offers/plan',
+      () => offersPlan.POST(req('/api/subscriptions/premium/offers/plan', 'POST', { action: 'edit', basePlanId: 'monthly', offerId: 'winback', tags: ['promo'] }), id()),
+      () => google.planOfferEdit.mockRejectedValue(refused()),
+    ],
+    [
+      'POST /api/subscriptions/[id]/offers/apply',
+      () => offersApply.POST(req('/api/subscriptions/premium/offers/apply', 'POST', { basePlanId: 'monthly', changeSet: playOfferPlan(), confirm: '0'.repeat(32) }), id()),
+      () => google.verifyProduct.mockRejectedValue(refused()),
     ],
     [
       'GET /api/export (Google)',

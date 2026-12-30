@@ -21,7 +21,12 @@ describe('write routes need a store token', () => {
   const writers = files.filter((f) => /export (async function|const) (POST|PATCH|PUT|DELETE)\b/.test(f.text));
 
   it('finds the offer write routes', () => {
-    expect(writers.map((f) => f.path)).toEqual(expect.arrayContaining(['apple/subscriptions/[id]/offers/plan/route.ts', 'apple/subscriptions/[id]/offers/apply/route.ts']));
+    expect(writers.map((f) => f.path)).toEqual(expect.arrayContaining([
+        'apple/subscriptions/[id]/offers/plan/route.ts',
+        'apple/subscriptions/[id]/offers/apply/route.ts',
+        'subscriptions/[id]/offers/plan/route.ts',
+        'subscriptions/[id]/offers/apply/route.ts',
+      ]));
   });
 
   it.each(writers.map((f) => [f.path, f.text]))('%s takes its token from @/middleware/auth', (_path, text) => {
@@ -30,8 +35,8 @@ describe('write routes need a store token', () => {
   });
 
   it('offer routes write only through POST, never GET', () => {
-    for (const f of files.filter((f) => f.path.startsWith('apple/subscriptions/[id]/offers/'))) {
-      const writes = /AppleAdapter|applyChangeSet/.test(f.text) && /applyChangeSet/.test(f.text);
+    for (const f of files.filter((f) => f.path.startsWith('apple/subscriptions/[id]/offers/') || f.path.startsWith('subscriptions/[id]/offers/'))) {
+      const writes = /applyChangeSet/.test(f.text);
       if (writes) expect(f.text).not.toMatch(/export (async function|const) GET\b/);
     }
   });

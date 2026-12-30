@@ -41,6 +41,8 @@ import {
   isPlayDuration,
   planPlayOfferChanges,
   planPlayOfferLifecycle,
+  planPlayOfferEdit,
+  playOfferEditTargets,
   planPlayOfferSync,
   playPercentTargets,
   playRuleKey,
@@ -60,6 +62,7 @@ import {
   type OfferSyncPlan,
   type PlayOfferOp,
   type PlayOfferPlanInput,
+  type PlayOfferEdit,
   type PlayOfferState,
   type PlayPhasePricing,
   type PlayRuleProduct,
@@ -559,6 +562,41 @@ export class PlayAdapter implements PlatformAdapter {
   private async conversionRates(): Promise<ConversionRates[]> {
     const store = await this.fetchStoreExchangeRates();
     return [BUILT_IN_CONVERSION_RATES, ...(store ? [storeConversionRates(store)] : [])];
+  }
+
+  /**
+   * Plan an edit of one existing Play offer (planPlayOfferEdit): the base
+   * plan's ownership, billing period, base prices and offers are read, and
+   * percent-of-current phases are priced with Play's conversion. Reads only.
+   */
+  async planOfferEdit(input: { app: AppRef; product: ProductRef; edit: PlayOfferEdit; createdAt?: string; id?: string }): Promise<OfferPlan> {
+    this.verifyApp(input.app);
+    await this.verifyProduct(input.product);
+    const billingPeriod = await this.fetchBillingPeriod(input.product);
+    const base = await this.fetchState(input.product);
+    const existing = await this.fetchOffers(input.product);
+    const conversionRates = await this.conversionRates();
+    const offer = existing.find((o) => o.kind === 'play.offer' && o.key === input.edit.key)?.play?.offer;
+    const snapped: Array<PlayOfferPlanInput['snapped'] | undefined> = [];
+    if (offer) {
+      const targets = playOfferEditTargets(offer, input.edit, billingPeriod, base, conversionRates);
+      for (const t of targets) snapped.push(t ? await this.snap(input.product, t) : undefined);
+    }
+    // fetchState already read Play's live regions (version and currencies): no extra request
+    const regionsVersion = await this.fetchRegionsVersion();
+    return planPlayOfferEdit({
+      app: input.app,
+      product: input.product,
+      billingPeriod,
+      base,
+      existing,
+      edit: input.edit,
+      snapped,
+      conversionRates,
+      ...(regionsVersion ? { regionsVersion } : {}),
+      ...(input.createdAt ? { createdAt: input.createdAt } : {}),
+      ...(input.id ? { id: input.id } : {}),
+    });
   }
 
   /** Plan activating, deactivating or deleting one existing Play offer. Reads only. */
