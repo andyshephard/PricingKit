@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Download, Loader2 } from 'lucide-react';
+import { AlertTriangle, Loader2 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -12,13 +12,14 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { ReviewDialog, type ReviewChange } from '@/components/pricing/review-dialog';
 import { countChanges } from '@/components/pricing/review-summary';
 import { getTerritoryByAlpha2 } from '@/lib/apple-connect/territories';
-import { defaultOfferBasis, serializeChangeSet, serializeRun, type OfferPlanEntry, type OfferPreviewRow, type StoreOffer } from '@/lib/pricing';
+import { defaultOfferBasis, serializeChangeSet, type OfferPlanEntry, type OfferPreviewRow, type StoreOffer } from '@/lib/pricing';
 import {
   useApplyAppleOfferPlan,
   usePlanAppleOffer,
   type OfferPlanRequest,
   type OfferRuleInput,
 } from '@/hooks/use-apple-subscription-offers';
+import { CONFIRM_HASH, downloadText, OfferRunResult, PlanDownloadLink, planFiles, usePlanUrl } from './offer-run-result';
 
 const DURATIONS: Array<[string, string]> = [
   ['P1W', '1 week'],
@@ -106,9 +107,6 @@ function PreviewTable({ rows, changed }: { rows: OfferPreviewRow[]; changed: Set
   );
 }
 
-/** A 32-digit confirm hash, the only shape the apply route accepts */
-const CONFIRM_HASH = /^[0-9a-f]{32}$/;
-
 /** The plan's per-territory offer prices as review rows (same currency before and after) */
 function offerReviewChanges(entry: OfferPlanEntry): ReviewChange[] {
   return entry.changes.map(({ territory, before, after }) => {
@@ -122,17 +120,6 @@ function offerReviewChanges(entry: OfferPlanEntry): ReviewChange[] {
       afterAmount: Number(after.amount),
     };
   });
-}
-
-function downloadText(text: string, fileName: string) {
-  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = fileName;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
 /**
@@ -186,13 +173,8 @@ export function AppleOfferRuleDialog({
   const changed = useMemo(() => new Set(entry?.changes.map((c) => c.territory) ?? []), [entry]);
   const skipped = result?.changeSet.skipped?.filter((s) => s.reason !== 'ALREADY_AT_TARGET') ?? [];
   const run = apply.data?.run;
-  const runUrl = useMemo(() => (run ? URL.createObjectURL(new Blob([serializeRun(run)], { type: 'application/json' })) : undefined), [run]);
-  useEffect(() => () => (runUrl ? URL.revokeObjectURL(runUrl) : undefined), [runUrl]);
-  const planUrl = useMemo(() => (result ? URL.createObjectURL(new Blob([serializeChangeSet(result.changeSet)], { type: 'application/json' })) : undefined), [result]);
-  useEffect(() => () => (planUrl ? URL.revokeObjectURL(planUrl) : undefined), [planUrl]);
-  // File names the CLI's defaults expect: <plan>.json, <plan>.run.json, <plan>.undo.json
-  const planFile = result ? `${result.changeSet.id}.json` : 'plan.json';
-  const runFile = result ? `${result.changeSet.id}.run.json` : 'run.json';
+  const planUrl = usePlanUrl(result?.changeSet);
+  const { planFile } = planFiles(result?.changeSet);
   const reviewChanges = useMemo(() => (entry ? offerReviewChanges(entry) : []), [entry]);
   const reviewCounts = useMemo(() => countChanges(reviewChanges), [reviewChanges]);
 
@@ -291,63 +273,16 @@ export function AppleOfferRuleDialog({
                 <Badge>{entry.action === 'create' ? 'Create' : 'Update prices'}</Badge>
                 <Badge variant="secondary">{entry.changes.length} territories change</Badge>
                 {skipped.length > 0 && <Badge variant="outline">{skipped.length} skipped</Badge>}
-                {planUrl && (
-                  <a className="inline-flex items-center gap-1 text-sm underline" href={planUrl} download={planFile}>
-                    <Download className="h-4 w-4" />
-                    Download plan
-                  </a>
-                )}
+                <PlanDownloadLink url={planUrl} fileName={planFile} />
               </div>
             )}
             {entry.derivation && <PreviewTable rows={entry.derivation.rows} changed={changed} />}
           </div>
         )}
 
-        {run && (
-          <div className="space-y-2 rounded-xl border border-line p-3.5">
-            <div className="flex flex-wrap items-center gap-2 text-sm">
-              <Badge variant={run.status === 'completed' ? 'secondary' : 'destructive'}>{run.status === 'completed' ? 'Applied' : 'Incomplete'}</Badge>
-              {Object.entries(apply.data!.summary)
-                .filter(([, n]) => n > 0)
-                .map(([status, n]) => (
-                  <Badge key={status} variant="outline">
-                    {n} {status}
-                  </Badge>
-                ))}
-              {planUrl && (
-                <a className="inline-flex items-center gap-1 text-sm underline" href={planUrl} download={planFile}>
-                  <Download className="h-4 w-4" />
-                  Download plan
-                </a>
-              )}
-              {runUrl && (
-                <a className="inline-flex items-center gap-1 text-sm underline" href={runUrl} download={runFile}>
-                  <Download className="h-4 w-4" />
-                  Download run log
-                </a>
-              )}
-            </div>
-            <div className="space-y-1 text-xs text-muted-foreground">
-              <p>Save both files now: nothing is kept after this dialog closes. With them, the CLI (App Store Connect key in the environment) can:</p>
-              {run.status !== 'completed' && (
-                <p>
-                  Resume: <span className="font-mono">pricingkit apply {planFile} --confirm {result?.hash} --resume {runFile}</span>
-                </p>
-              )}
-              <p>
-                Undo: <span className="font-mono">pricingkit undo {planFile} {runFile}</span>, review the undo plan it writes, then{' '}
-                <span className="font-mono">pricingkit apply {result?.changeSet.id}.undo.json --confirm &lt;its hash&gt; --force-delete</span>
-              </p>
-            </div>
-            {run.stoppedDetail && <p className="text-sm text-destructive">{run.stoppedDetail}</p>}
-            {run.ops
-              .filter((r) => r.error || r.warning)
-              .map((r) => (
-                <p key={r.opId} className="text-sm text-destructive">
-                  {r.opId}: {r.error?.message ?? r.warning}
-                </p>
-              ))}
-          </div>
+        {run && result && apply.data && (
+          // The undo of a create deletes the offer, so the printed undo apply carries --force-delete (as before)
+          <OfferRunResult run={run} summary={apply.data.summary} changeSet={result.changeSet} hash={result.hash} undoForceDelete />
         )}
         {apply.error && <p className="text-sm text-destructive">{apply.error.message}</p>}
 

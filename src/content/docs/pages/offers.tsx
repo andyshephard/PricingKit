@@ -17,7 +17,7 @@ export const appleOffers: DocPage = {
             territory&apos;s price, read from App Store Connect&apos;s relationships only: a price without a territory, price point or currency is shown
             as a problem, never guessed.
           </p>
-          <p>The Offers card can do two things, both for promotional offers only:</p>
+          <p>The Offers card can change offers in these ways:</p>
           <ul>
             <li>
               <strong>Create from rule:</strong> a new promotional offer priced at a percent of each territory&apos;s own current price (basis,
@@ -26,10 +26,22 @@ export const appleOffers: DocPage = {
             <li>
               <strong>Update prices to rule:</strong> re-price an existing promotional offer to such a rule. Its terms stay as they are.
             </li>
+            <li>
+              <strong>Deactivate / Activate</strong> an offer code, introductory offer or win-back offer (whichever applies to its current state).
+              Deactivating an offer code marks it inactive, so its codes can no longer be redeemed (codes already redeemed keep their offer); Activate
+              turns it back on. Deactivating an introductory or win-back offer ends it: it sets the offer&apos;s end date (asked for, today by default),
+              in every territory for an introductory offer. Activate removes the end date. Nothing is deleted. Promotional offers have no active switch
+              or end date in App Store Connect, so they have no such buttons.
+            </li>
           </ul>
           <p>
-            Both preview every territory first, then show the review step (every territory&apos;s offer price before and after, and what is left out).
-            Apply sends the plan with its hash. The web flow keeps nothing and can&apos;t resume or undo, so download the plan (
+            Offers with read problems are view-only. Offer code prices can&apos;t be changed (App Store Connect&apos;s API doesn&apos;t allow it), and
+            creating offer codes, introductory or win-back offers, and deleting offers, are done from the command line. Not yet confirmed against App
+            Store Connect: whether it accepts an end date in the past, and whether an offer still runs on its end date or stops the day before.
+          </p>
+          <p>
+            Each previews first, then shows the review step (for prices, every territory&apos;s offer price before and after and what is left out; for
+            Deactivate / Activate, the active switch or end date before and after). Apply sends the plan with its hash. The web flow keeps nothing and can&apos;t resume or undo, so download the plan (
             <code>&lt;plan&gt;.json</code>) and, after applying, the run log (<code>&lt;plan&gt;.run.json</code>). With them the command line can:
           </p>
           <ul>
@@ -38,10 +50,10 @@ export const appleOffers: DocPage = {
             </li>
             <li>
               undo it: <code>pricingkit undo &lt;plan&gt;.json &lt;plan&gt;.run.json</code> writes <code>&lt;plan&gt;.undo.json</code>; review it, then{' '}
-              <code>pricingkit apply &lt;plan&gt;.undo.json --confirm &lt;its hash&gt; --force-delete</code>
+              <code>pricingkit apply &lt;plan&gt;.undo.json --confirm &lt;its hash&gt; --force-delete</code> (<code>--force-delete</code> only for the
+              undo of a create, which deletes the offer; undoing Deactivate / Activate switches it back)
             </li>
           </ul>
-          <p>Use the command line for every other offer kind.</p>
         </>
       ),
     },

@@ -41,7 +41,13 @@ export interface OfferRuleInput {
 
 export type OfferPlanRequest =
   | ({ action: 'create'; offerCode: string; name: string; mode: 'PAY_UP_FRONT' | 'PAY_AS_YOU_GO'; duration: string; periods?: number } & OfferRuleInput)
-  | ({ action: 'updatePrices'; offer: string } & OfferRuleInput);
+  | ({ action: 'updatePrices'; offer: string } & OfferRuleInput)
+  | OfferLifecycleRequest;
+
+/** End (deactivate) or re-activate an offer code, introductory or win-back offer; `offer` is its lifecycle key (`offerLifecycleKey`) */
+export type OfferLifecycleRequest =
+  | { action: 'deactivate'; kind: 'apple.offerCode' | 'apple.intro' | 'apple.winBack'; offer: string; endDate?: string }
+  | { action: 'activate'; kind: 'apple.offerCode' | 'apple.intro' | 'apple.winBack'; offer: string };
 
 export interface OfferPlanResponse {
   changeSet: ChangeSet;
@@ -49,7 +55,7 @@ export interface OfferPlanResponse {
   entry: OfferPlanEntry;
 }
 
-/** Dry run: plan a promotional offer from a rule (reads only) */
+/** Dry run: plan a promotional offer from a rule, or ending / re-activating an offer (reads only) */
 export function usePlanAppleOffer(subscriptionId: string) {
   return useMutation<OfferPlanResponse, Error, OfferPlanRequest>({
     mutationFn: (body) => postJson(`/api/apple/subscriptions/${encodeURIComponent(subscriptionId)}/offers/plan`, body, 'Failed to plan the offer'),

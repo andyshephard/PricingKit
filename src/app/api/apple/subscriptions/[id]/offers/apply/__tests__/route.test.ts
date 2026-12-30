@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
-import { planOfferChanges, type ChangeSet, type OfferPlanInput } from '@/lib/pricing';
+import { planOfferChanges, planOfferLifecycle, type ChangeSet, type OfferPlanInput, type StoreOffer } from '@/lib/pricing';
 
 import { appleHeaders } from '@/app/api/__tests__/helpers';
 
@@ -137,6 +137,96 @@ describe('POST offers/apply', () => {
     const response = await call({ changeSet: plan.changeSet, confirm: plan.hash });
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ code: 'APP_MISMATCH' });
+    expect(fetchOffers).not.toHaveBeenCalled();
+    expect(applyOffer).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST offers/apply: ending and re-activating offers', () => {
+  const US = { currency: 'USD', amount: '29.99', pricePointId: 'us-2999' };
+  const product = { platform: 'apple' as const, type: 'subscription' as const, id: '123' };
+  const offerCode: StoreOffer = {
+    kind: 'apple.offerCode',
+    storeId: 'oc-1',
+    key: 'EXAMPLE-NEWSLETTER-50',
+    mode: 'PAY_UP_FRONT',
+    duration: 'P1Y',
+    eligibility: { type: 'apple.offerCode', customerEligibilities: ['NEW'], offerEligibility: 'STACK_WITH_INTRO_OFFERS' },
+    status: { active: true },
+    prices: { US },
+  };
+  const winBack: StoreOffer = {
+    kind: 'apple.winBack',
+    storeId: 'wb-1',
+    key: 'example_winback',
+    mode: 'PAY_UP_FRONT',
+    duration: 'P1Y',
+    eligibility: { type: 'apple.winBack', paidSubscriptionDurationInMonths: 3, timeSinceLastSubscribedInMonths: { minimum: 1, maximum: 12 } },
+    schedule: { start: '2030-01-01' },
+    status: { priority: 'HIGH' },
+    prices: { US },
+  };
+  const intro: StoreOffer = {
+    kind: 'apple.intro',
+    storeId: 'intro-group',
+    key: 'intro:PAY_UP_FRONT:P1M:1:2030-01-01:',
+    mode: 'PAY_UP_FRONT',
+    duration: 'P1M',
+    periods: 1,
+    eligibility: { type: 'apple.intro' },
+    schedule: { start: '2030-01-01' },
+    storeRefs: { US: 'intro-us' },
+    prices: { US },
+  };
+  const lifecycle = (offer: StoreOffer, key: string, endDate?: string) =>
+    planOfferLifecycle({ app: { bundleId: 'com.example.test' }, product, existing: [offer], kind: offer.kind as 'apple.intro', key, action: 'deactivate', ...(endDate ? { endDate } : {}), createdAt: '2030-01-01T00:00:00Z' });
+
+  it.each([
+    ['an offer code', offerCode, 'EXAMPLE-NEWSLETTER-50', undefined],
+    ['a win-back offer', winBack, 'example_winback', '2030-02-01'],
+    ['an introductory offer', intro, 'intro:PAY_UP_FRONT:P1M:1:2030-01-01', '2030-02-01'],
+  ] as const)('applies the confirmed end of %s', async (_name, offer, key, endDate) => {
+    fetchOffers.mockResolvedValue([offer]);
+    applyOffer.mockResolvedValue({});
+    const plan = lifecycle(offer, key, endDate);
+    expect(plan.changeSet.ops[0]).toMatchObject({ kind: 'deactivateOffer' });
+    const response = await call({ changeSet: plan.changeSet, confirm: plan.hash });
+    expect(response.status).toBe(200);
+    expect((await response.json()).summary).toMatchObject({ ok: 1 });
+    expect(verifyProduct).toHaveBeenCalledWith(product);
+    expect(applyOffer).toHaveBeenCalledTimes(1);
+    expect(applyOffer.mock.calls[0][0]).toMatchObject({ kind: 'deactivateOffer' });
+  });
+
+  it('applies a re-activation (activateOffer)', async () => {
+    fetchOffers.mockResolvedValue([{ ...offerCode, status: { active: false } }]);
+    applyOffer.mockResolvedValue({});
+    const plan = planOfferLifecycle({ app: { bundleId: 'com.example.test' }, product, existing: [{ ...offerCode, status: { active: false } }], kind: 'apple.offerCode', key: 'EXAMPLE-NEWSLETTER-50', action: 'activate' });
+    const response = await call({ changeSet: plan.changeSet, confirm: plan.hash });
+    expect(response.status).toBe(200);
+    expect(applyOffer.mock.calls[0][0]).toMatchObject({ kind: 'activateOffer' });
+  });
+
+  it('refuses a delete, a crafted promo deactivate, another subscription and a wrong hash before any store request', async () => {
+    const del = planOfferLifecycle({ app: { bundleId: 'com.example.test' }, product, existing: [winBack], kind: 'apple.winBack', key: 'example_winback', action: 'delete' });
+    expect(del.changeSet.ops[0]).toMatchObject({ kind: 'deleteOffer' });
+    const delResponse = await call({ changeSet: del.changeSet, confirm: del.hash });
+    expect(delResponse.status).toBe(400);
+    expect((await delResponse.json()).error).toMatch(/can be applied here/);
+
+    // A promo has no active switch: the planner refuses it, so craft the op from an offer code's
+    const code = lifecycle(offerCode, 'EXAMPLE-NEWSLETTER-50');
+    const op = code.changeSet.ops[0] as ChangeSet['ops'][number] & { target: { offer: { kind: string } } };
+    const promo = { ...code.changeSet, ops: [{ ...op, target: { ...op.target, offer: { ...op.target.offer, kind: 'apple.promo' } } }] };
+    expect((await call({ changeSet: promo, confirm: code.hash })).status).toBe(400);
+
+    const other = planOfferLifecycle({ app: { bundleId: 'com.example.test' }, product: { ...product, id: '456' }, existing: [offerCode], kind: 'apple.offerCode', key: 'EXAMPLE-NEWSLETTER-50', action: 'deactivate' });
+    expect((await call({ changeSet: other.changeSet, confirm: other.hash })).status).toBe(400);
+
+    const wrong = await call({ changeSet: code.changeSet, confirm: 'e'.repeat(32) });
+    expect(wrong.status).toBe(409);
+    expect(JSON.stringify(await wrong.json())).not.toContain(code.hash);
+
     expect(fetchOffers).not.toHaveBeenCalled();
     expect(applyOffer).not.toHaveBeenCalled();
   });
