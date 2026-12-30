@@ -671,6 +671,25 @@ describe('a region Play moved to a new billing currency (AR ARS -> USD)', () => 
     ]);
   });
 
+  it('plans a times-only change of an offer keeping AR in its old currency: updateMask endTime only, AR untouched (PRI-252)', async () => {
+    store.seed('annual', pricedOffer('annual-fixed', { US: ['USD', '29.99'], AR: ['ARS', '24999'] }));
+    const plan = await adapter().planOffers({ app, offers: [{ ...fixedSpec({ US: '29.99' }, ['US']), endTime: '2031-06-30T00:00:00Z' }], createdAt: NOW });
+    expect(plan.entries[0].refusals).toEqual([]);
+    const op = plan.changeSet.ops[0] as PlayOfferOp;
+    expect(op.kind).toBe('updateOffer');
+    expect(op.after!.phases[0].regions.AR).toEqual({ type: 'price', currency: 'ARS', amount: '24999' });
+    expect(plan.entries[0].warnings.join('\n')).toMatch(/AR: billing now in USD \(the offer has ARS 24999 in phase 1\)/);
+    const run = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash });
+    expect(run.status).toBe('completed');
+    const patches = store.calls.filter((c) => c.method === 'PATCH');
+    expect(patches).toHaveLength(1);
+    expect(patches[0].query).toMatchObject({ updateMask: 'endTime' });
+    expect(store.offer('annual', 'annual-fixed')).toMatchObject({ endTime: '2031-06-30T00:00:00Z' });
+    // A price change alongside still refuses: that patch sends AR's ARS price back
+    const priced = await adapter().planOffers({ app, offers: [{ ...fixedSpec({ US: '24.99' }, ['US']), endTime: '2031-07-31T00:00:00Z' }], createdAt: NOW });
+    expect(priced.entries[0].refusals).toMatchObject([{ code: 'REGION_CURRENCY_CHANGED' }]);
+  });
+
   it('a spec update goes through once the base plan bills AR in USD and the spec prices AR', async () => {
     store.seed('annual', pricedOffer('annual-fixed', { US: ['USD', '39.99'], AR: ['ARS', '24999'] }));
     // The base plan was re-priced in USD (PRI-14), the offer still has ARS

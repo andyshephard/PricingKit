@@ -38,6 +38,7 @@ import { DEFAULT_OFFER_DEVIATION_THRESHOLD, MAX_PERCENT_SCALE } from './offer-de
 import type { OfferPlan, OfferPlanEntry, OfferRefusalCode } from './offer-plan';
 import type { OfferPricingRule, OfferSpec, PercentOfCurrentRule, StoreOffer } from './offers';
 import {
+  changedPlayOfferFields,
   changedPlayRegions,
   computePlayOfferIdempotencyKey,
   describePlayPhase,
@@ -914,8 +915,12 @@ function planExistingPlayOffer(x: ExistingPlayOfferChange): { entry: OfferPlanEn
     for (const region of x.priced) skipped.push({ product, territory: region, offerKey: key, reason: 'ALREADY_AT_TARGET' });
     return { entry, skipped, warnings: entry.warnings };
   }
-  // A patch sends every region of the offer: one kept in a currency Play no longer bills it in fails the whole patch
-  if (stale.length > 0) {
+  // A patch that sends regions sends every region of the offer: one kept in a currency Play no longer bills it in fails
+  // the whole patch. A start/end time patch alone names only the times in updateMask (PlayAdapter.applyOffer skips the check too).
+  const timesOnly = changedPlayOfferFields(current, merged).every((f) => f === 'startTime' || f === 'endTime');
+  if (stale.length > 0 && timesOnly) {
+    entry.warnings.push(`${describePlayOfferCurrencyMismatches(stale)}. Google Play bills these regions in a new currency now; this plan changes only the offer's start or end time, but any later change to its prices needs a price in it there first.`);
+  } else if (stale.length > 0) {
     const regions = [...new Set(stale.map((m) => m.region))];
     return refuse(
       'REGION_CURRENCY_CHANGED',
