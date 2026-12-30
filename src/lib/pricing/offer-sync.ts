@@ -58,7 +58,7 @@ import {
   strategyOfferRuleSchema,
   type StrategyOfferRule,
 } from './offers';
-import { strategyOfferTargets } from './offer-strategy';
+import { describeStrategyOffer, strategyOfferTargets } from './offer-strategy';
 import type { OfferStrategyPreview } from './offer-plan';
 import { SPEC_ROUNDINGS, type SpecRounding } from './strategy-options';
 import { appRefSchema, productRefSchema } from './refs';
@@ -502,6 +502,7 @@ export function planOfferSync(input: PlanOfferSyncInput): OfferSyncPlan {
       // Re-derived on each sync: the strategy's targets for the offer's territories, checked against the projected base prices
       const computed = strategyOfferTargets(strategyRule, projected, { territories: deriveScope, ...(input.createdAt ? { now: new Date(input.createdAt) } : {}) });
       for (const s of computed.skipped) strategyUnpriced.push({ territory: s.territory, detail: s.detail ?? `the ${strategyRule.strategy} strategy gave no price` });
+      entry.warnings.push(...describeStrategyOffer(strategyRule, computed, 'apple'));
       for (const w of computed.warnings) entry.warnings.push(`${w.territory}: ${w.message}`);
       const derivedTargets = deriveOfferPricesFromTargets({
         targets: computed.targets,

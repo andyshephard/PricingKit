@@ -97,3 +97,30 @@ export function strategyOfferReferenceData(rule: StrategyOfferRule, state: Produ
   if ([...currencies].some((c) => !rule.exchangeRates?.[c])) ids.add('fallbackExchangeRates');
   return [...ids].sort();
 }
+
+const STRATEGY_SOURCES: Record<StrategyOfferRule['strategy'], string> = {
+  ppp: 'PPP index',
+  bigmac: 'Big Mac index',
+  netflix: 'Netflix index',
+  direct: 'exchange rates only (no index)',
+  custom: 'the custom multiplier table',
+};
+
+/**
+ * Plan warnings that say how a strategy offer was priced, for the review and
+ * `pricingkit diff` (planner notes, not covered by the hash): the strategy,
+ * its base price, the multiplier source and rounding, and the territories a
+ * custom table left out (priced with their PPP multiplier, never 1.0).
+ */
+export function describeStrategyOffer(rule: StrategyOfferRule, computed: Pick<StrategyOfferTargets, 'filled'>, platform: 'apple' | 'google'): string[] {
+  const rounding = rule.rounding ?? (platform === 'apple' ? 'none' : 'nearest-99');
+  const base = `${rule.base.territory} ${rule.base.amount}${rule.base.currency ? ` ${rule.base.currency}` : ''}`;
+  const lines = [
+    `Priced by the ${rule.strategy} strategy from ${base} (multipliers: ${STRATEGY_SOURCES[rule.strategy]}; rounding ${rounding}${rule.exchangeRates ? `; the rule's exchange rates${rule.exchangeRatesAsOf ? ` of ${rule.exchangeRatesAsOf}` : ''}` : ''}), then snapped to each territory's store prices`,
+  ];
+  const fills = Object.entries(computed.filled).sort(([a], [b]) => a.localeCompare(b));
+  if (fills.length > 0) {
+    lines.push(`PPP fill (not in the custom table, priced with the PPP multiplier relative to ${rule.base.territory}): ${fills.map(([t, m]) => `${t} x${m}`).join(', ')}`);
+  }
+  return lines;
+}

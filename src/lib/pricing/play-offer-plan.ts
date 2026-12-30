@@ -70,7 +70,7 @@ import {
   type CurrencyConversion,
 } from './currency-change';
 import { currencyScale, roundOfferAmount } from './rounding';
-import { strategyOfferTargets, type StrategyOfferTargets } from './offer-strategy';
+import { describeStrategyOffer, strategyOfferTargets, type StrategyOfferTargets } from './offer-strategy';
 import type { StoreExchangeRates } from './strategies';
 import { ABOVE_STORE_MAXIMUM, checkPlayPriceRange, RAISED_TO_STORE_MINIMUM } from './play-price-ranges';
 import { deviationRatio } from './snap';
@@ -818,6 +818,7 @@ function planPlayOne(input: PlayOfferPlanInput, now: number): { entry: OfferPlan
   });
   const strategy = playStrategyTargets({ pricing, base, territories: spec.territories, ...(input.now ? { now: input.now } : {}), ...(input.storeRates ? { storeRates: input.storeRates } : {}) });
   if (strategy && pricing.type === 'strategy') {
+    entry.warnings.push(...describeStrategyOffer(pricing, strategy, 'google'));
     entry.strategy = {
       strategy: pricing.strategy,
       base: pricing.base,

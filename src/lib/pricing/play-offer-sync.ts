@@ -56,6 +56,7 @@ import {
   type PlayPhaseRegionPrice,
 } from './play-offers';
 import { projectBasePrices, type OfferRule, type OfferSyncEntry, type OfferSyncPlan } from './offer-sync';
+import { describeStrategyOffer } from './offer-strategy';
 
 /** What sync needs about one base plan */
 export interface PlayRuleProduct {
@@ -277,6 +278,7 @@ export function planPlayOfferSync(input: PlanPlayOfferSyncInput): OfferSyncPlan 
     if (pricing.type === 'strategy') {
       const computed = playStrategyTargets({ pricing, base: baseNow, territories: scope, ...(input.createdAt ? { now: new Date(input.createdAt) } : {}) });
       if (computed) {
+        entry.warnings.push(...describeStrategyOffer(pricing, computed, 'google'));
         entry.strategy = {
           strategy: pricing.strategy,
           base: pricing.base,

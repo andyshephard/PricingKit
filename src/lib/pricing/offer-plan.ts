@@ -21,7 +21,7 @@ import {
 import { compareDecimal, isDecimalString, normalizeDecimal, type Decimal } from './decimal';
 import { productKey, type AppRef, type ProductPriceState, type ProductRef } from './model';
 import { deriveOfferPrices, deriveOfferPricesFromTargets, type OfferDerivation, type OfferPreviewRow, type OfferTargetDerivation, type PriceLadder } from './offer-derivation';
-import { strategyOfferTargets } from './offer-strategy';
+import { describeStrategyOffer, strategyOfferTargets } from './offer-strategy';
 import { roundOfferAmount } from './rounding';
 import type { ReferenceDataId } from './freshness';
 import type { StoreExchangeRates } from './strategies';
@@ -343,7 +343,7 @@ function derivePrices(input: OfferPlanInput): Derived {
         ...(input.storeRates ? { storeRates: input.storeRates } : {}),
       });
       for (const s of computed.skipped) skipped.push({ ...s, product, offerKey: spec.id });
-      const warnings = computed.warnings.map((w) => `${w.territory}: ${w.message}`);
+      const warnings = [...describeStrategyOffer(rule, computed, 'apple'), ...computed.warnings.map((w) => `${w.territory}: ${w.message}`)];
       const derivation = deriveOfferPricesFromTargets({
         targets: computed.targets,
         snap: rule.snap ?? 'nearest',
