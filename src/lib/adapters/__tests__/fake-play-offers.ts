@@ -14,6 +14,9 @@
 //     is accepted on any state (ACTIVE included) and for a start time in the
 //     past, and an offer past its endTime keeps its state (no flip to
 //     INACTIVE). All unconfirmed on a Play test app.
+//   - a region priced in a currency Play no longer bills it in fails a
+//     create, and a patch whose updateMask names phases; a start/end time
+//     patch alone is accepted (unconfirmed)
 // Nothing here talks to a network.
 
 import { ApiError } from '@/lib/utils/api-error';
@@ -207,9 +210,9 @@ export class FakePlayOffers {
     return { subscriptionOffers: page, ...(start + size < all.length ? { nextPageToken: `page-${start + size}` } : {}) };
   }
 
-  private validate(body: Record<string, unknown>, version?: unknown): void {
+  private validate(body: Record<string, unknown>, version?: unknown, checkCurrencies = true): void {
     // Play refuses the whole offer when a region is priced in a currency it no longer bills it in
-    for (const phase of (body.phases as Array<{ regionalConfigs: Array<Record<string, unknown>> }>) ?? []) {
+    for (const phase of checkCurrencies ? ((body.phases as Array<{ regionalConfigs: Array<Record<string, unknown>> }>) ?? []) : []) {
       for (const config of phase.regionalConfigs ?? []) {
         const priced = (config.price ?? config.absoluteDiscount) as Money | undefined;
         const expected = this.liveCurrency(config.regionCode as string);
@@ -255,7 +258,9 @@ export class FakePlayOffers {
       if (body[field] === undefined) delete next[field];
       else next[field] = structuredClone(body[field]);
     }
-    this.validate(next, query['regionsVersion.version']);
+    // Assumed (not confirmed on a Play test app): a patch whose updateMask leaves out phases (start/end time only) isn't
+    // judged on the prices it doesn't send, as PlayAdapter.applyOffer assumes (PRI-252)
+    this.validate(next, query['regionsVersion.version'], mask.includes('phases'));
     const stored = this.stored(next, existing.state, existing.basePlanId as string);
     this.offers.set(this.key(existing.basePlanId as string, existing.offerId), stored);
     return structuredClone(stored);

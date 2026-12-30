@@ -384,7 +384,8 @@ export const plans: DocPage = {
               trial gets a warning. An existing offer that still prices a region the plan or rule doesn&apos;t cover in the old currency can&apos;t
               be changed, because a change sends every region: the plan refuses it (<code>REGION_CURRENCY_CHANGED</code>), and sync lists it as a{' '}
               <code>REGION_CURRENCY_CHANGED</code> manual action instead of an op. Include the region in the offer&apos;s territories, or re-price
-              the base plan in the new currency first (or in the same <code>plan --spec --rules</code> run, so the offer is derived from it). <code>apply</code> checks again before sending. Undo of an offer change that moved a region
+              the base plan in the new currency first (or in the same <code>plan --spec --rules</code> run, so the offer is derived from it). A
+              change of only the offer&apos;s start or end time sends no prices, so it is planned, with a warning naming the region. <code>apply</code> checks again before sending. Undo of an offer change that moved a region
               to the new currency, or that replaced its old-currency price with a relative discount (which <code>apply</code> records in the run
               log), restores the other regions and keeps that region at its new price (listed in the undo plan), since Play refuses the old
               currency.
