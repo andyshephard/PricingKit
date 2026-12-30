@@ -104,6 +104,7 @@ export function strategyOfferReferenceData(rule: StrategyOfferRule, state: Produ
 
 const STRATEGY_SOURCES: Record<StrategyOfferRule['strategy'], string> = {
   ppp: 'PPP index',
+  'ppp-household': 'household consumption PPP index',
   bigmac: 'Big Mac index',
   netflix: 'Netflix index',
   direct: 'exchange rates only (no index)',

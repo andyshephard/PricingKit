@@ -23,6 +23,7 @@ import type { ReviewChange } from './review-summary';
 
 export const STRATEGY_LABELS: Record<SpecStrategy, string> = {
   ppp: 'PPP',
+  'ppp-household': 'Household PPP',
   bigmac: 'Big Mac Index',
   netflix: 'Netflix Index',
   direct: 'Exchange rates only',

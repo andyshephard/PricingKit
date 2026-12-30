@@ -10,7 +10,8 @@ const googlePlayFetch = vi.fn();
 vi.mock('@/lib/google-play/client', () => ({ googlePlayFetch: (...args: unknown[]) => googlePlayFetch(...args) }));
 
 import { FakePlayOffers, PKG, PRODUCT, retentionOfferResource } from '@/lib/adapters/__tests__/fake-play-offers';
-import { parseChangeSet, type PlayOfferOp } from '@/lib/pricing';
+import { parseChangeSet, type PlayOfferOp, type StrategyOfferRule } from '@/lib/pricing';
+import { offerStrategyFreshness } from '../commands/plan';
 import { run, tempDir, throwawayRsaPem } from './fixtures';
 
 let store: FakePlayOffers;
@@ -138,5 +139,19 @@ describe('pricingkit plan --workspace with strategy-priced offers', () => {
       expect((plan.dataFreshness ?? []).map((f) => f.id)).toEqual(expect.arrayContaining(['ppp']));
       expect((plan.warnings ?? []).map((w) => w.message).join('\n')).toMatch(/Priced by the custom strategy from US 29\.99/);
     }
+  });
+});
+
+describe('offerStrategyFreshness', () => {
+  const rule = (strategy: string) => ({ type: 'strategy', strategy, base: { territory: 'US', amount: '9.99' } }) as unknown as StrategyOfferRule;
+  const now = new Date('2027-01-15T00:00:00Z');
+
+  it('marks the index the offer used as stale when PPP data was past its limit: household for ppp-household, GDP otherwise', () => {
+    const household = offerStrategyFreshness([rule('ppp-household')], [{ referenceData: ['fallbackExchangeRates', 'pppHousehold'], pppPastLimit: ['VE'] }], now);
+    expect(household.find((f) => f.id === 'pppHousehold')).toMatchObject({ stale: true, message: expect.stringContaining('VE') });
+    expect(household.some((f) => f.id === 'ppp')).toBe(false);
+
+    const gdp = offerStrategyFreshness([rule('ppp')], [{ referenceData: ['fallbackExchangeRates', 'ppp'], pppPastLimit: ['VE'] }], now);
+    expect(gdp.find((f) => f.id === 'ppp')).toMatchObject({ stale: true, message: expect.stringContaining('VE') });
   });
 });

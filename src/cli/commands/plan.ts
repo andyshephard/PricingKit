@@ -288,7 +288,10 @@ export function offerStrategyFreshness(rules: StrategyOfferRule[], previews: Arr
   if (previews.some((p) => p.referenceData.includes('exchangeRates'))) {
     for (const rule of rules) if (rule.exchangeRates) add({ id: 'exchangeRates', label: 'Exchange rates (offer pricing)', ...(rule.exchangeRatesAsOf ? { asOf: rule.exchangeRatesAsOf } : {}) });
   }
-  return markPppPastLimit([...entries.values()], [...new Set(previews.flatMap((p) => p.pppPastLimit))].sort());
+  // ppp-household reads its own index (its previews list pppHousehold): mark that entry, not the GDP one
+  const household = (p: Pick<OfferStrategyPreview, 'referenceData'>) => p.referenceData.includes('pppHousehold');
+  const pastLimit = (list: typeof previews) => [...new Set(list.flatMap((p) => p.pppPastLimit))].sort();
+  return markPppPastLimit([...entries.values()], pastLimit(previews.filter((p) => !household(p))), pastLimit(previews.filter(household)));
 }
 
 /** A plan with the strategy offers' freshness entries merged in (by id, existing first) and a "-" warning per stale one */
