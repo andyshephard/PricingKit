@@ -19,6 +19,7 @@ import {
   type OfferMode,
   type PercentOfCurrentRule,
 } from './offers';
+import { roundOfferAmount } from './rounding';
 import { snapToPricePoints, type PricePointCandidate, type SnapMode } from './snap';
 
 export const DEFAULT_OFFER_DEVIATION_THRESHOLD = '0.05';
@@ -65,6 +66,8 @@ export interface OfferPreviewRow {
   fullPriceEquivalent: Decimal | null;
   /** Unsnapped target */
   exactTarget: Decimal | null;
+  /** The target after the rule's rounding (only when it names one other than "none"); snapping and deviation use it */
+  roundedTarget?: Decimal;
   /** The price point the target snapped to */
   snappedPrice: Decimal | null;
   pricePointId?: string;
@@ -332,7 +335,11 @@ export function deriveOfferPrices(input: OfferDerivationInput): OfferDerivation 
     const N = multiplyDecimal(multiplyDecimal(current, percent), String(multiplier.numerator));
     // Shown rounded to 6 places; snapping and deviation use the exact fraction N / D
     row.exactTarget = divideDecimal(N, D, TARGET_SCALE);
-
+    // Optional rounding (PRI-257) moves the target to a price ending before it snaps; absent or "none": snap only
+    if (rule.rounding && rule.rounding !== 'none') {
+      row.roundedTarget = roundOfferAmount(row.exactTarget, rule.rounding, row.currency);
+      return snapOfferTarget(row, { N: row.roundedTarget, D: '1', ladder: ladders[territory], snap: rule.snap, spanRatio, current, threshold, offer, billingPeriod });
+    }
     return snapOfferTarget(row, { N, D, ladder: ladders[territory], snap: rule.snap, spanRatio, current, threshold, offer, billingPeriod });
   });
 

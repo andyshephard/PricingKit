@@ -90,3 +90,32 @@ describe('App Store offer plans with strategy pricing', () => {
     expect(result.entries[0].strategy?.needsStoreRates).toEqual(['XX']);
   });
 });
+
+describe('App Store offer plans: optional rounding on percentOfCurrent and fixed', () => {
+  const percent = { type: 'percentOfCurrent', percent: '61', basis: 'totalOverDuration', snap: 'nearest' };
+
+  it('leaves rules without rounding (or with "none") exactly as before', () => {
+    const before = plan(percent, ['US']);
+    expect(plan({ ...percent, rounding: 'none' }, ['US']).changeSet.ops).toEqual(before.changeSet.ops);
+    expect(before.entries[0].derivation?.rows[0].roundedTarget).toBeUndefined();
+    // 59.99 x 61% = 36.5939 -> nearest point 36.99
+    expect(before.entries[0].changes.map((c) => c.after.amount)).toEqual(['36.99']);
+  });
+
+  it('rounds the target to a price ending before snapping', () => {
+    // 59.99 x 61% = 36.5939 -> round-up 36.99
+    const up = plan({ ...percent, rounding: 'round-up' }, ['US']).entries[0];
+    expect(up.derivation?.rows[0].roundedTarget).toBe('36.99');
+    expect(up.changes.map((c) => c.after.amount)).toEqual(['36.99']);
+    const higher = plan({ ...percent, percent: '62', rounding: 'round-up' }, ['US']).entries[0];
+    // 59.99 x 62% = 37.1938 -> round-up 37.99; without rounding the nearest point is 36.99
+    expect(higher.derivation?.rows[0].roundedTarget).toBe('37.99');
+    expect(higher.changes.map((c) => c.after.amount)).toEqual(['37.99']);
+    expect(plan({ ...percent, percent: '62' }, ['US']).entries[0].changes.map((c) => c.after.amount)).toEqual(['36.99']);
+  });
+
+  it('rounds a fixed price before matching it to a price point', () => {
+    expect(plan({ type: 'fixed', prices: { US: '37.5' } }, ['US']).changeSet.skipped).toEqual([expect.objectContaining({ territory: 'US', reason: 'UNRESOLVED_PRICE_POINT' })]);
+    expect(plan({ type: 'fixed', prices: { US: '37.5' }, rounding: 'round-up' }, ['US']).entries[0].changes.map((c) => c.after.amount)).toEqual(['37.99']);
+  });
+});

@@ -1,7 +1,7 @@
 // Rounding rules for regional prices (charm endings, zero-decimal and CFA
 // currencies, tier ladders). Framework-free; part of the pricing core.
 
-import { normalizeDecimal, type Decimal } from './decimal';
+import { decimalFromNumber, decimalToNumber, normalizeDecimal, type Decimal } from './decimal';
 
 export type RoundingMode = 'nearest-tier' | 'nearest-99' | 'round-up' | 'none';
 
@@ -161,4 +161,14 @@ export function amountInCurrency(value: number, currencyCode: string): { amount:
     };
   }
   return { amount: normalizeDecimal(text) };
+}
+
+/**
+ * An offer target rounded to a price ending before it snaps (PRI-257: the
+ * offer pricing's optional `rounding`). "none" returns the amount unchanged:
+ * snap only, as before rounding existed, so plans without it are unchanged.
+ */
+export function roundOfferAmount(amount: Decimal, mode: Exclude<RoundingMode, 'nearest-tier'> | undefined, currencyCode: string): Decimal {
+  if (!mode || mode === 'none') return amount;
+  return normalizeDecimal(decimalFromNumber(applyRounding(decimalToNumber(amount), mode, currencyCode), currencyScale(currencyCode)));
 }

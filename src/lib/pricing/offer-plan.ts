@@ -22,6 +22,7 @@ import { compareDecimal, isDecimalString, normalizeDecimal, type Decimal } from 
 import { productKey, type AppRef, type ProductPriceState, type ProductRef } from './model';
 import { deriveOfferPrices, deriveOfferPricesFromTargets, type OfferDerivation, type OfferPreviewRow, type OfferTargetDerivation, type PriceLadder } from './offer-derivation';
 import { strategyOfferTargets } from './offer-strategy';
+import { roundOfferAmount } from './rounding';
 import type { ReferenceDataId } from './freshness';
 import type { StoreExchangeRates } from './strategies';
 import {
@@ -312,7 +313,6 @@ function derivePrices(input: OfferPlanInput): Derived {
     case 'fixed': {
       const fixed = spec.pricing.prices;
       for (const territory of spec.territories === 'all' ? Object.keys(fixed).sort() : scopeTerritories(spec, base)) {
-        const amount = fixed[territory];
         const state = base.territories[territory];
         const ladder = ladders[territory];
         const currency = state?.current?.currency ?? ladder?.currency;
@@ -320,6 +320,8 @@ function derivePrices(input: OfferPlanInput): Derived {
           skip(territory, 'NOT_CONFIGURED', `${territory} has no base price`);
           continue;
         }
+        // Optional rounding (PRI-257) before the price-point match; absent or "none": the amount as given
+        const amount = roundOfferAmount(fixed[territory], spec.pricing.rounding, currency);
         const point = ladder?.points.find((p) => isDecimalString(p.customerPrice) && compareDecimal(normalizeDecimal(p.customerPrice), amount) === 0);
         if (!point?.id) {
           skip(territory, 'UNRESOLVED_PRICE_POINT', `${amount} ${currency} is not one of ${territory}'s price points`);
