@@ -43,6 +43,7 @@ import {
   describePlayOfferCurrencyMismatches,
   playOfferCurrencyMismatches,
   playPercentTargets,
+  playStrategyTargets,
   playPricingProblem,
   type PlayPhasePricing,
 } from './play-offer-plan';
@@ -119,10 +120,17 @@ export type PlayRuleTarget = { rule: OfferRule; base: ProductPriceState; targets
  * or today's). Rules that can't price their offer, and rules without syncWithBase, are
  * left out (the planner reports them).
  */
-export function playRuleTargets(rules: OfferRule[], products: PlayRuleProduct[], bases?: Map<string, ProductPriceState>, conversionRates?: ConversionRates[]): PlayRuleTarget[] {
+export function playRuleTargets(
+  rules: OfferRule[],
+  products: PlayRuleProduct[],
+  bases?: Map<string, ProductPriceState>,
+  conversionRates?: ConversionRates[],
+  /** strategy rules: the sync's createdAt (PPP staleness policy); pass the same as planPlayOfferSync's */
+  now?: Date
+): PlayRuleTarget[] {
   const out: PlayRuleTarget[] = [];
   for (const rule of rules) {
-    if (rule.kind !== 'play.offer' || rule.pricing.type !== 'percentOfCurrent') continue;
+    if (rule.kind !== 'play.offer' || (rule.pricing.type !== 'percentOfCurrent' && rule.pricing.type !== 'strategy')) continue;
     if (!rule.syncWithBase) continue;
     const data = products.find((p) => productKey(p.product) === productKey(rule.product));
     if (!data) continue;
@@ -132,7 +140,15 @@ export function playRuleTargets(rules: OfferRule[], products: PlayRuleProduct[],
     const phase = playRulePhase(rule, offer);
     if ('error' in phase) continue;
     const base = bases?.get(productKey(rule.product)) ?? data.base;
-    const targets = playPercentTargets({ pricing: pricingOf(rule), phase: offer.phases[phase.index], billingPeriod: data.billingPeriod, base, territories: ruleScope(rule, offer), ...(conversionRates ? { conversionRates } : {}) });
+    const targets = playPercentTargets({
+      pricing: pricingOf(rule),
+      phase: offer.phases[phase.index],
+      billingPeriod: data.billingPeriod,
+      base,
+      territories: ruleScope(rule, offer),
+      ...(conversionRates ? { conversionRates } : {}),
+      ...(now ? { now } : {}),
+    });
     if (Object.keys(targets).length > 0) out.push({ rule, base, targets });
   }
   return out;
@@ -256,7 +272,21 @@ export function planPlayOfferSync(input: PlanPlayOfferSyncInput): OfferSyncPlan 
       ...(rule.deviationThreshold ? { deviationThreshold: rule.deviationThreshold } : {}),
       // A region Play moved to a new currency is re-derived from the base price converted into it (CURRENCY_CONVERTED warning)
       ...(input.conversionRates ? { conversionRates: input.conversionRates } : {}),
+      ...(input.createdAt ? { now: new Date(input.createdAt) } : {}),
     });
+    if (pricing.type === 'strategy') {
+      const computed = playStrategyTargets({ pricing, base: baseNow, territories: scope, ...(input.createdAt ? { now: new Date(input.createdAt) } : {}) });
+      if (computed) {
+        entry.strategy = {
+          strategy: pricing.strategy,
+          base: pricing.base,
+          filled: computed.filled,
+          pppPastLimit: computed.pppPastLimit,
+          needsStoreRates: computed.needsStoreRates,
+          referenceData: computed.referenceData,
+        };
+      }
+    }
     const derived: Record<string, PlayPhaseRegionPrice> = {};
     const tooLarge: string[] = [];
     const unchecked: { region: string; detail: string }[] = [];
@@ -343,7 +373,9 @@ export function planPlayOfferSync(input: PlanPlayOfferSyncInput): OfferSyncPlan 
       after,
       regionsVersion: input.regionsVersion,
       note:
-        rule.pricing.type === 'percentOfCurrent'
+        rule.pricing.type === 'strategy'
+          ? `sync: the ${rule.pricing.strategy} strategy from ${rule.pricing.base.territory} ${rule.pricing.base.amount}${rule.pricing.base.currency ? ` ${rule.pricing.base.currency}` : ''}`
+          : rule.pricing.type === 'percentOfCurrent'
           ? entry.pricedAgainst === 'planTargets'
             ? `sync: ${rule.pricing.percent}% of the base prices this plan sets (${dependsOn.length} base-price ops)`
             : `sync: ${rule.pricing.percent}% of current base prices`

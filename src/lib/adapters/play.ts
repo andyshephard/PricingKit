@@ -765,7 +765,8 @@ export class PlayAdapter implements PlatformAdapter {
     const products = await this.readRuleProducts(input.rules, input.states ? { states: input.states } : {});
     const projected = projectedPlayBases(products, input.base);
     const conversionRates = await this.conversionRates();
-    const snaps = await this.snapRules(playRuleTargets(input.rules.offers, products, projected, conversionRates));
+    const createdAt = input.createdAt ?? new Date().toISOString();
+    const snaps = await this.snapRules(playRuleTargets(input.rules.offers, products, projected, conversionRates, new Date(createdAt)));
     const needsPatch = input.rules.offers.some((r) => r.syncWithBase && products.some((p) => productKey(p.product) === productKey(r.product) && findPlayRuleOffer(r, p.offers).length === 1));
     const regionsVersion = needsPatch ? await this.fetchRegionsVersion() : undefined;
     if (needsPatch && !regionsVersion) {
@@ -780,7 +781,7 @@ export class PlayAdapter implements PlatformAdapter {
       ...(regionsVersion ? { regionsVersion } : {}),
       ...(input.base ? { base: input.base } : {}),
       ...(input.id ? { id: input.id } : {}),
-      createdAt: input.createdAt ?? new Date().toISOString(),
+      createdAt,
       ...(input.description ? { description: input.description } : {}),
     });
   }
