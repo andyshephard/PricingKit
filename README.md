@@ -68,7 +68,7 @@ npm run typecheck   # tsc --noEmit
 npm run lint        # ESLint
 ```
 
-CI runs all three on every pull request and every push to `main` and `v2`. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and testing conventions, and [CHANGELOG.md](CHANGELOG.md) (also at [/docs/changelog](https://pricing-kit.com/docs/changelog)) for behaviour changes.
+CI runs all three on every pull request and every push to `main`. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and testing conventions, and [CHANGELOG.md](CHANGELOG.md) (also at [/docs/changelog](https://pricing-kit.com/docs/changelog)) for behaviour changes.
 
 ## Tech stack
 

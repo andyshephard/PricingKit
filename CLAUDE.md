@@ -21,7 +21,7 @@ npm run deploy       # OpenNext build, deploy to Cloudflare Workers
 npx --no-install pricingkit --help  # CLI (src/cli, bin/pricingkit.mjs through tsx), from the repo only; only `apply` writes, with --confirm
 ```
 
-CI (`.github/workflows/ci.yml`) runs `npm ci`, `npm test`, `npm run typecheck` and `npm run lint` on Node 22 (`.nvmrc`) for every PR and every push to `main` and `v2`; Dependabot covers both branches. Run all three locally before committing.
+CI (`.github/workflows/ci.yml`) runs `npm ci`, `npm test`, `npm run typecheck` and `npm run lint` on Node 22 (`.nvmrc`) for every PR and every push to `main`. Work happens on ticket / feature branches merged into `main`. Run all three locally before committing.
 
 ## Architecture
 
