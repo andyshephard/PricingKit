@@ -115,6 +115,60 @@ pricingkit apply offers-plan.json --confirm <hash from diff>`}
       ),
     },
     {
+      id: 'pricing-by-strategy',
+      title: 'Pricing by strategy',
+      body: (
+        <>
+          <p>
+            Offers take the same strategies as base prices: <code>ppp</code>, <code>bigmac</code>, <code>netflix</code>, <code>direct</code> and{' '}
+            <code>custom</code>. Give the offer&apos;s price in one territory as <code>base</code>; every other territory is priced from it exactly as a
+            base-price spec&apos;s <code>strategy</code> target is (each territory&apos;s billing currency, your <code>exchangeRates</code>, then the
+            built-in fallback rates, then the store&apos;s own conversion), then snapped and checked by the offer rules above: an offer price that
+            isn&apos;t below the base price takes the highest price point (Google Play: the highest Play price) below it, with a warning.
+          </p>
+          <CodeBlock
+            example
+            lang="json"
+            code={`"pricing": {
+  "type": "strategy",
+  "strategy": "custom",
+  "base": { "territory": "US", "amount": "29.99" },
+  "multipliersFile": "offer-multipliers.csv",
+  "rounding": "nearest-99"
+}`}
+          />
+          <ul>
+            <li>
+              <code>base.amount</code> is in the same unit as the offer&apos;s own price: the total for the whole duration for a pay-up-front offer, the
+              price of one period for pay as you go.
+            </li>
+            <li>
+              <code>custom</code> takes <code>multipliers</code> (or, in the CLI, <code>multipliersFile</code>); a territory the table leaves out is
+              priced with its PPP multiplier relative to the base territory, and the plan lists it as a PPP fill. <code>pppStaleness</code>,{' '}
+              <code>exchangeRates</code> and <code>exchangeRatesAsOf</code> work as in a spec.
+            </li>
+            <li>
+              A territory no exchange rate covers (not yours, not the built-in table, not the store&apos;s conversion) isn&apos;t priced at a made-up rate: it is skipped with the reason. Sync from a rules file uses your rates and the built-in table only, and lists such a territory as a manual
+              action.
+            </li>
+            <li>
+              <code>rounding</code> (<code>none</code>, <code>nearest-99</code>, <code>round-up</code>) defaults to <code>none</code> on the App Store
+              and <code>nearest-99</code> on Google Play, as in a spec. <code>percentOfCurrent</code> and <code>fixed</code> pricing take{' '}
+              <code>rounding</code> too; without it they snap only, as before.
+            </li>
+            <li>
+              The plan records the reference data used (the index, PPP for fills, the exchange rates) in its data freshness, and its warnings say how
+              each offer was priced; <code>pricingkit diff</code> shows them.
+            </li>
+            <li>
+              Rules files take <code>strategy</code> pricing too (App Store and Google Play): each sync prices the offer from the strategy again and
+              checks it against the base prices the plan sets.
+            </li>
+          </ul>
+        </>
+      ),
+    },
+    {
       id: 'what-a-plan-can-do',
       title: 'What a plan can do',
       body: (
@@ -584,6 +638,7 @@ pricingkit plan --spec pricing.json --rules offer-rules.json --out plan.json # b
             rows={[
               [<code key="k">play.relativeDiscount</code>, 'Follows the base price by itself: listed as "follows base automatically"; patched only if the store’s fraction differs from the rule.'],
               [<code key="k">percentOfCurrent</code>, 'Fixed prices go out of step when a base price changes: re-derived against the new base prices (about one Play request per region) and patched.'],
+              [<code key="k">strategy</code>, 'Priced from the strategy again (made Play prices by Play’s own conversion, about one request per region), checked against the base prices, and patched when it differs.'],
               [
                 <>
                   <code>fixed</code>, <code>play.absoluteDiscount</code>
