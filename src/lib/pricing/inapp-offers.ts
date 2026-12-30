@@ -382,6 +382,9 @@ export function checkInAppOfferOpRules(op: InAppOfferOp, appPlatform: Platform):
   if (op.platform !== platform || product.platform !== platform || product.type !== 'inapp') {
     problems.push(`${where}: a ${inAppOfferKindLabel(op.target.offer.kind)} belongs to a ${play ? 'Google Play one-time product' : 'App Store in-app purchase'}`);
   }
+  if (play && product.platform === 'google' && product.type === 'inapp' && !product.purchaseOptionId) {
+    problems.push(`${where}: a Play one-time product offer names the purchase option it extends (product.purchaseOptionId)`);
+  }
   if (appPlatform !== platform) problems.push(`${where}: ${platform === 'google' ? 'Google Play' : 'App Store'} offer op in a change set for an ${appPlatform} app`);
   if (play && !PLAY_OFFER_ID_PATTERN.test(op.target.offer.key)) problems.push(`${where}: offer ID "${op.target.offer.key}" must be lower-case letters, digits and hyphens (at most 63)`);
   if (op.before) checkState(`${where} before`, op.before, op, problems);
