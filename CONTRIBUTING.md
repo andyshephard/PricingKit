@@ -113,6 +113,17 @@ Run a single file with `npm test -- src/lib/google-play/__tests__/currency.test.
 - Don't commit planning or design `.md` files (at the repo root or under `docs/`); put that in the PR description.
 - Report security issues privately as described in `SECURITY.md`, not in a public issue or PR.
 
+## Releases
+
+PricingKit uses [Semantic Versioning](https://semver.org/): patch for fixes, minor for new features, major for breaking changes (anything self-hosters, scripts calling the API, plan files or the CLI must adapt to).
+
+1. Move the `Unreleased` entries in `CHANGELOG.md` under `## [X.Y.Z] - YYYY-MM-DD`, and leave an empty `Unreleased` above it. Check every entry before tagging: no keys, tokens, IDs from real accounts, personal details or internal tracker links (the changelog is published at `/docs/changelog` and in the GitHub release).
+2. Set the same version in `package.json` (`npm pkg set version=X.Y.Z && npm install --package-lock-only`); `pricingkit --version` reads it.
+3. Commit (`chore(release): vX.Y.Z`) on `main` once CI passes, then tag it: `git tag -a vX.Y.Z -m "PricingKit vX.Y.Z"`.
+4. Push the commit and the tag, and create the GitHub release from the tag with that version's CHANGELOG section as its notes (upgrade notes first).
+
+Pushing to `main` deploys pricing-kit.com, so release from `main` only.
+
 ## License
 
 By contributing you agree that your contributions are licensed under the

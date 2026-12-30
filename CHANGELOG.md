@@ -2,9 +2,13 @@
 
 All notable user-visible changes to PricingKit are recorded here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-PricingKit has no tagged releases yet; everything below is on its way to `main`.
+PricingKit follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Each release is a `vX.Y.Z` tag with a GitHub release.
 
 ## [Unreleased]
+
+## [2.0.0] - 2026-12-30
+
+The first tagged release: store keys stay in the browser, a pricing core with plans, apply, resume and undo, offers on both stores, the `pricingkit` CLI and MCP server, and the `/docs` site. Read the upgrade notes first if you self-host.
 
 ### Upgrade notes for self-hosters
 
@@ -229,7 +233,7 @@ PricingKit has no tagged releases yet; everything below is on its way to `main`.
 - **Request bodies are capped**: 16 KB for app switching, 1 MB for everything else, checked against `Content-Length` and while reading.
 - **Don't run `npx pricingkit` outside a clone.** The README used to suggest it, MCP configuration included. PricingKit is not published to npm, so outside the clone `npx` would download whatever the registry holds under that name and run it with your store credentials. The docs now run the launcher by path (`node /path/to/pricingkit/bin/pricingkit.mjs`, or `command: node` with that path in an MCP client) or `npm exec --prefix <clone> --no-install pricingkit`; any remaining `npx` carries `--no-install`. If you configured an MCP client with `npx pricingkit mcp`, change it.
 - The CLI launcher turns off tsx's disk cache (`TSX_DISABLE_CACHE=1`, set before tsx loads). The cache is a shared temporary folder whose compiled files tsx trusts, so on a multi-user machine or shared CI runner another user could have planted code there.
-- Dependencies: Next.js 16.4.3 and `@opennextjs/cloudflare` 1.20.13 (the versions running in the Worker), `zod` 4.6.7 and `yaml` 2.9.1 (no longer pinned to the vulnerable 2.8.2); `wrangler` 4.153 for deploys (it ships a pre-release `miniflare` 5 for local preview); `@types/node` follows Node 22. The new `eslint-config-next` reports two React Compiler rules (`react-hooks/set-state-in-effect`, `react-hooks/immutability`) that existing components break; they are warnings for now.
+- Dependencies: Next.js 16, React 19.3 and `@opennextjs/cloudflare` 1.21 (the versions running in the Worker), Vitest 5, ESLint 10, `zod` 4.6.7 and `yaml` 2.9.1 (no longer pinned to the vulnerable 2.8.2); `wrangler` 4.153 for deploys (it ships a pre-release `miniflare` 5 for local preview); `@types/node` follows Node 22. The new `eslint-config-next` reports two React Compiler rules (`react-hooks/set-state-in-effect`, `react-hooks/immutability`) that existing components break; they are warnings for now.
 - CLI output files (plans, state snapshots, run logs) are always written to a new temporary file and renamed into place; a target that is a symbolic link, not a plain file, or has more than one hard link is refused. The MCP server refuses a `plan` call sent as a notification (no id), decodes UTF-8 split across reads, and `apply_command` says how many ops a resume log already records as done.
 
 - The CLI and MCP server cache Apple JWTs and Google access tokens per full credential (SHA-256 of the key, 50-entry LRU), so two keys that share a Key ID or client email never share a token.
