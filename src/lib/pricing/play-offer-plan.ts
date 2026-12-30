@@ -42,6 +42,8 @@ import {
   computePlayOfferIdempotencyKey,
   describePlayPhase,
   describePlayTargeting,
+  MAX_PLAY_OFFER_TAGS,
+  PLAY_OFFER_TAG_PATTERN,
   playDurationRatio,
   trimPercent,
   samePlayOfferContent,
@@ -116,6 +118,8 @@ export interface PlayPreviewRow {
   deviationRatio?: Decimal;
   /** Whether the base plan is open to new subscribers here (the offer follows it) */
   newSubscriberAvailability: boolean;
+  /** Edits of a multi-phase offer: the 1-based phase the row prices */
+  phase?: number;
   flags: PlayFlag[];
   ok: boolean;
 }
@@ -829,18 +833,69 @@ function planPlayOne(input: PlayOfferPlanInput, now: number): { entry: OfferPlan
     },
     spec
   );
+  return planExistingPlayOffer({
+    entry,
+    product,
+    current,
+    merged,
+    rows,
+    priced: ok.map((r) => r.region),
+    regionsVersion,
+    base,
+    allowTagRemoval: spec.play?.allowTagRemoval === true,
+    wantState: target.state,
+    skipped,
+    now,
+    hints: {
+      tagRemoval: (removed) =>
+        `The spec leaves out tag${removed.length > 1 ? 's' : ''} ${removed.join(', ')} that the Play offer "${spec.id}" has. Tags tell the app how to treat the offer (e.g. whether a paywall may show it), so PricingKit doesn't drop them silently: add them to the spec's tags, or set play.allowTagRemoval: true to remove them.`,
+      currencyFix: (regions) =>
+        `Include ${regions.join(', ')} in this spec's territories so the offer gets a price in the new currency (converted from the base price), or re-price the base plan in it first (pricingkit plan).`,
+    },
+  });
+}
+
+interface ExistingPlayOfferChange {
+  entry: OfferPlanEntry;
+  product: ProductRef;
+  current: PlayOfferState;
+  /** The offer as the plan leaves it */
+  merged: PlayOfferState;
+  rows: PlayPreviewRow[];
+  /** Regions the plan priced (listed as already at target when nothing changes) */
+  priced: string[];
+  regionsVersion: string;
+  base: ProductPriceState;
+  allowTagRemoval: boolean;
+  /** The state a spec asks for: an offer already matching it is activated when that is ACTIVE. Absent (web edits): never activated here. */
+  wantState?: PlayOfferState['state'];
+  skipped: PlanSkip[];
+  now: number;
+  /** How the caller lets a tag go / gives a moved region its new currency (spec or web wording) */
+  hints: { tagRemoval: (removed: string[]) => string; currencyFix: (regions: string[]) => string };
+}
+
+/**
+ * The second half of planning a change to an existing Play offer, shared by
+ * spec plans and web edits: preview, start/end time checks, tag removal
+ * consent, region currencies, then an updateOffer / updateOfferPrices op (or
+ * activateOffer, or nothing).
+ */
+function planExistingPlayOffer(x: ExistingPlayOfferChange): { entry: OfferPlanEntry; op?: Omit<PlayOfferOp, 'id'>; skipped: PlanSkip[]; warnings: string[] } {
+  const { entry, product, current, merged, rows, regionsVersion, base, skipped, now } = x;
+  const key = current.key;
+  const refuse = (code: OfferRefusalCode, message: string) => {
+    entry.refusals.push({ code, message });
+    entry.action = 'refused';
+    return { entry, skipped, warnings: entry.warnings };
+  };
   entry.play = previewOf(merged, rows, regionsVersion, current);
   const timesProblem = playOfferTimesProblem(merged, current, now);
-  if (timesProblem) return refuse('INVALID_SCHEDULE', `The Play offer "${spec.id}": ${timesProblem}`);
+  if (timesProblem) return refuse('INVALID_SCHEDULE', `The Play offer "${key}": ${timesProblem}`);
   for (const line of entry.play.timeChanges) entry.warnings.push(line);
   const stale = playOfferCurrencyMismatches(merged, base);
   const { added, removed } = entry.play.tagChanges;
-  if (removed.length > 0 && !spec.play?.allowTagRemoval) {
-    return refuse(
-      'TAG_REMOVAL',
-      `The spec leaves out tag${removed.length > 1 ? 's' : ''} ${removed.join(', ')} that the Play offer "${spec.id}" has. Tags tell the app how to treat the offer (e.g. whether a paywall may show it), so PricingKit doesn't drop them silently: add them to the spec's tags, or set play.allowTagRemoval: true to remove them.`
-    );
-  }
+  if (removed.length > 0 && !x.allowTagRemoval) return refuse('TAG_REMOVAL', x.hints.tagRemoval(removed));
   for (const tag of removed) entry.warnings.push(`removes tag ${tag}`);
   for (const tag of added) entry.warnings.push(`adds tag ${tag}`);
   if (entry.play.eligibilityChange) entry.warnings.push(`eligibility ${entry.play.eligibilityChange.from} → ${entry.play.eligibilityChange.to}`);
@@ -848,15 +903,15 @@ function planPlayOne(input: PlayOfferPlanInput, now: number): { entry: OfferPlan
     if (stale.length > 0) {
       entry.warnings.push(`${describePlayOfferCurrencyMismatches(stale)}. Google Play bills these regions in a new currency now; any later change to this offer's prices needs a price in it there first.`);
     }
-    if (target.state === 'ACTIVE' && current.state !== 'ACTIVE') {
+    if (x.wantState === 'ACTIVE' && current.state !== 'ACTIVE') {
       entry.action = 'activate';
       entry.play.state = 'ACTIVE';
       entry.warnings.push(`The offer already matches the spec; the plan activates it (it is ${current.state}).`);
       return { entry, op: makePlayOp('activateOffer', product, current, { ...current, state: 'ACTIVE' }, undefined), skipped, warnings: entry.warnings };
     }
-    if (target.state === 'DRAFT' && current.state !== 'DRAFT') entry.warnings.push(`The spec asks for a draft, but the offer is ${current.state}; a Play offer can't return to draft.`);
+    if (x.wantState === 'DRAFT' && current.state !== 'DRAFT') entry.warnings.push(`The spec asks for a draft, but the offer is ${current.state}; a Play offer can't return to draft.`);
     entry.action = 'none';
-    for (const r of ok) skipped.push({ product, territory: r.region, offerKey: spec.id, reason: 'ALREADY_AT_TARGET' });
+    for (const region of x.priced) skipped.push({ product, territory: region, offerKey: key, reason: 'ALREADY_AT_TARGET' });
     return { entry, skipped, warnings: entry.warnings };
   }
   // A patch sends every region of the offer: one kept in a currency Play no longer bills it in fails the whole patch
@@ -864,11 +919,11 @@ function planPlayOne(input: PlayOfferPlanInput, now: number): { entry: OfferPlan
     const regions = [...new Set(stale.map((m) => m.region))];
     return refuse(
       'REGION_CURRENCY_CHANGED',
-      `Google Play bills ${regions.join(', ')} in a new currency now, and the Play offer "${spec.id}" still prices ${regions.length > 1 ? 'them' : 'it'} in the old one: ${describePlayOfferCurrencyMismatches(stale)}. A change sends the whole offer, so Play would refuse it. Include ${regions.join(', ')} in this spec's territories so the offer gets a price in the new currency (converted from the base price), or re-price the base plan in it first (pricingkit plan).`
+      `Google Play bills ${regions.join(', ')} in a new currency now, and the Play offer "${key}" still prices ${regions.length > 1 ? 'them' : 'it'} in the old one: ${describePlayOfferCurrencyMismatches(stale)}. A change sends the whole offer, so Play would refuse it. ${x.hints.currencyFix(regions)}`
     );
   }
   const timesChange = !samePlayOfferWindow(current, merged);
-  const eligibilityOrTags = !sameTargeting(current.targeting, targeting) || added.length > 0 || removed.length > 0;
+  const eligibilityOrTags = !sameTargeting(current.targeting, merged.targeting) || added.length > 0 || removed.length > 0;
   const pricesOnly = !eligibilityOrTags && !timesChange;
   if (timesChange) {
     entry.warnings.push("Changing an existing offer's start or end time: whether Play accepts this (on an active offer, or a start time in the past) is not confirmed; Play's refusal is shown if it doesn't.");
@@ -876,7 +931,7 @@ function planPlayOne(input: PlayOfferPlanInput, now: number): { entry: OfferPlan
   if (eligibilityOrTags) {
     entry.warnings.push("Changing an existing offer's eligibility or tags: whether Play accepts this for an active offer is not confirmed; Play's refusal is shown if it doesn't.");
   }
-  if (target.state === 'ACTIVE' && current.state !== 'ACTIVE') entry.warnings.push(`The offer is ${current.state}; this plan changes it but doesn't activate it. Apply, then plan again to activate it.`);
+  if (x.wantState === 'ACTIVE' && current.state !== 'ACTIVE') entry.warnings.push(`The offer is ${current.state}; this plan changes it but doesn't activate it. Apply, then plan again to activate it.`);
   entry.action = pricesOnly ? 'updatePrices' : 'update';
   entry.play.changes = priceChanges(current, merged);
   return { entry, op: makePlayOp(pricesOnly ? 'updateOfferPrices' : 'updateOffer', product, current, merged, regionsVersion), skipped, warnings: entry.warnings };
@@ -1025,4 +1080,239 @@ export function planPlayOfferLifecycle(input: PlayOfferLifecycleInput): OfferPla
     warnings.map((message) => ({ index: 0, message })),
     'offer'
   );
+}
+
+// ---------------------------------------------------------------------------
+// Editing an existing offer (the web app's Edit): per-phase prices, regions
+// added from the base plan, tags, eligibility, start and end time
+
+/** One phase's new pricing in an edit, or `keep` (its regions keep their prices) */
+export type PlayPhaseEdit = PlayPhasePricing | { type: 'keep' };
+
+export interface PlayOfferEdit {
+  /** The offer's offerId */
+  key: string;
+  /** One entry per phase of the offer, in order; absent = every phase keeps its prices */
+  phases?: PlayPhaseEdit[];
+  /** Regions of the base plan to add to the offer (every phase must price them) */
+  addRegions?: string[];
+  /** The offer's tags after the edit; absent = keep */
+  tags?: string[];
+  /** The offer's eligibility after the edit; absent = keep */
+  targeting?: PlayTargeting;
+  /** Absent = keep, null = clear, a timestamp = set (RFC 3339) */
+  startTime?: string | null;
+  endTime?: string | null;
+  /** Consent to remove tags the offer has and `tags` leaves out (otherwise TAG_REMOVAL) */
+  allowTagRemoval?: boolean;
+}
+
+export interface PlayOfferEditInput {
+  app: AppRef;
+  product: ProductRef;
+  /** The base plan's billing period (ISO 8601) */
+  billingPeriod: string;
+  base: ProductPriceState;
+  /** The base plan's offers as read */
+  existing: StoreOffer[];
+  edit: PlayOfferEdit;
+  /** percentOfCurrent phases: Play's prices for the exact targets (playOfferEditTargets), by phase index */
+  snapped?: Array<PlayDerivationInput['snapped'] | undefined>;
+  /** regionsVersion.version for the patch (Play's current one) */
+  regionsVersion?: string;
+  deviationThreshold?: Decimal;
+  conversionRates?: ConversionRates[];
+  createdAt?: string;
+  id?: string;
+}
+
+/** The regions a phase edit prices: a fixed price or amount off names its own; any other rule covers the offer's regions and the added ones */
+export function playPhaseEditRegions(offer: PlayOfferState, rule: PlayPhaseEdit, addRegions: string[] = []): string[] {
+  if (rule.type === 'keep') return [];
+  if (rule.type === 'fixed') return Object.keys(rule.prices).sort();
+  if (rule.type === 'play.absoluteDiscount') return Object.keys(rule.amounts).sort();
+  return [...new Set([...Object.keys(offer.regions), ...addRegions])].sort();
+}
+
+/** A phase whose every region is free (a free trial): it stays free, and only a free rule can price it */
+function freePhase(phase: PlayOfferState['phases'][number]): boolean {
+  const configs = Object.values(phase.regions);
+  return configs.length > 0 && configs.every((c) => c.type === 'free');
+}
+
+/**
+ * percentOfCurrent phases of an edit: each region's exact target, by phase
+ * index (undefined for other phases), for the adapter to price with Play's
+ * conversion and pass back as `snapped`.
+ */
+export function playOfferEditTargets(
+  offer: PlayOfferState,
+  edit: PlayOfferEdit,
+  billingPeriod: string,
+  base: ProductPriceState,
+  conversionRates?: ConversionRates[]
+): Array<Record<string, { currency: string; amount: Decimal }> | undefined> {
+  return offer.phases.map((phase, i) => {
+    const rule = edit.phases?.[i];
+    if (!rule || rule.type !== 'percentOfCurrent') return undefined;
+    const territories = playPhaseEditRegions(offer, rule, edit.addRegions);
+    return playPercentTargets({ pricing: rule, phase, billingPeriod, base, territories, ...(conversionRates ? { conversionRates } : {}) });
+  });
+}
+
+/**
+ * Plan an edit of one existing Play offer into a one-op ChangeSet
+ * (updateOffer, or updateOfferPrices when only prices change), or a plan with
+ * no op and the entry saying why (refusals) or that nothing changes. The
+ * offer's phase terms (how many phases, their durations and recurrences)
+ * never change (TERMS_IMMUTABLE); regions are only added, never removed.
+ * A region a rule can't price keeps its price (an added one isn't added) and
+ * is listed in `skipped` with the reason; every other region is priced, with
+ * warnings, never skipped (board decisions 2026-12-14, PRI-227).
+ */
+export function planPlayOfferEdit(input: PlayOfferEditInput): OfferPlan {
+  const { edit, product, base } = input;
+  const now = Date.parse(input.createdAt ?? new Date().toISOString());
+  const entry: OfferPlanEntry = { product, kind: 'play.offer', specId: edit.key, key: edit.key, action: 'refused', changes: [], refusals: [], warnings: [] };
+  const skipped: PlanSkip[] = [];
+  const finish = (op?: Omit<PlayOfferOp, 'id'>) => {
+    if (op) entry.opId = 'op-0001';
+    return finishPlan(
+      { app: input.app, id: input.id ?? `offer-edit-${(input.createdAt ?? new Date(now).toISOString()).replace(/[^0-9]/g, '').slice(0, 14)}`, createdAt: input.createdAt ?? new Date(now).toISOString() },
+      op ? [op] : [],
+      [entry],
+      skipped,
+      op ? entry.warnings.map((message) => ({ index: 0, message })) : [],
+      'offer'
+    );
+  };
+  const refuse = (code: OfferRefusalCode, message: string) => {
+    entry.refusals.push({ code, message });
+    entry.action = 'refused';
+    return finish();
+  };
+
+  if (product.platform !== 'google' || product.type !== 'subscription') return refuse('UNSUPPORTED_PRICING', 'A Play offer belongs to a Google Play base plan (subscription productId + basePlanId)');
+  const matches = input.existing.filter((o) => o.kind === 'play.offer' && o.key === edit.key);
+  if (matches.length !== 1) return refuse(matches.length ? 'AMBIGUOUS_OFFER' : 'OFFER_UNREADABLE', matches.length ? `${matches.length} offers on this base plan have the ID "${edit.key}"` : `No Play offer "${edit.key}" on this base plan`);
+  const offer = matches[0];
+  const current = offer.play?.offer;
+  const unreadable = storeOfferProblems(offer);
+  if (!current || unreadable.length > 0) {
+    return refuse('OFFER_UNREADABLE', `The Play offer "${edit.key}" can't be read unambiguously (${unreadable.slice(0, 3).join('; ') || 'no offer details'}), so PricingKit doesn't change it`);
+  }
+  if (!input.regionsVersion) return refuse('MISSING_SETTINGS', 'Play reported no regions version, which an offer change needs; nothing was planned');
+  const rules = edit.phases ?? current.phases.map((): PlayPhaseEdit => ({ type: 'keep' }));
+  if (rules.length !== current.phases.length) {
+    return refuse('TERMS_IMMUTABLE', `The Play offer "${edit.key}" has ${current.phases.length} phase${current.phases.length > 1 ? 's' : ''}; an edit prices each of them and can't add or remove one (create a new offer for other phases)`);
+  }
+  const tags = edit.tags ? [...new Set(edit.tags)].sort() : current.tags;
+  if (tags.length > MAX_PLAY_OFFER_TAGS) return refuse('MISSING_SETTINGS', `Play allows at most ${MAX_PLAY_OFFER_TAGS} offer tags`);
+  const badTag = tags.find((t) => !PLAY_OFFER_TAG_PATTERN.test(t));
+  if (badTag !== undefined) return refuse('MISSING_SETTINGS', `tag "${badTag}": starts with a lower-case letter; lower-case letters, digits and hyphens only, at most 20 characters`);
+
+  const addRegions = [...new Set(edit.addRegions ?? [])].sort();
+  for (const region of addRegions) {
+    if (region in current.regions) return refuse('MISSING_SETTINGS', `${region} is already a region of the offer`);
+    if (!(region in base.territories)) return refuse('MISSING_SETTINGS', `${region} is not a region of the base plan, so the offer can't be offered there`);
+  }
+  const allowed = new Set([...Object.keys(current.regions), ...addRegions]);
+  const rows: PlayPreviewRow[] = [];
+  const configs: Array<Record<string, PlayPhaseRegionPrice>> = current.phases.map(() => ({}));
+  const notAdded = new Map<string, string>();
+  for (let i = 0; i < current.phases.length; i++) {
+    const phase = current.phases[i];
+    const rule = rules[i];
+    const label = `Phase ${i + 1} (${describePlayPhase(phase)})`;
+    const covers = playPhaseEditRegions(current, rule, addRegions);
+    const missing = addRegions.filter((r) => !covers.includes(r));
+    if (missing.length) {
+      return refuse('NO_PRICES', `${label} ${rule.type === 'keep' ? 'keeps its prices, so it has' : 'gives'} no price for the added region${missing.length > 1 ? 's' : ''} ${missing.join(', ')}: every phase needs one`);
+    }
+    if (rule.type === 'keep') continue;
+    const outside = covers.filter((r) => !allowed.has(r));
+    if (outside.length) return refuse('MISSING_SETTINGS', `${label} prices ${outside.join(', ')}, which ${outside.length > 1 ? "aren't regions" : "isn't a region"} of the offer (add ${outside.length > 1 ? 'them' : 'it'} to the offer first)`);
+    if (freePhase(phase) !== (rule.type === 'free')) {
+      return refuse('UNSUPPORTED_PRICING', freePhase(phase) ? `${label} is free (a free trial) and stays free; only its regions can be added` : `${label} is priced; making it free changes the offer's terms (create a new offer with a free trial)`);
+    }
+    const problem = playPricingProblem(rule, phase, input.billingPeriod);
+    if (problem) return refuse('UNSUPPORTED_PRICING', `${label}: ${problem}`);
+    const phaseRows = derivePlayPhasePrices({
+      pricing: rule,
+      phase,
+      billingPeriod: input.billingPeriod,
+      base,
+      territories: covers,
+      ...(input.snapped?.[i] ? { snapped: input.snapped[i] } : {}),
+      ...(input.deviationThreshold ? { deviationThreshold: input.deviationThreshold } : {}),
+      ...(input.conversionRates ? { conversionRates: input.conversionRates } : {}),
+    });
+    for (const row of phaseRows) {
+      row.phase = i + 1;
+      rows.push(row);
+      const prefix = current.phases.length > 1 ? `${row.region} (phase ${i + 1})` : row.region;
+      for (const f of row.flags) if (f.severity === 'warning') entry.warnings.push(`${prefix}: ${f.message}`);
+      if (row.ok) {
+        configs[i][row.region] = row.config!;
+      } else {
+        const detail = row.flags.filter((f) => f.severity === 'error').map((f) => f.message).join('; ');
+        skipped.push({ product, territory: row.region, offerKey: edit.key, reason: skipReason(row), detail });
+        if (addRegions.includes(row.region)) notAdded.set(row.region, `phase ${i + 1}: ${detail}`);
+        else entry.warnings.push(`${prefix}: keeps its current price; ${detail}`);
+      }
+    }
+    if (rule.type === 'percentOfCurrent') {
+      entry.warnings.push(`${label}: Play has no price ladder; each target is made a valid price with Play's own price conversion (convertRegionPrices).`);
+    }
+    if (rule.type === 'play.relativeDiscount' && compareDecimal(normalizeDecimal(rule.fraction), '0.5') !== 0) {
+      entry.warnings.push(
+        `${label}: relativeDiscount ${normalizeDecimal(rule.fraction)} is sent as the share taken off (${trimPercent(rule.fraction)}% off), as the Android Publisher reference describes it. Not yet confirmed on a test app: check the offer price in Play Console after applying.`
+      );
+    }
+    if (rule.type === 'play.absoluteDiscount' || rule.type === 'play.relativeDiscount') {
+      entry.warnings.push(`${label}: Play works out discounted prices itself; the offer prices shown are estimates (rounded to the currency unit).`);
+    }
+  }
+  for (const [region, why] of notAdded) entry.warnings.push(`${region}: not added to the offer, as no price could be set (${why})`);
+  const added = addRegions.filter((r) => !notAdded.has(r));
+  const availability = Object.fromEntries(added.map((r) => [r, { newSubscriberAvailability: base.territories[r]?.availability !== 'NO_NEW_SUBSCRIBERS' }]));
+  const closed = added.filter((r) => !availability[r].newSubscriberAvailability);
+  if (closed.length) entry.warnings.push(`${closed.join(', ')}: the base plan is closed to new subscribers there, so the offer is too (it follows the base plan)`);
+  const merged: PlayOfferState = withPlayOfferTimes(
+    {
+      ...current,
+      phases: current.phases.map((p, i) => ({
+        ...p,
+        regions: { ...p.regions, ...Object.fromEntries(Object.entries(configs[i]).filter(([r]) => !notAdded.has(r))) },
+      })),
+      targeting: edit.targeting ?? current.targeting,
+      tags,
+      regions: { ...availability, ...current.regions },
+    },
+    edit
+  );
+  const result = planExistingPlayOffer({
+    entry,
+    product,
+    current,
+    merged,
+    rows,
+    priced: [...new Set(rows.filter((r) => r.ok).map((r) => r.region))],
+    regionsVersion: input.regionsVersion,
+    base,
+    allowTagRemoval: edit.allowTagRemoval === true,
+    skipped,
+    now,
+    hints: {
+      tagRemoval: (removed) =>
+        `This edit removes tag${removed.length > 1 ? 's' : ''} ${removed.join(', ')} from the Play offer "${edit.key}". Tags tell the app how to treat the offer (e.g. whether a paywall may show it), so PricingKit doesn't drop them silently: confirm removing ${removed.length > 1 ? 'them' : 'it'} (allowTagRemoval), or keep ${removed.length > 1 ? 'them' : 'it'}.`,
+      currencyFix: (regions) =>
+        `Re-price ${regions.join(', ')} in this edit (a rule for every phase that has an old-currency price there), so the offer gets a price in the new currency (converted from the base price), or re-price the base plan in it first.`,
+    },
+  });
+  if (result.op && rows.length === 0 && result.op.kind === 'updateOffer') {
+    // Only tags, eligibility or times change: say so, since the preview has no price rows
+    entry.warnings.push('No prices change; every region keeps its offer price.');
+  }
+  return finish(result.op);
 }
