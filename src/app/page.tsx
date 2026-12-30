@@ -4,7 +4,7 @@ import { SiteHeader, pillPrimary, pillSecondary } from '@/components/site/site-h
 import { SiteFooter } from '@/components/site/site-footer';
 import { OpenAppLink } from '@/components/site/open-app-link';
 import { ExamplePriceTable } from '@/components/landing/example-price-table';
-import { ROUTES, SITE_DESCRIPTION, SUPPORT_URL } from '@/config/site';
+import { DOC_LINKS, ROUTES, SITE_DESCRIPTION, SUPPORT_URL } from '@/config/site';
 import { cn } from '@/lib/utils';
 
 export const metadata: Metadata = {
@@ -36,6 +36,23 @@ const FEATURES = [
   {
     title: 'Your keys stay yours',
     body: "Your key stays in your browser; PricingKit's server only receives short-lived access tokens. Run PricingKit yourself if you prefer.",
+  },
+] as const;
+
+const ACCESS = [
+  {
+    title: 'CLI',
+    body: 'Export prices, plan changes from a spec or rules file, review the diff, then apply with the plan hash. Covers both stores and several apps at once.',
+    command: 'pricingkit plan --spec pricing.yaml',
+    href: DOC_LINKS.cliInstall,
+    linkText: 'Set up the CLI',
+  },
+  {
+    title: 'MCP server',
+    body: 'Let an AI agent read prices and write plans over the Model Context Protocol. It never applies anything: you review the plan and apply it yourself.',
+    command: 'pricingkit mcp',
+    href: DOC_LINKS.agents,
+    linkText: 'Set up the MCP server',
   },
 ] as const;
 
@@ -100,6 +117,32 @@ export default function Home() {
               <p className="text-base leading-relaxed text-soft">{f.body}</p>
             </div>
           ))}
+        </section>
+
+        <section aria-labelledby="cli-heading" className="border-t">
+          <div className="mx-auto max-w-[1200px] px-4 py-16 sm:px-8 sm:py-[88px]">
+            <h2 id="cli-heading" className="text-center text-[30px] font-bold tracking-[-0.02em] sm:text-[38px]">
+              Command line and agents
+            </h2>
+            <p className="mx-auto mt-3 max-w-[640px] text-center text-base leading-relaxed text-soft">
+              Run PricingKit from a clone of the repository, with your store credentials in environment variables.
+            </p>
+            <div className="mt-12 grid gap-6 md:grid-cols-2">
+              {ACCESS.map((a) => (
+                <div key={a.title} className="flex min-w-0 flex-col rounded-2xl border bg-card p-6 sm:p-8">
+                  <h3 className="mb-2.5 text-[22px] font-bold">{a.title}</h3>
+                  <p className="text-base leading-relaxed text-soft">{a.body}</p>
+                  <code className="mt-5 block overflow-x-auto rounded-lg bg-muted px-4 py-3 font-mono text-sm">{a.command}</code>
+                  <Link
+                    href={a.href}
+                    className="mt-5 self-start font-semibold text-link underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  >
+                    {a.linkText}
+                  </Link>
+                </div>
+              ))}
+            </div>
+          </div>
         </section>
 
         <section aria-labelledby="support-heading" className="border-t bg-header">
