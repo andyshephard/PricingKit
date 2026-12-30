@@ -1,0 +1,79 @@
+// The web app's Google Play one-time product offer routes (PRI-253) against
+// the stateful fake (googlePlayFetch mocked): list, plan (reads only), apply
+// with the reviewed hash, and every refusal before a write.
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { NextRequest } from 'next/server';
+
+vi.mock('@/lib/google-play/client', async (importOriginal) => ({ ...(await importOriginal<object>()), googlePlayFetch: vi.fn() }));
+
+import { googlePlayFetch } from '@/lib/google-play/client';
+import { googleHeaders } from '@/app/api/__tests__/helpers';
+import { discountedOfferResource, FakePlayOneTimeOffers, OT_PKG, OT_PRODUCT } from '@/lib/adapters/__tests__/fake-play-one-time-offers';
+import { GET as list } from '../route';
+import { POST as plan } from '../plan/route';
+import { POST as apply } from '../apply/route';
+
+const fetchMock = vi.mocked(googlePlayFetch);
+let store: FakePlayOneTimeOffers;
+
+beforeEach(() => {
+  store = new FakePlayOneTimeOffers();
+  fetchMock.mockReset();
+  fetchMock.mockImplementation(store.handle as never);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+
+const url = (path: string) => `http://localhost/api/products/${OT_PRODUCT}/offers${path}`;
+const ctx = { params: Promise.resolve({ sku: OT_PRODUCT }) };
+
+function post(handler: typeof plan, path: string, body: unknown, headers: Record<string, string> = googleHeaders(OT_PKG)) {
+  return handler(new NextRequest(url(path), { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body) }), ctx);
+}
+
+const create = { action: 'create', id: 'spring', pricing: { type: 'percentOfCurrent', percent: '75' } };
+
+describe('/api/products/[sku]/offers', () => {
+  it('lists the offers of the first purchase option', async () => {
+    store.seed(discountedOfferResource());
+    const response = await list(new NextRequest(url(''), { headers: googleHeaders(OT_PKG) }), ctx);
+    expect(response.status).toBe(200);
+    const json = await response.json();
+    expect(json.purchaseOptionId).toBe('buy');
+    expect(json.offers[0]).toMatchObject({ kind: 'play.oneTimeOffer', key: 'winter-sale' });
+  });
+
+  it('plans a create (reads only), then applies it with the hash; the wrong hash sends nothing', async () => {
+    const planned = await post(plan, '/plan', create);
+    expect(planned.status).toBe(200);
+    const { changeSet, hash, entry } = await planned.json();
+    expect(entry).toMatchObject({ action: 'create', refusals: [] });
+    expect(changeSet.ops[0].after.regions.US.price).toEqual({ type: 'absoluteDiscount', currency: 'USD', amount: '1.25' });
+    expect(store.writes()).toEqual([]);
+
+    const wrong = await post(apply, '/apply', { changeSet, confirm: '0'.repeat(32) });
+    expect(wrong.status).toBe(409);
+    expect(store.writes()).toEqual([]);
+
+    const applied = await post(apply, '/apply', { changeSet, confirm: hash });
+    expect(applied.status).toBe(200);
+    expect((await applied.json()).run.status).toBe('completed');
+    expect(store.offers.get('spring')?.state).toBe('ACTIVE');
+  });
+
+  it('plans activate/deactivate; refuses a delete, another product, another app and bad input', async () => {
+    store.seed(discountedOfferResource());
+    const off = await post(plan, '/plan', { action: 'deactivate', offer: 'winter-sale' });
+    const { changeSet, hash } = await off.json();
+    expect(changeSet.ops[0].kind).toBe('deactivateOffer');
+    expect((await post(plan, '/plan', { action: 'delete', offer: 'winter-sale' })).status).toBe(400);
+    expect((await post(plan, '/plan', { ...create, pricing: { type: 'free' } })).status).toBe(400);
+    expect((await post(plan, '/plan', { ...create, id: 'Not Valid' })).status).toBe(400);
+
+    const asDelete = { ...changeSet, ops: [{ ...changeSet.ops[0], kind: 'deleteOffer', after: null }] };
+    expect((await post(apply, '/apply', { changeSet: asDelete, confirm: hash })).status).toBe(400);
+    const otherProduct = { ...changeSet, ops: [{ ...changeSet.ops[0], target: { ...changeSet.ops[0].target, product: { ...changeSet.ops[0].target.product, productId: 'gems' } } }] };
+    expect((await post(apply, '/apply', { changeSet: otherProduct, confirm: hash })).status).toBe(400);
+    expect((await post(apply, '/apply', { changeSet, confirm: hash }, googleHeaders('com.other.app'))).status).toBe(409);
+    expect(store.writes()).toEqual([]);
+  });
+});
