@@ -23,7 +23,7 @@ export interface PhaseForm {
   percent: string;
   /** relativeDiscount: percent taken off */
   percentOff: string;
-  /** fixed: per-region offer prices; absoluteDiscount: per-region amounts off. Empty = the region keeps its price. */
+  /** fixed: per-region offer prices; absoluteDiscount: per-region amounts off. Starts empty; empty = the region keeps its price. */
   amounts: Record<string, string>;
 }
 
@@ -104,11 +104,13 @@ function targetingForm(t: PlayTargeting): TargetingForm {
 /** The form an offer's Edit starts from: every phase kept, its tags, eligibility and times as they are */
 export function initialEditForm(offer: PlayOfferState): PlayOfferEditForm {
   return {
-    phases: offer.phases.map((phase) => ({
+    phases: offer.phases.map(() => ({
       type: 'keep',
       percent: '50',
       percentOff: '50',
-      amounts: Object.fromEntries(Object.entries(phase.regions).flatMap(([r, c]) => (c.type === 'price' || c.type === 'absoluteDiscount' ? [[r, c.amount]] : []))),
+      // Empty: a region's current config (a price, an amount off, perhaps in a currency Play no longer bills it in) is shown
+      // beside the field, never prefilled, so a changed pricing type can't send it as the other kind (PRI-254 review)
+      amounts: {},
     })),
     addRegions: '',
     tags: offer.tags.join(', '),

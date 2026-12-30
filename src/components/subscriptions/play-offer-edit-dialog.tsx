@@ -103,7 +103,7 @@ function PhaseFields({
               <TableRow>
                 <TableHead className="w-16">Region</TableHead>
                 <TableHead>Now</TableHead>
-                <TableHead>{form.type === 'fixed' ? 'Offer price' : 'Amount off'} (in the region&apos;s currency; empty keeps it)</TableHead>
+                <TableHead>{form.type === 'fixed' ? 'Offer price' : 'Amount off'} (in the region&apos;s billing currency; empty keeps the current one)</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>

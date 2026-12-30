@@ -205,7 +205,7 @@ export const googlePlayOffers: DocPage = {
             <li>
               <strong>Prices, phase by phase:</strong> keep them, a percent of the base price over the phase (made a valid price with Play&apos;s own
               price conversion), a fixed price per region, a percent off (Play&apos;s relative discount), or an amount off per region. A free phase (a
-              free trial) stays free. In a per-region table, an empty field keeps that region&apos;s price.
+              free trial) stays free. A per-region table starts empty and shows each region&apos;s current price beside its field; type a value only where it should change (in the region&apos;s billing currency), and an empty field keeps that region&apos;s price.
             </li>
             <li>
               <strong>Regions:</strong> add regions of the base plan the offer doesn&apos;t have yet; every phase needs a price for them. Regions are

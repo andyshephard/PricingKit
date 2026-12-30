@@ -68,15 +68,55 @@ describe('Play offer edit form', () => {
     expect(built).not.toHaveProperty('request.startTime');
   });
 
-  it('prefills per-region amounts, leaves empty ones out and refuses bad ones', () => {
+  it('starts per-region tables empty, sends only what is typed, and refuses bad amounts', () => {
     const offer = state(twoPhase);
     const form = initialEditForm(offer);
-    expect(form.phases[1].amounts).toEqual({ US: '2.99', GB: '1' });
+    expect(form.phases.map((p) => p.amounts)).toEqual([{}, {}]);
     expect(phaseRuleTypes(offer.phases[0])).toEqual(['keep', 'free']);
     form.phases[1] = { ...form.phases[1], type: 'fixed', amounts: { US: '1.99', GB: '' } };
     expect(editRequest(offer, 'annual', form)).toMatchObject({ request: { phases: [{ type: 'keep' }, { type: 'fixed', prices: { US: '1.99' } }] } });
     form.phases[1].amounts.US = 'abc';
     expect(editRequest(offer, 'annual', form)).toEqual({ error: 'Phase 2: US: "abc" is not an amount such as 4.99' });
+  });
+
+  it('never sends an amount off as an offer price when the pricing type changes (PRI-254 review)', () => {
+    const offer = {
+      kind: 'play.offer',
+      key: 'two-off',
+      state: 'ACTIVE',
+      phases: [
+        {
+          duration: 'P1M',
+          recurrenceCount: 3,
+          regions: { GB: { type: 'absoluteDiscount', currency: 'GBP', amount: '2.00' }, US: { type: 'absoluteDiscount', currency: 'USD', amount: '2.00' } },
+        },
+      ],
+      targeting: { type: 'developerDetermined' },
+      tags: [],
+      regions: { GB: { newSubscriberAvailability: true }, US: { newSubscriberAvailability: true } },
+    } as unknown as PlayOfferState;
+    const form = initialEditForm(offer);
+    form.phases[0] = { ...form.phases[0], type: 'fixed', amounts: { ...form.phases[0].amounts, GB: '3.99' } };
+    const built = editRequest(offer, 'monthly', form) as { request: { phases: Array<{ prices?: Record<string, string> }> } };
+    expect(built.request.phases[0].prices).toEqual({ GB: '3.99' });
+    // And the other way: a price is never sent as an amount off
+    const priced = state(twoPhase);
+    const other = initialEditForm(priced);
+    other.phases[1] = { ...other.phases[1], type: 'play.absoluteDiscount', amounts: { ...other.phases[1].amounts, GB: '0.50' } };
+    expect(editRequest(priced, 'annual', other)).toMatchObject({ request: { phases: [{ type: 'keep' }, { type: 'play.absoluteDiscount', amounts: { GB: '0.5' } }] } });
+  });
+
+  it('never re-sends an old-currency price for a region Play moved to a new currency', () => {
+    const base = state(retention);
+    const offer: PlayOfferState = {
+      ...base,
+      phases: [{ ...base.phases[0], regions: { ...base.phases[0].regions, AR: { type: 'price', currency: 'ARS', amount: '9999' } } }],
+      regions: { ...base.regions, AR: { newSubscriberAvailability: true } },
+    };
+    const form = initialEditForm(offer);
+    form.phases[0] = { ...form.phases[0], type: 'fixed', amounts: { ...form.phases[0].amounts, US: '24.99' } };
+    expect(editRequest(offer, 'annual', form)).toMatchObject({ request: { phases: [{ type: 'fixed', prices: { US: '24.99' } }] } });
+    expect((editRequest(offer, 'annual', form) as { request: { phases: Array<{ prices: Record<string, string> }> } }).request.phases[0].prices).not.toHaveProperty('AR');
   });
 
   it('clears a time with an empty field, and lists tags being removed', () => {
