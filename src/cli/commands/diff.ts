@@ -355,7 +355,7 @@ export function formatPlanSummary(summary: PlanSummary): string {
             op.offer ? `${op.kind} ${op.offer.kind} ${op.offer.key}` : op.kind,
             priceCell(op.before),
             priceCell(op.after),
-            op.change ?? (op.currencyChange ? `currency ${op.currencyChange.from} -> ${op.currencyChange.to}` : undefined) ?? (op.territory === '-' || op.offer?.kind === 'play.offer' ? op.note ?? '' : ''),
+            op.change ?? (op.currencyChange ? `currency ${op.currencyChange.from} -> ${op.currencyChange.to}` : undefined) ?? (op.territory === '-' || op.offer?.kind === 'play.offer' || op.offer?.kind === 'play.oneTimeOffer' ? op.note ?? '' : ''),
             ...(withProceeds ? [proceedsCell(op)] : []),
             ...(withTax ? [op.tax ?? ''] : []),
             ...(withSubscribers ? [subscribersCell(op)] : []),

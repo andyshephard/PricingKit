@@ -661,3 +661,72 @@ export function withInAppOffers(plan: OfferPlan, part: InAppOfferPlanPart): Offe
   if (problems.length > 0) throw new ChangeSetValidationError(problems);
   return { ...plan, changeSet, hash: changeSetHash(changeSet), inAppEntries: part.entries };
 }
+
+// ---------------------------------------------------------------------------
+// Lifecycle: activate, deactivate or delete one existing offer
+
+export class InAppOfferLifecycleError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'InAppOfferLifecycleError';
+  }
+}
+
+export interface InAppOfferLifecycleInput {
+  app: AppRef;
+  product: ProductRef;
+  kind: InAppOfferKind;
+  key: string;
+  action: 'activate' | 'deactivate' | 'delete';
+  /** The product's offers as read now */
+  existing: StoreOffer[];
+  /** Play delete: recorded so an undo can re-create the draft */
+  regionsVersion?: string;
+  id?: string;
+  createdAt?: string;
+}
+
+/**
+ * One lifecycle op on an existing offer, as a plan. App Store offer codes:
+ * activate / deactivate (Apple has no DELETE). Play one-time product offers:
+ * activate a DRAFT or INACTIVE offer, deactivate an ACTIVE one, delete a
+ * DRAFT (apply needs --force-delete). Already there: a plan with no ops.
+ */
+export function planInAppOfferLifecycle(input: InAppOfferLifecycleInput, makePlan: (createdAt?: string) => OfferPlan): OfferPlan {
+  const label = `${input.kind === PLAY_ONE_TIME_OFFER_KIND ? 'one-time product offer' : 'in-app purchase offer code'} "${input.key}"`;
+  const productId = input.product.platform === 'apple' ? (input.product.type === 'inapp' ? input.product.id : '') : input.product.productId;
+  const matches = input.existing.filter((o) => o.kind === input.kind && (o.key === input.key || o.storeId === input.key) && (!o.inApp || o.inApp.productId === productId));
+  if (matches.length === 0) throw new InAppOfferLifecycleError(`No ${label} on this product`);
+  if (matches.length > 1) throw new InAppOfferLifecycleError(`${matches.length} offers match "${input.key}"`);
+  const offer = matches[0];
+  const problems = [...(offer.problems ?? []), ...Object.entries(offer.territoryProblems ?? {}).map(([t, p]) => `${t}: ${p}`)];
+  if (problems.length > 0 || !offer.inApp) throw new InAppOfferLifecycleError(`The ${label} can't be read unambiguously (${problems.slice(0, 3).join('; ') || 'no offer details'}); nothing planned`);
+  const before = offer.inApp.offer;
+  const spec: InAppOfferSpec = { id: before.key, kind: input.kind, product: productId, pricing: { type: 'fixed', prices: {} }, territories: 'all' };
+  const planInput: InAppOfferPlanInput = { spec, product: input.product, base: { product: input.product, capturedAt: input.createdAt ?? new Date().toISOString(), territories: {} }, existing: input.existing, ...(input.regionsVersion ? { regionsVersion: input.regionsVersion } : {}) };
+  const entry: InAppOfferPlanEntry = { product: input.product, kind: input.kind, specId: before.key, key: before.key, action: 'none', before, after: before, rows: [], refusals: [], warnings: [] };
+  const part: InAppOfferPlanPart = { ops: [], entries: [entry], skipped: [], warnings: [] };
+  const push = (kind: InAppOfferOp['kind'], after: InAppOfferState | null) => {
+    entry.action = kind === 'activateOffer' ? 'activate' : 'update';
+    entry.after = after;
+    part.ops.push(makeOp(planInput, kind, before, after));
+  };
+
+  if (before.kind === APPLE_IAP_OFFER_CODE_KIND) {
+    if (input.action === 'delete') throw new InAppOfferLifecycleError("App Store Connect's API can't delete an in-app purchase offer code; deactivate it instead");
+    const active = input.action === 'activate';
+    if (before.active !== active) push(active ? 'activateOffer' : 'deactivateOffer', { ...before, active });
+  } else {
+    if (input.action === 'activate' && before.state !== 'ACTIVE') push('activateOffer', { ...before, state: 'ACTIVE' });
+    if (input.action === 'deactivate') {
+      if (before.state === 'DRAFT') throw new InAppOfferLifecycleError(`The ${label} is a draft; Play deactivates active offers only (delete the draft instead)`);
+      if (before.state === 'ACTIVE') push('deactivateOffer', { ...before, state: 'INACTIVE' });
+    }
+    if (input.action === 'delete') {
+      if (before.state !== 'DRAFT') throw new InAppOfferLifecycleError(`The ${label} is ${before.state}; Play deletes drafts only (deactivate it instead)`);
+      push('deleteOffer', null);
+    }
+  }
+  if (part.ops.length > 0 && input.action === 'delete') entry.warnings.push('Deleting an offer is permanent; apply needs --force-delete');
+  return withInAppOffers(makePlan(input.createdAt), part);
+}

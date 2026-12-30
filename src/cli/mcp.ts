@@ -72,20 +72,21 @@ const opt = (flag: string, value: unknown) => (value === undefined ? [] : [flag,
 export const TOOLS: Tool[] = [
   {
     name: 'offers',
-    description: "List a subscription's offers with prices per territory (App Store) or a base plan's offers with phases, eligibility and tags (Google Play). Read-only.",
+    description:
+      "List a subscription's offers with prices per territory (App Store) or a base plan's offers with phases, eligibility and tags (Google Play); with inApp, an in-app purchase's offer codes (App Store) or a one-time product's offers (Google Play). Give subscription or inApp. Read-only.",
     inputSchema: {
       type: 'object',
       properties: {
         ...APP_PROPS,
         subscription: str('App Store: numeric subscription ID; Google Play: subscription product ID'),
+        inApp: str('Product ID of an App Store in-app purchase or a Google Play one-time product (instead of subscription)'),
         basePlan: str('Google Play base plan ID (omit for every base plan)'),
         kind: str('App Store offer kind filter', { enum: ['apple.intro', 'apple.promo', 'apple.offerCode', 'apple.winBack'] }),
       },
-      required: ['subscription'],
       additionalProperties: false,
     },
     paths: [],
-    argv: (a) => ['offers', ...appFlags(a), '--subscription', String(a.subscription), ...opt('--base-plan', a.basePlan), ...opt('--kind', a.kind)],
+    argv: (a) => ['offers', ...appFlags(a), ...opt('--subscription', a.subscription), ...opt('--in-app', a.inApp), ...opt('--base-plan', a.basePlan), ...opt('--kind', a.kind)],
   },
   {
     name: 'plan',

@@ -40,6 +40,7 @@ import {
   isPlayOfferOp,
   isInAppOfferOp,
   planInAppOfferChanges,
+  planInAppOfferLifecycle,
   withInAppOffers,
   PLAY_ONE_TIME_OFFER_KIND,
   type InAppOfferPlanInput,
@@ -612,6 +613,19 @@ export class PlayAdapter implements PlatformAdapter {
     });
     if (!input.inAppOffers?.length) return plan;
     return withInAppOffers(plan, await this.planOneTimeOffers(input.inAppOffers, conversionRates, input.createdAt));
+  }
+
+  /** Plan activating, deactivating or deleting one offer of a one-time product (reads only) */
+  async planInAppOfferLifecycle(input: { app: AppRef; productId: string; key: string; action: 'activate' | 'deactivate' | 'delete'; createdAt?: string }): Promise<OfferPlan> {
+    this.verifyApp(input.app);
+    const purchaseOptionId = await this.oneTimePurchaseOption({ platform: 'google', type: 'inapp', productId: input.productId });
+    const product: ProductRef = { platform: 'google', type: 'inapp', productId: input.productId, purchaseOptionId };
+    const existing = await this.fetchOneTimeOffers(product);
+    const regionsVersion = input.action === 'delete' ? await this.fetchRegionsVersion() : undefined;
+    return planInAppOfferLifecycle(
+      { app: input.app, product, kind: PLAY_ONE_TIME_OFFER_KIND, key: input.key, action: input.action, existing, ...(regionsVersion ? { regionsVersion } : {}), ...(input.createdAt ? { createdAt: input.createdAt } : {}) },
+      (createdAt) => planPlayOfferChanges({ app: input.app, inputs: [], ...(createdAt ? { createdAt } : {}) })
+    );
   }
 
   /** Read what the in-app offers of an offer plan spec need (product prices, offers, regions version) and plan them */

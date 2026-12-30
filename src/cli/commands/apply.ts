@@ -14,6 +14,8 @@ import {
   describeRun,
   isOfferOp,
   isPlayOfferOp,
+  isInAppOfferOp,
+  inAppOfferKindLabel,
   parseChangeSet,
   playOfferWindowChanges,
   parseRun,
@@ -93,6 +95,10 @@ export function applySummary(changeSet: ChangeSet): string[] {
     `Plan ${changeSet.id} for ${appLabel(changeSet.app)}: ${changeSet.ops.length} ${changeSet.ops.length === 1 ? 'op' : 'ops'}${changeSet.ops.length ? ` (${describeCounts(countBy(changeSet.ops, (op) => op.kind))})` : ''}`,
     ...(baseOps.length > 0 ? [`  Base prices: ${baseOps.length} ${baseOps.length === 1 ? 'op' : 'ops'}`] : []),
     ...(deletes > 0 ? [`  Deletes ${deletes} ${deletes === 1 ? 'offer' : 'offers'}`] : []),
+    ...changeSet.ops.filter(isOfferOp).filter(isInAppOfferOp).map((op) => {
+      const product = op.target.product.platform === 'apple' ? (op.target.product.productId ?? op.target.product.id) : op.target.product.productId;
+      return `  ${inAppOfferKindLabel(op.target.offer.kind)} ${op.target.offer.key} on ${product}: ${op.kind}`;
+    }),
     ...changeSet.ops.filter(isOfferOp).filter(isPlayOfferOp).flatMap((op) =>
       op.after ? playOfferWindowChanges(op.before, op.after).map((line) => `  Play offer ${op.target.offer.key}: ${line}`) : []
     ),

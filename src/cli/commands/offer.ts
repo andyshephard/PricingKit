@@ -8,6 +8,7 @@ import { resolve } from 'node:path';
 import {
   changeSetHash,
   isRfc3339Timestamp,
+  InAppOfferLifecycleError,
   OfferLifecycleError,
   PlayOfferLifecycleError,
   serializeChangeSet,
@@ -74,6 +75,25 @@ export async function offerCommand(ctx: CommandContext): Promise<CommandResult> 
   let planner: OfferLifecyclePlanner;
   let product: ProductRef;
   let input: Parameters<OfferLifecyclePlanner['planOfferLifecycle']>[0];
+  const inApp = stringFlag(ctx.flags, 'in-app');
+  if (inApp !== undefined) {
+    // Offers on in-app purchases: Play one-time product offers, App Store in-app purchase offer codes
+    if (action === 'schedule') throw new UsageError("offer schedule is for Google Play subscription offers; set a one-time product offer's times with play.startTime / play.endTime in an offer plan spec");
+    for (const flag of ['subscription', 'base-plan', 'kind', 'end-date']) {
+      if (ctx.flags[flag] !== undefined) throw new UsageError(`--${flag} doesn't go with --in-app`);
+    }
+    const adapter = app.platform === 'apple' ? await appleAdapter(ctx, app.bundleId) : await playAdapter(ctx, app.packageName);
+    const lifecycle: InAppLifecyclePlanner = { planInAppOfferLifecycle: (i) => adapter.planInAppOfferLifecycle(i) };
+    const appRef: AppRef = app.platform === 'apple' ? { bundleId: app.bundleId } : { packageName: app.packageName };
+    let plan: OfferPlan;
+    try {
+      plan = await lifecycle.planInAppOfferLifecycle({ app: appRef, productId: inApp, key, action: action as 'activate' | 'deactivate' | 'delete', createdAt: ctx.now().toISOString() });
+    } catch (error) {
+      if (error instanceof InAppOfferLifecycleError) throw new CliError(error.message, 'OFFER_LIFECYCLE_REFUSED');
+      throw error;
+    }
+    return writeLifecyclePlan(ctx, plan, out, action === 'delete');
+  }
   if (app.platform === 'apple') {
     if (action === 'schedule') throw new UsageError('offer schedule is for Google Play offers; App Store offers use --end-date with deactivate');
     product = productFromFlags(app, ctx.flags);
@@ -108,9 +128,17 @@ export async function offerCommand(ctx: CommandContext): Promise<CommandResult> 
     if (error instanceof OfferLifecycleError || error instanceof PlayOfferLifecycleError) throw new CliError(error.message, 'OFFER_LIFECYCLE_REFUSED');
     throw error;
   }
+  return writeLifecyclePlan(ctx, plan, out, action === 'delete');
+}
+
+/** The read side of in-app offer lifecycle planning only */
+interface InAppLifecyclePlanner {
+  planInAppOfferLifecycle(input: { app: AppRef; productId: string; key: string; action: 'activate' | 'deactivate' | 'delete'; createdAt?: string }): Promise<OfferPlan>;
+}
+
+async function writeLifecyclePlan(ctx: CommandContext, plan: OfferPlan, out: string, deletes: boolean): Promise<CommandResult> {
   if (plan.hash !== changeSetHash(plan.changeSet)) throw new CliError('Internal error: plan hash mismatch');
   const written = await writeOutputFile(ctx, out, serializeChangeSet(plan.changeSet));
-  const deletes = action === 'delete';
   const text = [
     formatOfferPlan(plan),
     '',
@@ -122,7 +150,7 @@ export async function offerCommand(ctx: CommandContext): Promise<CommandResult> 
   ].join('\n');
   return {
     exitCode: plan.changeSet.ops.length > 0 ? EXIT_CHANGES : EXIT_OK,
-    json: { changeSet: plan.changeSet, hash: plan.hash, entries: plan.entries },
+    json: { changeSet: plan.changeSet, hash: plan.hash, entries: plan.entries, ...(plan.inAppEntries ? { inAppEntries: plan.inAppEntries } : {}) },
     text,
   };
 }

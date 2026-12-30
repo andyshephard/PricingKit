@@ -50,6 +50,7 @@ import {
   isAppleOfferOp,
   isInAppOfferOp,
   planInAppOfferChanges,
+  planInAppOfferLifecycle,
   withInAppOffers,
   type InAppOfferPlanInput,
   type InAppOfferPlanPart,
@@ -164,6 +165,14 @@ export class AppleAdapter implements PlatformAdapter {
   }
 
   private readonly verifiedInApp = new Set<string>();
+
+  /** The ref of one of this app's in-app purchases, by product ID (SKU), found in the app's own list */
+  async findInAppPurchase(productId: string): Promise<ProductRef> {
+    const iap = await getInAppPurchase(this.connection, productId, this.ctx);
+    if (!iap) throw new ApiError(`In-app purchase ${productId} not found in ${this.connection.bundleId}`, { status: 404, code: 'NOT_FOUND', platform: 'apple', retryable: false });
+    this.verifiedInApp.add(iap.id);
+    return { platform: 'apple', type: 'inapp', id: iap.id, productId: iap.productId };
+  }
 
   /**
    * An in-app purchase belongs to the app when the app's own list finds it
@@ -627,6 +636,16 @@ export class AppleAdapter implements PlatformAdapter {
     });
     if (!input.inAppOffers?.length) return plan;
     return withInAppOffers(plan, await this.planInAppOfferCodes(input.inAppOffers, input.createdAt));
+  }
+
+  /** Plan activating or deactivating one of an in-app purchase's offer codes (reads only) */
+  async planInAppOfferLifecycle(input: { app: AppRef; productId: string; key: string; action: 'activate' | 'deactivate' | 'delete'; createdAt?: string }): Promise<OfferPlan> {
+    this.assertApp(input.app);
+    const product = await this.findInAppPurchase(input.productId);
+    const existing = await listInAppPurchaseOfferCodes(this.connection, (product as { id: string }).id, this.ctx);
+    return planInAppOfferLifecycle({ app: input.app, product, kind: APPLE_IAP_OFFER_CODE_KIND, key: input.key, action: input.action, existing, ...(input.createdAt ? { createdAt: input.createdAt } : {}) }, (createdAt) =>
+      planOfferChanges({ app: input.app, inputs: [], ...(createdAt ? { createdAt } : {}) })
+    );
   }
 
   /**
