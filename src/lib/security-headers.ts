@@ -16,7 +16,7 @@ export function contentSecurityPolicy(dev: boolean): string {
     "default-src 'self'",
     `script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval'" : ''}`,
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob: https://cdn.buymeacoffee.com",
+    "img-src 'self' data: blob:",
     "font-src 'self' data:",
     "connect-src 'self' https://oauth2.googleapis.com",
     "object-src 'none'",

@@ -111,8 +111,15 @@ export default function Home() {
               PricingKit is free and open source. If it saves you time, you can buy me a coffee.
             </p>
             <div className="mt-6 flex justify-center">
-              <a href={SUPPORT_URL} className={pillSecondary} target="_blank" rel="noopener noreferrer">
-                Buy me a coffee
+              <a
+                href={SUPPORT_URL}
+                className="rounded-lg transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {/* Buy Me a Coffee's own button, served from /public so the page loads nothing from their servers */}
+                {/* eslint-disable-next-line @next/next/no-img-element -- a fixed-size static PNG; next/image adds nothing here */}
+                <img src="/buy-me-a-coffee.png" alt="Buy Me a Coffee" width={217} height={61} className="h-[60px] w-auto" />
               </a>
             </div>
           </div>
