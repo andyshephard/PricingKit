@@ -157,7 +157,7 @@ export const googlePlayOffers: DocPage = {
   slug: 'google-play-offers',
   title: 'Google Play offers',
   description:
-    'A Play offer belongs to one base plan and is found by its offer ID. PricingKit lists, plans, applies, resumes and undoes them from the command line.',
+    'A Play offer belongs to one base plan and is found by its offer ID. PricingKit lists, plans, applies, resumes and undoes them from the command line, and edits, activates and deactivates existing ones in the web app.',
   sections: [
     {
       id: 'what-an-offer-is',
@@ -183,10 +183,71 @@ export const googlePlayOffers: DocPage = {
             and end times</DocLink>).
           </p>
           <p>
-            The web app lists a subscription&apos;s Play offers on its page, read-only: state, start and end dates (an offer past its end time is
-            marked Ended), eligibility, tags, phases and every region&apos;s price. <code>pricingkit offers</code> prints the same, with the times as
-            Play returns them and &quot;(ended)&quot; once the end time has passed.
+            The web app lists a subscription&apos;s Play offers on its page: state, start and end dates (an offer past its end time is marked Ended),
+            eligibility, tags, phases and every region&apos;s price (see <DocLink to="google-play-offers#in-the-web-app">In the web app</DocLink>).{' '}
+            <code>pricingkit offers</code> prints the same, with the times as Play returns them and &quot;(ended)&quot; once the end time has passed.
           </p>
+        </>
+      ),
+    },
+    {
+      id: 'in-the-web-app',
+      title: 'In the web app',
+      body: (
+        <>
+          <p>
+            Each offer on a Google Play subscription&apos;s page has <strong>Edit</strong> and <strong>Activate</strong> (drafts and inactive offers)
+            or <strong>Deactivate</strong> (active offers). An offer PricingKit can&apos;t read exactly (it shows the problem) stays view-only: change
+            it in Play Console. Creating offers and deleting drafts are command-line only.
+          </p>
+          <p>Edit can change:</p>
+          <ul>
+            <li>
+              <strong>Prices, phase by phase:</strong> keep them, a percent of the base price over the phase (made a valid price with Play&apos;s own
+              price conversion), a fixed price per region, a percent off (Play&apos;s relative discount), or an amount off per region. A free phase (a
+              free trial) stays free. A per-region table starts empty and shows each region&apos;s current price beside its field; type a value only where it should change (in the region&apos;s billing currency), and an empty field keeps that region&apos;s price.
+            </li>
+            <li>
+              <strong>Regions:</strong> add regions of the base plan the offer doesn&apos;t have yet; every phase needs a price for them. Regions are
+              never removed.
+            </li>
+            <li>
+              <strong>Tags:</strong> removing a tag the offer has needs the &quot;Remove tags&quot; box ticked, since tags tell the app how to treat
+              the offer.
+            </li>
+            <li>
+              <strong>Eligibility</strong> (developer-determined, new customer acquisition, upgrade) and the <strong>start and end time</strong> (UTC,
+              RFC 3339; empty clears it).
+            </li>
+          </ul>
+          <p>
+            The offer&apos;s phases themselves (how many, their durations and recurrences) can&apos;t change: create a new offer for other phases.
+          </p>
+          <p>
+            <strong>Preview</strong> plans the change on the server (reads only) and shows every region priced: base price, base price over the
+            phase, offer price (marked ≈ for discounts, which Play works out itself), discount and warnings: a price raised to Google Play&apos;s
+            minimum in that country, one above its maximum, one not below the base price (the highest Play price below it is used), and a region
+            Play now bills in another currency (converted). No region is skipped for these; a region that can&apos;t be priced at all (no base price, no
+            exchange rate) keeps its current price and is listed. <strong>Review and apply</strong> shows each region&apos;s offer price before and
+            after, then applies the plan with its hash. Google Play is read again first: if the offer changed since the preview, nothing is written.
+          </p>
+          <p>
+            The web app keeps nothing and can&apos;t resume or undo, so download the plan (<code>&lt;plan&gt;.json</code>) and, after applying, the run
+            log (<code>&lt;plan&gt;.run.json</code>). With them (and a Google Play service account in the environment) the command line can:
+          </p>
+          <ul>
+            <li>
+              resume an incomplete run: <code>pricingkit apply &lt;plan&gt;.json --confirm &lt;hash&gt; --resume &lt;plan&gt;.run.json</code>
+            </li>
+            <li>
+              undo it: <code>pricingkit undo &lt;plan&gt;.json &lt;plan&gt;.run.json</code> writes <code>&lt;plan&gt;.undo.json</code>; review it, then{' '}
+              <code>pricingkit apply &lt;plan&gt;.undo.json --confirm &lt;its hash&gt;</code>
+            </li>
+          </ul>
+          <Callout>
+            Whether Google Play accepts changing an active offer&apos;s eligibility, tags or start and end time isn&apos;t confirmed yet; if it
+            doesn&apos;t, its refusal is shown in the run result and nothing else changes.
+          </Callout>
         </>
       ),
     },

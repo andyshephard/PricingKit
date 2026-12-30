@@ -1,15 +1,16 @@
 'use client';
 
 import { useState } from 'react';
-import { AlertTriangle, ChevronDown, Tag } from 'lucide-react';
+import { AlertTriangle, ChevronDown, Pencil, Tag } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { PanelCard } from '@/components/pricing/strategy-panel';
 import { cn } from '@/lib/utils';
-import { describePlayOfferWindow, describePlayPhase, describePlayRegionPrice, describePlayTargeting, playOfferEnded, type StoreOffer } from '@/lib/pricing';
+import { describePlayOfferWindow, describePlayPhase, describePlayRegionPrice, describePlayTargeting, playOfferEnded, storeOfferProblems, type StoreOffer } from '@/lib/pricing';
 import { usePlaySubscriptionOffers } from '@/hooks/use-play-subscription-offers';
 import { offerOutline } from './apple-subscription-offers';
+import { PlayOfferEditDialog, type PlayOfferDialogAction } from './play-offer-edit-dialog';
 
 const STATE_VARIANTS: Record<string, 'success' | 'secondary' | 'outline'> = { ACTIVE: 'success', DRAFT: 'outline', INACTIVE: 'secondary' };
 const STATE_LABELS: Record<string, string> = { ACTIVE: 'Active', DRAFT: 'Draft', INACTIVE: 'Inactive' };
@@ -56,8 +57,9 @@ function OfferRegions({ offer }: { offer: StoreOffer }) {
   );
 }
 
-export function OfferItem({ offer }: { offer: StoreOffer }) {
+export function OfferItem({ offer, productId }: { offer: StoreOffer; productId: string }) {
   const [open, setOpen] = useState(false);
+  const [dialog, setDialog] = useState<PlayOfferDialogAction | null>(null);
   const play = offer.play;
   if (!play) return null;
   const o = play.offer;
@@ -66,6 +68,8 @@ export function OfferItem({ offer }: { offer: StoreOffer }) {
   const ended = playOfferEnded(o, now);
   const window = describePlayOfferWindow(o, now);
   const regionsId = `play-offer-regions-${play.basePlanId}-${offer.key}`.replace(/[^A-Za-z0-9_-]/g, '-');
+  // An offer PricingKit can't read exactly is never written to: it stays view-only and says why
+  const editable = storeOfferProblems(offer).length === 0;
   return (
     <li className="rounded-xl border border-line p-3.5">
       <div className="flex flex-wrap items-start gap-x-3 gap-y-1">
@@ -101,12 +105,31 @@ export function OfferItem({ offer }: { offer: StoreOffer }) {
           <span>{offer.problems!.join('; ')}</span>
         </div>
       )}
-      <div className="mt-3">
+      {!editable && <p className="mt-2 text-[13px] text-muted-foreground">View only: PricingKit doesn&apos;t change an offer it can&apos;t read exactly. Edit it in Play Console.</p>}
+      <div className="mt-3 flex flex-wrap gap-2">
         <button type="button" className={offerOutline} onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={regionsId}>
           <ChevronDown className={cn('size-3.5 transition-transform', open && 'rotate-180')} aria-hidden="true" />
           {open ? 'Hide regions' : 'Show regions'}
         </button>
+        {editable && (
+          <>
+            <button type="button" className={offerOutline} onClick={() => setDialog('edit')}>
+              <Pencil className="size-3.5" aria-hidden="true" />
+              Edit
+            </button>
+            {o.state === 'ACTIVE' ? (
+              <button type="button" className={offerOutline} onClick={() => setDialog('deactivate')}>
+                Deactivate
+              </button>
+            ) : (
+              <button type="button" className={offerOutline} onClick={() => setDialog('activate')}>
+                Activate
+              </button>
+            )}
+          </>
+        )}
       </div>
+      {dialog && <PlayOfferEditDialog productId={productId} offer={offer} action={dialog} open onOpenChange={(next) => !next && setDialog(null)} />}
       {open && (
         <div id={regionsId} className="mt-3">
           <OfferRegions offer={offer} />
@@ -117,9 +140,12 @@ export function OfferItem({ offer }: { offer: StoreOffer }) {
 }
 
 /**
- * Read-only: a subscription's Google Play offers with their state,
- * eligibility, start and end dates (an offer past its end is marked Ended), tags, phases and prices per region, in the Atlas Offers card.
- * Create and change them with `pricingkit plan` and `pricingkit apply`.
+ * A subscription's Google Play offers with their state, eligibility, start
+ * and end dates (an offer past its end is marked Ended), tags, phases and
+ * prices per region, in the Atlas Offers card. Each readable offer has Edit
+ * and Activate / Deactivate (PlayOfferEditDialog: plan, review, apply); an
+ * offer with read problems is view-only. Creating offers is CLI-only
+ * (`pricingkit plan` and `pricingkit apply`).
  */
 export function PlaySubscriptionOffers({ productId }: { productId: string }) {
   const { data, isLoading, error } = usePlaySubscriptionOffers(productId);
@@ -134,11 +160,11 @@ export function PlaySubscriptionOffers({ productId }: { productId: string }) {
       ) : (
         <ul className="space-y-3">
           {data.offers.map((offer) => (
-            <OfferItem key={offer.storeId} offer={offer} />
+            <OfferItem key={offer.storeId} offer={offer} productId={productId} />
           ))}
         </ul>
       )}
-      <p className="mt-3.5 text-xs text-muted-foreground">Read-only. Plan and apply offer changes with the pricingkit CLI (plan, diff, apply).</p>
+      <p className="mt-3.5 text-xs text-muted-foreground">Edit, activate or deactivate an offer here. Create offers with the pricingkit CLI (plan, diff, apply).</p>
     </PanelCard>
   );
 }
