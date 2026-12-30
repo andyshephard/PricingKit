@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
 
 import { appleHeaders } from '@/app/api/__tests__/helpers';
+import { introOfferKey, planOfferLifecycle as planLifecycle, type OfferLifecycleInput, type StoreOffer } from '@/lib/pricing';
 
 let signedIn = true;
 
@@ -9,6 +10,12 @@ const planOffers = vi.fn();
 const fetchOffer = vi.fn();
 const verifyProduct = vi.fn();
 const constructed: unknown[] = [];
+/** The offers the mocked adapter "reads"; planOfferLifecycle runs the real core planner on them */
+let existing: StoreOffer[] = [];
+const planOfferLifecycle = vi.fn(async (input: Omit<OfferLifecycleInput, 'existing'>) => {
+  await verifyProduct(input.product);
+  return planLifecycle({ ...input, existing, createdAt: '2030-01-01T00:00:00Z' });
+});
 vi.mock('@/lib/adapters/apple', () => ({
   AppleAdapter: class {
     constructor(options: unknown) {
@@ -17,6 +24,7 @@ vi.mock('@/lib/adapters/apple', () => ({
     planOffers = (...args: unknown[]) => planOffers(...args);
     verifyProduct = (...args: unknown[]) => verifyProduct(...args);
     fetchOffer = (...args: unknown[]) => fetchOffer(...args);
+    planOfferLifecycle = (input: Omit<OfferLifecycleInput, 'existing'>) => planOfferLifecycle(input);
   },
 }));
 
@@ -35,6 +43,45 @@ beforeEach(() => {
   verifyProduct.mockReset();
   verifyProduct.mockResolvedValue(undefined);
   constructed.length = 0;
+  planOfferLifecycle.mockClear();
+  existing = [offerCode(true), intro(), winBack()];
+});
+
+const US = { currency: 'USD', amount: '29.99', pricePointId: 'us-2999' };
+const offerCode = (active: boolean): StoreOffer => ({
+  kind: 'apple.offerCode',
+  storeId: 'oc-1',
+  key: 'EXAMPLE-NEWSLETTER-50',
+  name: 'Newsletter 50',
+  mode: 'PAY_UP_FRONT',
+  duration: 'P1Y',
+  eligibility: { type: 'apple.offerCode', customerEligibilities: ['NEW'], offerEligibility: 'STACK_WITH_INTRO_OFFERS' },
+  status: { active },
+  prices: { US },
+});
+const intro = (end?: string): StoreOffer => ({
+  kind: 'apple.intro',
+  storeId: 'intro-group',
+  key: `intro:PAY_UP_FRONT:P1M:1:2030-01-01:${end ?? ''}`,
+  mode: 'PAY_UP_FRONT',
+  duration: 'P1M',
+  periods: 1,
+  eligibility: { type: 'apple.intro' },
+  schedule: { start: '2030-01-01', ...(end ? { end } : {}) },
+  storeRefs: { US: 'intro-us' },
+  prices: { US },
+});
+const INTRO_KEY = introOfferKey({ mode: 'PAY_UP_FRONT', duration: 'P1M', start: '2030-01-01' });
+const winBack = (end?: string): StoreOffer => ({
+  kind: 'apple.winBack',
+  storeId: 'wb-1',
+  key: 'example_winback',
+  mode: 'PAY_UP_FRONT',
+  duration: 'P1Y',
+  eligibility: { type: 'apple.winBack', paidSubscriptionDurationInMonths: 3, timeSinceLastSubscribedInMonths: { minimum: 1, maximum: 12 } },
+  schedule: { start: '2030-01-01', ...(end ? { end } : {}) },
+  status: { priority: 'HIGH' },
+  prices: { US },
 });
 
 describe('POST offers/plan', () => {
@@ -78,5 +125,74 @@ describe('POST offers/plan', () => {
     expect(await response.json()).toMatchObject({ code: 'APP_MISMATCH' });
     expect(verifyProduct).toHaveBeenCalledWith({ platform: 'apple', type: 'subscription', id: '123' });
     expect(planOffers).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST offers/plan: ending and re-activating offers', () => {
+  const opOf = async (response: Response) => {
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.hash).toMatch(/^[0-9a-f]{32}$/);
+    expect(body.changeSet.ops).toHaveLength(1);
+    return body.changeSet.ops[0];
+  };
+
+  it('deactivates and re-activates an offer code', async () => {
+    const off = await opOf(await call({ action: 'deactivate', kind: 'apple.offerCode', offer: 'EXAMPLE-NEWSLETTER-50' }));
+    expect(off).toMatchObject({ kind: 'deactivateOffer', target: { offer: { kind: 'apple.offerCode', key: 'EXAMPLE-NEWSLETTER-50' } }, before: { active: true }, after: { active: false } });
+    expect(planOfferLifecycle).toHaveBeenCalledWith({ app: { bundleId: 'com.example.test' }, product: { platform: 'apple', type: 'subscription', id: '123' }, kind: 'apple.offerCode', key: 'EXAMPLE-NEWSLETTER-50', action: 'deactivate' });
+    expect(verifyProduct).toHaveBeenCalledWith({ platform: 'apple', type: 'subscription', id: '123' });
+    existing = [offerCode(false)];
+    const on = await opOf(await call({ action: 'activate', kind: 'apple.offerCode', offer: 'oc-1' }));
+    expect(on).toMatchObject({ kind: 'activateOffer', after: { active: true } });
+  });
+
+  it('ends an introductory or win-back offer on the given date, and re-activates it by removing the end date', async () => {
+    const endIntro = await opOf(await call({ action: 'deactivate', kind: 'apple.intro', offer: INTRO_KEY, endDate: '2030-02-01' }));
+    expect(endIntro).toMatchObject({ kind: 'deactivateOffer', target: { offer: { kind: 'apple.intro', key: INTRO_KEY } }, after: { schedule: { start: '2030-01-01', end: '2030-02-01' } } });
+    const endWinBack = await opOf(await call({ action: 'deactivate', kind: 'apple.winBack', offer: 'example_winback', endDate: '2030-02-01' }));
+    expect(endWinBack).toMatchObject({ kind: 'deactivateOffer', after: { schedule: { end: '2030-02-01' } } });
+
+    existing = [intro('2030-02-01'), winBack('2030-02-01')];
+    const onIntro = await opOf(await call({ action: 'activate', kind: 'apple.intro', offer: INTRO_KEY }));
+    expect(onIntro).toMatchObject({ kind: 'activateOffer', before: { schedule: { end: '2030-02-01' } }, after: { schedule: { start: '2030-01-01' } } });
+    expect(onIntro.after.schedule.end).toBeUndefined();
+    const onWinBack = await opOf(await call({ action: 'activate', kind: 'apple.winBack', offer: 'example_winback' }));
+    expect(onWinBack.after.schedule.end).toBeUndefined();
+  });
+
+  it('answers a planner refusal as 422 OFFER_LIFECYCLE_REFUSED with no plan', async () => {
+    for (const body of [
+      { action: 'activate', kind: 'apple.offerCode', offer: 'EXAMPLE-NEWSLETTER-50' }, // already active
+      { action: 'activate', kind: 'apple.winBack', offer: 'example_winback' }, // has no end date
+      { action: 'deactivate', kind: 'apple.offerCode', offer: 'EXAMPLE-UNKNOWN' }, // unknown key
+      { action: 'deactivate', kind: 'apple.intro', offer: 'intro:PAY_UP_FRONT:P1M:1:2030-01-01:', endDate: '2030-02-01' }, // the list key, not the offer key
+    ]) {
+      const response = await call(body);
+      expect(response.status).toBe(422);
+      const json = await response.json();
+      expect(json).toMatchObject({ code: 'OFFER_LIFECYCLE_REFUSED' });
+      expect(json.changeSet).toBeUndefined();
+      expect(json.hash).toBeUndefined();
+    }
+  });
+
+  it('never plans a promotional offer, a delete or a bad end date, before reading anything', async () => {
+    for (const body of [
+      { action: 'deactivate', kind: 'apple.promo', offer: 'example_half' },
+      { action: 'activate', kind: 'apple.promo', offer: 'example_half' },
+      { action: 'delete', kind: 'apple.winBack', offer: 'example_winback' },
+      { action: 'deactivate', kind: 'apple.intro', offer: INTRO_KEY }, // no end date
+      { action: 'deactivate', kind: 'apple.winBack', offer: 'example_winback', endDate: '2030-02-30' },
+      { action: 'deactivate', kind: 'apple.winBack', offer: 'example_winback', endDate: '01/02/2030' },
+      { action: 'deactivate', kind: 'apple.offerCode', offer: 'EXAMPLE-NEWSLETTER-50', endDate: '2030-02-01' }, // codes have no end date
+      { action: 'activate', kind: 'apple.winBack', offer: 'example_winback', endDate: '2030-02-01' },
+      { action: 'deactivate', kind: 'apple.offerCode', offer: '' },
+      { action: 'deactivate', kind: 'apple.offerCode', offer: 'x'.repeat(201) },
+    ]) {
+      expect((await call(body)).status, JSON.stringify(body)).toBe(400);
+    }
+    expect(constructed).toHaveLength(0);
+    expect(planOfferLifecycle).not.toHaveBeenCalled();
   });
 });

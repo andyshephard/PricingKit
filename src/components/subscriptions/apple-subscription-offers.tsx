@@ -12,6 +12,8 @@ import { getTerritoryByAlpha2 } from '@/lib/apple-connect/territories';
 import type { StoreOffer } from '@/lib/pricing';
 import { useAppleSubscriptionOffers } from '@/hooks/use-apple-subscription-offers';
 import { AppleOfferRuleDialog } from './apple-offer-rule-dialog';
+import { AppleOfferLifecycleDialog } from './apple-offer-lifecycle-dialog';
+import { isLifecycleKind, lifecycleActions, type LifecycleAction } from './apple-offer-lifecycle';
 
 const KIND_LABELS: Record<string, string> = {
   'apple.intro': 'Introductory',
@@ -91,12 +93,15 @@ function offerTerms(offer: StoreOffer): string {
   return parts.join(' · ');
 }
 
-function OfferItem({ subscriptionId, offer }: { subscriptionId: string; offer: StoreOffer }) {
+export function OfferItem({ subscriptionId, offer }: { subscriptionId: string; offer: StoreOffer }) {
   const [open, setOpen] = useState(false);
   const [updating, setUpdating] = useState(false);
+  const [lifecycle, setLifecycle] = useState<LifecycleAction | null>(null);
   const problems = (offer.problems?.length ?? 0) + Object.keys(offer.territoryProblems ?? {}).length;
   // Only promotional offers with known, paid terms can be re-priced from the web app
   const canReprice = offer.kind === 'apple.promo' && offer.mode !== null && offer.mode !== 'FREE_TRIAL' && offer.duration !== null;
+  // Offer codes, intro and win-back offers can be ended / re-activated; offers with read problems are view-only
+  const actions = lifecycleActions(offer);
   const pricesId = `offer-prices-${offer.kind}-${offer.storeId}`.replace(/[^A-Za-z0-9_-]/g, '-');
   return (
     <li className="rounded-xl border border-line p-3.5">
@@ -136,6 +141,11 @@ function OfferItem({ subscriptionId, offer }: { subscriptionId: string; offer: S
             Update prices to rule
           </button>
         )}
+        {actions.map((action) => (
+          <button key={action} type="button" className={offerChip} onClick={() => setLifecycle(action)}>
+            {action === 'deactivate' ? 'Deactivate' : 'Activate'}
+          </button>
+        ))}
         <button type="button" className={offerOutline} onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={pricesId}>
           <ChevronDown className={cn('size-3.5 transition-transform', open && 'rotate-180')} aria-hidden="true" />
           {open ? 'Hide prices' : 'Show prices'}
@@ -146,6 +156,18 @@ function OfferItem({ subscriptionId, offer }: { subscriptionId: string; offer: S
           <OfferPrices offer={offer} />
         </div>
       )}
+      {lifecycle && isLifecycleKind(offer.kind) && (
+        <AppleOfferLifecycleDialog
+          subscriptionId={subscriptionId}
+          offer={offer}
+          kind={offer.kind}
+          action={lifecycle}
+          open
+          onOpenChange={(next) => {
+            if (!next) setLifecycle(null);
+          }}
+        />
+      )}
       {updating && <AppleOfferRuleDialog subscriptionId={subscriptionId} target={{ kind: 'update', offer }} open={updating} onOpenChange={setUpdating} />}
     </li>
   );
@@ -154,8 +176,9 @@ function OfferItem({ subscriptionId, offer }: { subscriptionId: string; offer: S
 /**
  * A subscription's offers, in the Atlas Offers card. Promotional offers can be
  * created from a percent-of-current rule, and an existing one re-priced to a
- * rule; every write is previewed, reviewed and applied with the plan's hash.
- * Other offer kinds are read-only here (use the CLI).
+ * rule; offer codes, introductory and win-back offers can be deactivated
+ * (ended) and activated again. Every write is previewed, reviewed and applied
+ * with the plan's hash. Offers with read problems are view-only.
  */
 export function AppleSubscriptionOffers({ subscriptionId }: { subscriptionId: string }) {
   const { data, isLoading, error, refetch } = useAppleSubscriptionOffers(subscriptionId);
@@ -191,8 +214,9 @@ export function AppleSubscriptionOffers({ subscriptionId }: { subscriptionId: st
         </ul>
       )}
       <p className="mt-3.5 text-xs text-muted-foreground">
-        The web app creates and re-prices promotional offers only. Introductory offers, offer codes and win-back offers are changed with the
-        pricingkit CLI.
+        The web app creates and re-prices promotional offers, and deactivates or activates offer codes, introductory and win-back offers. Creating
+        other offer kinds and deleting offers are done with the pricingkit CLI; offer code prices can&apos;t be changed (App Store Connect&apos;s API
+        doesn&apos;t allow it).
       </p>
     </PanelCard>
   );
