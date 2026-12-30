@@ -6,6 +6,12 @@ PricingKit follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). E
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-30
+
+### Changed
+
+- **The home page shows the Buy Me a Coffee button** instead of a text link. The image is served by PricingKit itself, so the page loads nothing from Buy Me a Coffee, and the Content-Security-Policy no longer allows `cdn.buymeacoffee.com`.
+
 ## [2.0.0] - 2026-12-30
 
 The first tagged release: store keys stay in the browser, a pricing core with plans, apply, resume and undo, offers on both stores, the `pricingkit` CLI and MCP server, and the `/docs` site. Read the upgrade notes first if you self-host.
