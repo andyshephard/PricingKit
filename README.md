@@ -13,7 +13,7 @@ Free, open-source regional pricing tool for the App Store and Google Play. Set P
 - **Review before apply** - Every bulk change shows each country before and after; plan files apply only with their hash, idempotently, and can be resumed and undone ([Plans, confirm and undo](https://pricing-kit.com/docs/plans))
 - **Existing subscribers** - Every change says what existing subscribers see: a lower price, nothing, a notice, or a request for consent ([Existing subscribers](https://pricing-kit.com/docs/existing-subscribers))
 - **Pricing quality** - Target proceeds instead of the customer price; reference data shows its age; stale PPP data is capped or inflated
-- **Offers** - App Store promotional offers from a rule in the web app; App Store and Google Play offers in plan files; rules files keep offers in step with base prices ([Apple offers](https://pricing-kit.com/docs/apple-offers), [Google Play offers](https://pricing-kit.com/docs/google-play-offers))
+- **Offers** - In the web app, create and re-price App Store promotional offers, and edit Google Play offers (prices, tags, eligibility, start and end times, added regions) or activate and deactivate them; App Store and Google Play offers in plan files; rules files keep offers in step with base prices ([Apple offers](https://pricing-kit.com/docs/apple-offers), [Google Play offers](https://pricing-kit.com/docs/google-play-offers))
 - **Headless** - A `pricingkit` command line (JSON or YAML specs, `--json` output, exit codes for CI) and an MCP server so agents can plan while people apply ([Command line](https://pricing-kit.com/docs/cli-install))
 - **Several apps, both stores** - Workspaces plan several apps at once, one plan per app, report cross-store parity, and round-trip prices through CSV ([Workspaces](https://pricing-kit.com/docs/workspaces))
 - **Price export** - Download a product's or subscription's current prices as CSV or JSON
@@ -22,6 +22,8 @@ Free, open-source regional pricing tool for the App Store and Google Play. Set P
 ## Getting started
 
 You need an App Store Connect API key (`.p8`, Key ID, Issuer ID) or a Google Play service account JSON key. The in-app guides at `/setup-guide` and the docs ([Connect App Store](https://pricing-kit.com/docs/connect-app-store), [Connect Google Play](https://pricing-kit.com/docs/connect-google-play)) walk through creating them.
+
+Use Node 22 (`.nvmrc`), as CI does.
 
 ```bash
 npm ci
@@ -66,7 +68,7 @@ npm run typecheck   # tsc --noEmit
 npm run lint        # ESLint
 ```
 
-CI runs all three on every pull request. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and testing conventions, and [CHANGELOG.md](CHANGELOG.md) (also at [/docs/changelog](https://pricing-kit.com/docs/changelog)) for behaviour changes.
+CI runs all three on every pull request and every push to `main` and `v2`. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and testing conventions, and [CHANGELOG.md](CHANGELOG.md) (also at [/docs/changelog](https://pricing-kit.com/docs/changelog)) for behaviour changes.
 
 ## Tech stack
 

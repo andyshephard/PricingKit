@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { DOC_LINKS, GITHUB_URL, LICENSE_NAME, ROUTES } from '@/config/site';
+import { DOC_LINKS, GITHUB_URL, LICENSE_NAME, ROUTES, SUPPORT_URL } from '@/config/site';
 
 const footLink = 'rounded-md text-soft transition-colors hover:text-foreground';
 
@@ -31,6 +31,11 @@ export function SiteFooter() {
               <Link href={DOC_LINKS.security} className={footLink}>
                 Security
               </Link>
+            </li>
+            <li>
+              <a href={SUPPORT_URL} className={footLink} target="_blank" rel="noopener noreferrer">
+                Buy me a coffee
+              </a>
             </li>
           </ul>
         </nav>

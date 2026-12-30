@@ -4,7 +4,7 @@ import { SiteHeader, pillPrimary, pillSecondary } from '@/components/site/site-h
 import { SiteFooter } from '@/components/site/site-footer';
 import { OpenAppLink } from '@/components/site/open-app-link';
 import { ExamplePriceTable } from '@/components/landing/example-price-table';
-import { ROUTES, SITE_DESCRIPTION } from '@/config/site';
+import { ROUTES, SITE_DESCRIPTION, SUPPORT_URL } from '@/config/site';
 import { cn } from '@/lib/utils';
 
 export const metadata: Metadata = {
@@ -100,6 +100,22 @@ export default function Home() {
               <p className="text-base leading-relaxed text-soft">{f.body}</p>
             </div>
           ))}
+        </section>
+
+        <section aria-labelledby="support-heading" className="border-t bg-header">
+          <div className="mx-auto max-w-[1200px] px-4 py-16 text-center sm:px-8">
+            <h2 id="support-heading" className="text-[26px] font-bold tracking-[-0.02em] sm:text-[30px]">
+              Free, and it always will be
+            </h2>
+            <p className="mx-auto mt-3 max-w-[560px] text-base leading-relaxed text-soft">
+              PricingKit is free and open source. If it saves you time, you can buy me a coffee.
+            </p>
+            <div className="mt-6 flex justify-center">
+              <a href={SUPPORT_URL} className={pillSecondary} target="_blank" rel="noopener noreferrer">
+                Buy me a coffee
+              </a>
+            </div>
+          </div>
         </section>
       </main>
 

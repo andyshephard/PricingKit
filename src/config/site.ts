@@ -15,6 +15,8 @@ export const SITE_DESCRIPTION =
   'Free, open-source regional pricing for the App Store and Google Play. Set prices from local purchasing power, snapped to real store price points, and review every change before it is applied.';
 
 export const GITHUB_URL = 'https://github.com/andyshephard/PricingKit';
+/** Donations (also in .github/FUNDING.yml and the README) */
+export const SUPPORT_URL = 'https://www.buymeacoffee.com/andyshephard';
 
 export const LICENSE_NAME = 'GPL-3.0';
 
