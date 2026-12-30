@@ -13,7 +13,7 @@ vi.mock('@/hooks/use-play-subscription-offers', () => ({ usePlaySubscriptionOffe
 const { OfferItem } = await import('../play-subscription-offers');
 const { Badge } = await import('@/components/ui/badge');
 
-const render = (raw: Record<string, unknown>) => new Harness(OfferItem, { offer: parsePlayOffer(raw, { productId: PRODUCT, basePlanId: 'annual' }) }).render().tree;
+const render = (raw: Record<string, unknown>) => new Harness(OfferItem, { offer: parsePlayOffer(raw, { productId: PRODUCT, basePlanId: 'annual' }), productId: PRODUCT }).render().tree;
 const badges = (tree: unknown) => findAll(tree, (el) => el.type === Badge).map(textOf);
 
 afterEach(() => {
