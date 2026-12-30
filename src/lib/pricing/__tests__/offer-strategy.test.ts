@@ -61,6 +61,9 @@ describe('offer strategy pricing: parsing', () => {
     expect(problems(promo({ type: 'strategy', strategy: 'bigmac', base: { territory: 'GB', amount: '4.99' }, pppStaleness: { mode: 'cap' } })).join('\n')).toMatch(/pppStaleness goes with/);
     expect(problems(promo({ type: 'strategy', strategy: 'ppp', base: { territory: 'GB', amount: '0' } })).join('\n')).toMatch(/above 0/);
     expect(problems(promo({ type: 'strategy', strategy: 'ppp', base: { amount: '4.99' } })).join('\n')).toMatch(/base\.territory/);
+    // The strategy maths runs in floating point: the base is capped (as the bulk route caps a fixed price)
+    expect(problems(promo({ type: 'strategy', strategy: 'ppp', base: { territory: 'GB', amount: '10000000000000000000000' } })).join('\n')).toMatch(/at most 1000000000/);
+    expect(problems(promo({ type: 'strategy', strategy: 'ppp', base: { territory: 'GB', amount: '1000000000' } }))).toEqual([]);
     expect(problems(promo({ type: 'strategy', strategy: 'custom', base: { territory: 'GB', amount: '4.99' }, multipliers: { US: '11' } })).join('\n')).toMatch(/0\.01 to 10/);
     expect(problems(promo({ type: 'strategy', strategy: 'ppp', base: { territory: 'GB', amount: '4.99' }, exchangeRatesAsOf: '2030-01-01' })).join('\n')).toMatch(/goes with exchangeRates/);
     expect(problems(promo({ type: 'strategy', strategy: 'ppp', base: { territory: 'GB', amount: '4.99' }, rounding: 'nearest-tier' })).length).toBeGreaterThan(0);

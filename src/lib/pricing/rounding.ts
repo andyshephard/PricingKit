@@ -1,7 +1,7 @@
 // Rounding rules for regional prices (charm endings, zero-decimal and CFA
 // currencies, tier ladders). Framework-free; part of the pricing core.
 
-import { decimalFromNumber, decimalToNumber, normalizeDecimal, type Decimal } from './decimal';
+import { addDecimal, compareDecimal, multiplyDecimal, normalizeDecimal, roundDecimal, subtractDecimal, type Decimal, type DecimalRoundingMode } from './decimal';
 
 export type RoundingMode = 'nearest-tier' | 'nearest-99' | 'round-up' | 'none';
 
@@ -170,5 +170,26 @@ export function amountInCurrency(value: number, currencyCode: string): { amount:
  */
 export function roundOfferAmount(amount: Decimal, mode: Exclude<RoundingMode, 'nearest-tier'> | undefined, currencyCode: string): Decimal {
   if (!mode || mode === 'none') return amount;
-  return normalizeDecimal(decimalFromNumber(applyRounding(decimalToNumber(amount), mode, currencyCode), currencyScale(currencyCode)));
+  // applyRounding's endings, on Decimal strings: money never goes through a float here
+  const up = mode === 'round-up';
+  const to: DecimalRoundingMode = up ? 'ceil' : 'half-up';
+  const atLeast = (value: Decimal, min: Decimal) => normalizeDecimal(compareDecimal(value, min) < 0 ? min : value);
+  /** round((p + shift) / step) * step - shift, the zero-decimal charm endings */
+  const ending = (step: Decimal, shift: Decimal) =>
+    subtractDecimal(multiplyDecimal(roundDecimal(multiplyDecimal(addDecimal(amount, shift), divideByStep(step)), 0, to), step), shift);
+  if (CFA_FRANCS.includes(currencyCode)) return normalizeDecimal(multiplyDecimal(roundDecimal(multiplyDecimal(amount, '0.01'), 0, to), '100'));
+  if (isZeroDecimalCurrency(currencyCode)) {
+    if (compareDecimal(amount, '1000') >= 0) return atLeast(ending('100', '10'), '90');
+    if (compareDecimal(amount, '100') >= 0) return atLeast(ending('10', '1'), '9');
+    return normalizeDecimal(roundDecimal(amount, 0, to));
+  }
+  if (up) {
+    const cents = roundDecimal(amount, 2, 'half-up');
+    if (cents.endsWith('.99')) return normalizeDecimal(cents); // already .99
+    return atLeast(subtractDecimal(roundDecimal(amount, 0, 'ceil'), '0.01'), '0.99');
+  }
+  return atLeast(subtractDecimal(roundDecimal(addDecimal(amount, '0.01'), 0, 'half-up'), '0.01'), '0.99');
 }
+
+/** 1 / step for the power-of-ten steps above (exact) */
+const divideByStep = (step: Decimal): Decimal => (step === '100' ? '0.01' : '0.1');

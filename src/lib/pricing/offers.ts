@@ -295,12 +295,16 @@ const positiveDecimal = decimalSchema.refine((v) => !isDecimalString(v) || compa
 /** Custom multipliers: within [0.01, 10], as in a spec's custom strategy */
 const multiplierSchema = decimalSchema.refine((v) => !isDecimalString(v) || (compareDecimal(v, '0.01') >= 0 && compareDecimal(v, '10') <= 0), { message: 'must be from 0.01 to 10' });
 
+/** Largest strategy base amount (the bulk route's fixed-price limit): the strategy maths runs in floating point */
+export const MAX_STRATEGY_OFFER_BASE = '1000000000';
+const strategyBaseAmount = positiveDecimal.refine((v) => !isDecimalString(v) || compareDecimal(v, MAX_STRATEGY_OFFER_BASE) <= 0, { message: `must be at most ${MAX_STRATEGY_OFFER_BASE}` });
+
 /** The spec's strategy target rules (spec.ts targetsSchema), with the base territory required: an offer has no product baseTerritory */
 export const strategyOfferRuleSchema = z
   .object({
     type: z.literal('strategy'),
     strategy: z.enum(SPEC_STRATEGIES),
-    base: z.object({ territory: territorySchema, amount: positiveDecimal, currency: currencySchema.optional() }).strict(),
+    base: z.object({ territory: territorySchema, amount: strategyBaseAmount, currency: currencySchema.optional() }).strict(),
     rounding: z.enum(SPEC_ROUNDINGS).optional(),
     snap: z.enum(['nearest', 'floor', 'ceil']).optional(),
     multipliers: z.record(territorySchema, multiplierSchema).optional(),

@@ -143,7 +143,7 @@ pricingkit apply offers-plan.json --confirm <hash from diff>`}
           <ul>
             <li>
               <code>base.amount</code> is in the same unit as the offer&apos;s own price: the total for the whole duration for a pay-up-front offer, the
-              price of one period for pay as you go.
+              price of one period for pay as you go. It is at most 1,000,000,000.
             </li>
             <li>
               <code>custom</code> takes <code>multipliers</code> (or, in the CLI, <code>multipliersFile</code>); a territory the table leaves out is
