@@ -11,6 +11,8 @@ import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { PanelCard } from '@/components/pricing/strategy-panel';
+import { ApplePricingPicker } from '@/components/pricing/offer-pricing-picker';
+import { isPppFill, strategyDetail } from '@/components/pricing/offer-pricing';
 import { ReviewDialog } from '@/components/pricing/review-dialog';
 import { offerOutline } from '@/components/subscriptions/apple-subscription-offers';
 import { CONFIRM_HASH, downloadText, OfferRunResult, PlanDownloadLink, planFiles, usePlanUrl } from '@/components/subscriptions/offer-run-result';
@@ -43,7 +45,7 @@ type DialogState = { action: 'create' } | { action: 'activate' | 'deactivate'; o
 function InAppOfferDialog({ store, productId, state, onClose }: { store: InAppStore; productId: string; state: DialogState; onClose: () => void }) {
   const plan = usePlanInAppOffer(store, productId);
   const apply = useApplyInAppOfferPlan(store, productId);
-  const [form, setForm] = useState<InAppOfferForm>(emptyInAppOfferForm);
+  const [form, setForm] = useState<InAppOfferForm>(() => emptyInAppOfferForm(store));
   const [confirming, setConfirming] = useState(false);
   const result = plan.data;
   const run = apply.data?.run;
@@ -69,15 +71,15 @@ function InAppOfferDialog({ store, productId, state, onClose }: { store: InAppSt
           <DialogDescription>
             {creating
               ? store === 'google'
-                ? 'An offer on this one-time product, priced at a percentage of its current price in every region it is sold in. PricingKit sends each region an exact amount off (current price minus the offer price), raised to the region’s Play minimum when needed.'
-                : 'An offer code for this in-app purchase, priced at a percentage of its current price in every territory, snapped to each territory’s price points. PricingKit never creates or shows redeemable code values: make the codes in App Store Connect.'
+                ? 'An offer on this one-time product, priced at a percentage of its current price, a fixed price per region or an index strategy. PricingKit sends each region an exact amount off (current price minus the offer price), raised to the region’s Play minimum when needed.'
+                : 'An offer code for this in-app purchase, priced at a percentage of its current price, a fixed price per territory or an index strategy, snapped to each territory’s price points. PricingKit never creates or shows redeemable code values: make the codes in App Store Connect.'
               : state.action === 'deactivate'
                 ? 'Customers can no longer take this offer. Activate it again at any time.'
                 : 'Customers can take this offer again.'}
           </DialogDescription>
           <p className="text-xs text-muted-foreground">
             The web app keeps nothing: download the plan and, after applying, the run log; the <span className="font-mono">pricingkit</span> CLI can resume or
-            undo the run. Fixed prices, Play discounts and tags: use the CLI (<span className="font-mono">inAppOffers</span> in an offer plan spec).
+            undo the run. Play discounts and tags: use the CLI (<span className="font-mono">inAppOffers</span> in an offer plan spec).
           </p>
         </DialogHeader>
 
@@ -87,9 +89,8 @@ function InAppOfferDialog({ store, productId, state, onClose }: { store: InAppSt
               <Label htmlFor="inapp-offer-id">{store === 'google' ? 'Offer ID' : 'Offer code name'}</Label>
               <Input id="inapp-offer-id" value={form.id} onChange={(e) => edit({ id: e.target.value })} placeholder={store === 'google' ? 'spring-sale' : 'Spring sale'} />
             </div>
-            <div className="space-y-1">
-              <Label htmlFor="inapp-offer-percent">Offer price (% of current price)</Label>
-              <Input id="inapp-offer-percent" inputMode="decimal" value={form.percent} onChange={(e) => edit({ percent: e.target.value })} placeholder="75" />
+            <div className="sm:col-span-2">
+              <ApplePricingPicker form={form.pricing} onChange={(pricing) => edit({ pricing })} preview={entry?.strategy} payUpFront={false} inApp={{ snap: store === 'apple' }} />
             </div>
             {store === 'apple' ? (
               <fieldset className="space-y-1.5 sm:col-span-2">
@@ -125,7 +126,7 @@ function InAppOfferDialog({ store, productId, state, onClose }: { store: InAppSt
           <p className="font-mono text-sm font-bold break-all">{state.offer}</p>
         )}
 
-        {problems.length > 0 && form.id + form.percent !== '' && (
+        {problems.length > 0 && form.id !== '' && (
           <ul className="space-y-0.5 text-sm text-destructive">
             {problems.map((p) => (
               <li key={p}>{p}</li>
@@ -180,7 +181,15 @@ function InAppOfferDialog({ store, productId, state, onClose }: { store: InAppSt
                         <TableCell className="font-mono">{row.currentPrice ? `${row.currentPrice} ${row.currency}` : '-'}</TableCell>
                         <TableCell className="font-mono">{row.offerPrice ? `${row.offerPrice} ${row.currency}` : '-'}</TableCell>
                         {store === 'google' && <TableCell className="font-mono">{row.discount ? `${row.discount} ${row.currency}` : '-'}</TableCell>}
-                        <TableCell className="text-xs">{row.flags.join(', ')}</TableCell>
+                        <TableCell className="text-xs">
+                          {[
+                            ...(isPppFill(entry.strategy, row.territory) ? ['PPP fill'] : []),
+                            ...row.flags,
+                            ...(entry.strategy ? [strategyDetail(entry.strategy, row.territory, { amount: row.target, currency: row.currency })] : []),
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </TableCell>
                       </TableRow>
                     ))}
                   </TableBody>

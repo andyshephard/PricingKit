@@ -20,7 +20,12 @@ import {
 } from './changeset';
 import { compareDecimal, isDecimalString, normalizeDecimal, type Decimal } from './decimal';
 import { productKey, type AppRef, type ProductPriceState, type ProductRef } from './model';
-import { deriveOfferPrices, type OfferDerivation, type OfferPreviewRow, type PriceLadder } from './offer-derivation';
+import { deriveOfferPrices, deriveOfferPricesFromTargets, type OfferDerivation, type OfferPreviewRow, type OfferTargetDerivation, type PriceLadder } from './offer-derivation';
+import { describeStrategyOffer, strategyOfferTargets } from './offer-strategy';
+import { roundOfferAmount } from './rounding';
+import type { ReferenceDataId } from './freshness';
+import type { StoreExchangeRates } from './strategies';
+import type { StrategyTargetDetail } from './spec';
 import {
   changedTerritories,
   computeOfferIdempotencyKey,
@@ -159,6 +164,29 @@ export interface OfferPlanInput {
   /** The product's offers of this kind (all of them, for the promotional-offer cap) */
   existing: StoreOffer[];
   deviationThreshold?: Decimal;
+  /** Strategy pricing: the plan's createdAt (PPP staleness policy) */
+  now?: Date;
+  /** Strategy pricing: the store's own conversion, for currencies no offline rate covers */
+  storeRates?: StoreExchangeRates;
+}
+
+/** Strategy pricing (PRI-257): how each territory's target was computed, then snapped */
+export interface OfferStrategyPreview {
+  strategy: string;
+  base: { territory: string; amount: Decimal; currency?: string };
+  /** App Store: snapped rows, one per territory the strategy priced (Google Play: the rows are in `play`) */
+  derivation?: OfferTargetDerivation;
+  /** custom: territories priced with their PPP multiplier (table units) */
+  filled: Record<string, Decimal>;
+  /** Territories priced with PPP data past the staleness policy */
+  pppPastLimit: string[];
+  /** Territories no offline rate covers (priced once the store's conversion is read) */
+  needsStoreRates: string[];
+  referenceData: ReferenceDataId[];
+  /** Per priced territory: the multiplier relative to the base, its source, the exchange rate and its source */
+  territories?: Record<string, StrategyTargetDetail>;
+  /** Google Play offer edits: the phase (1-based) this preview is for (the first strategy-priced phase) */
+  phase?: number;
 }
 
 export type OfferRefusalCode =
@@ -191,6 +219,8 @@ export interface OfferPlanEntry {
   opId?: string;
   /** Per-territory derivation (percent-of-current rules): current price, exact target, snapped price, flags */
   derivation?: OfferDerivation;
+  /** Strategy pricing: targets, sources, PPP fills and the snapped rows */
+  strategy?: OfferStrategyPreview;
   /** Territories whose offer price the plan sets or changes */
   changes: Array<{ territory: string; before: OfferTerritoryPrice | null; after: OfferTerritoryPrice }>;
   refusals: Array<{ code: OfferRefusalCode; message: string }>;
@@ -224,6 +254,7 @@ interface Derived {
   /** Warnings on territories that are priced (e.g. the nearest price point used), "<territory>: <message>" */
   warnings?: string[];
   derivation?: OfferDerivation;
+  strategy?: OfferStrategyPreview;
   refusal?: { code: OfferRefusalCode; message: string };
 }
 
@@ -287,7 +318,6 @@ function derivePrices(input: OfferPlanInput): Derived {
     case 'fixed': {
       const fixed = spec.pricing.prices;
       for (const territory of spec.territories === 'all' ? Object.keys(fixed).sort() : scopeTerritories(spec, base)) {
-        const amount = fixed[territory];
         const state = base.territories[territory];
         const ladder = ladders[territory];
         const currency = state?.current?.currency ?? ladder?.currency;
@@ -295,6 +325,8 @@ function derivePrices(input: OfferPlanInput): Derived {
           skip(territory, 'NOT_CONFIGURED', `${territory} has no base price`);
           continue;
         }
+        // Optional rounding (PRI-257) before the price-point match; absent or "none": the amount as given
+        const amount = roundOfferAmount(fixed[territory], spec.pricing.rounding, currency);
         const point = ladder?.points.find((p) => isDecimalString(p.customerPrice) && compareDecimal(normalizeDecimal(p.customerPrice), amount) === 0);
         if (!point?.id) {
           skip(territory, 'UNRESOLVED_PRICE_POINT', `${amount} ${currency} is not one of ${territory}'s price points`);
@@ -307,6 +339,46 @@ function derivePrices(input: OfferPlanInput): Derived {
         prices[territory] = { currency, amount: normalizeDecimal(amount), pricePointId: point.id, ...(point.proceeds && isDecimalString(point.proceeds) ? { proceeds: normalizeDecimal(point.proceeds) } : {}) };
       }
       return { prices, skipped };
+    }
+    case 'strategy': {
+      const rule = spec.pricing;
+      const computed = strategyOfferTargets(rule, base, {
+        territories: scopeTerritories(spec, base),
+        ...(input.now ? { now: input.now } : {}),
+        ...(input.storeRates ? { storeRates: input.storeRates } : {}),
+      });
+      for (const s of computed.skipped) skipped.push({ ...s, product, offerKey: spec.id });
+      const warnings = [...describeStrategyOffer(rule, computed, 'apple'), ...computed.warnings.map((w) => `${w.territory}: ${w.message}`)];
+      const derivation = deriveOfferPricesFromTargets({
+        targets: computed.targets,
+        snap: rule.snap ?? 'nearest',
+        offer: { mode: spec.mode, duration: spec.duration },
+        billingPeriod: input.billingPeriod,
+        base,
+        ladders,
+        ...(input.deviationThreshold ? { deviationThreshold: input.deviationThreshold } : {}),
+      });
+      for (const row of derivation.rows) {
+        if (row.ok) for (const f of row.flags) if (f.severity === 'warning') warnings.push(`${row.territory}: ${f.message}`);
+        if (!row.ok || row.snappedPrice === null) {
+          skip(row.territory, skipReason(row), row.flags.filter((f) => f.severity === 'error').map((f) => f.message).join('; '));
+        } else if (!row.pricePointId) {
+          skip(row.territory, 'UNRESOLVED_PRICE_POINT', `${row.snappedPrice} ${row.currency} has no price point ID`);
+        } else {
+          prices[row.territory] = { currency: row.currency, amount: row.snappedPrice, pricePointId: row.pricePointId, ...(row.proceeds ? { proceeds: row.proceeds } : {}) };
+        }
+      }
+      const strategy: OfferStrategyPreview = {
+        strategy: rule.strategy,
+        base: rule.base,
+        derivation,
+        filled: computed.filled,
+        pppPastLimit: computed.pppPastLimit,
+        needsStoreRates: computed.needsStoreRates,
+        referenceData: computed.referenceData,
+        territories: computed.details,
+      };
+      return { prices, skipped, warnings, strategy };
     }
     default:
       return { prices, skipped, refusal: { code: 'UNSUPPORTED_PRICING', message: `${spec.pricing.type} pricing is Play-only` } };
@@ -399,6 +471,7 @@ function planOne(input: OfferPlanInput, today: string, plannedPromoCreates = 0):
 
   const derived = derivePrices(input);
   if (derived.derivation) entry.derivation = derived.derivation;
+  if (derived.strategy) entry.strategy = derived.strategy;
   if (derived.warnings) entry.warnings.push(...derived.warnings);
   if (derived.refusal) return refuse(derived.refusal.code, derived.refusal.message);
   const target = targetState(spec, derived.prices);

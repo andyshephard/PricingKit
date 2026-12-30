@@ -119,7 +119,8 @@ export async function loadWorkspace(ctx: CommandContext, path: string): Promise<
     let rules: OfferRules | undefined;
     if (entry.rules) {
       try {
-        rules = parseOfferRules(await readReferenced(ctx, path, entry.rules, `${where}.rules`));
+        // offers[].pricing.multipliersFile is relative to the rules file itself
+        rules = parseOfferRules(await inlineMultiplierFiles(ctx, await readReferenced(ctx, path, entry.rules, `${where}.rules`), join(dirname(path), entry.rules)));
       } catch (error) {
         if (error instanceof InvalidOfferRulesError) throw new CliError(`${where}.rules ${entry.rules}: ${error.message}`, 'INVALID_RULES');
         invalid(error, `${where}.rules ${entry.rules}`, 'INVALID_RULES');
@@ -132,7 +133,7 @@ export async function loadWorkspace(ctx: CommandContext, path: string): Promise<
       const raw = await readReferenced(ctx, path, entry.offers, `${where}.offers`);
       if (kindOf(raw) !== OFFER_PLAN_SPEC_KIND) throw new CliError(`${where}.offers: ${entry.offers} is not a pricingkit.offerPlanSpec`, 'INVALID_WORKSPACE');
       const offersPath = join(dirname(path), entry.offers);
-      const inlined = await inlinePricesFiles(ctx, raw, offersPath);
+      const inlined = await inlinePricesFiles(ctx, await inlineMultiplierFiles(ctx, raw, offersPath), offersPath);
       csvImports.push(...inlined.imports);
       try {
         offers = parseOfferPlanSpec(inlined.text);

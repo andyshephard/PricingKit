@@ -12,6 +12,9 @@ import { googleHeaders, TEST_GOOGLE_TOKEN } from '@/app/api/__tests__/helpers';
 import { PlayAdapter } from '@/lib/adapters/play';
 import { HeaderTokenSource } from '@/lib/token-source';
 import { FakePlayOffers, PKG, PRODUCT, retentionOfferResource, trialOfferResource } from '@/lib/adapters/__tests__/fake-play-offers';
+const getExchangeRates = vi.fn();
+vi.mock('@/lib/exchange-rates/client', () => ({ getExchangeRates: () => getExchangeRates() }));
+
 import { POST as plan } from '../plan/route';
 import { POST as apply } from '../apply/route';
 
@@ -23,6 +26,8 @@ beforeEach(() => {
   store.seed('annual', retentionOfferResource());
   fetchMock.mockReset();
   fetchMock.mockImplementation(store.handle as never);
+  getExchangeRates.mockReset();
+  getExchangeRates.mockRejectedValue(new Error('no operator key'));
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
@@ -71,6 +76,32 @@ describe('POST /api/subscriptions/[id]/offers/plan', () => {
     const activate = await post(plan, 'plan', { action: 'activate', basePlanId: 'annual', offerId: 'annual-half-off' });
     expect(activate.status).toBe(422);
     expect(store.writes()).toEqual([]);
+  });
+
+  it('plans a phase priced by a strategy, with the per-region multiplier and source (PRI-257)', async () => {
+    const custom = { type: 'strategy', strategy: 'custom', base: { territory: 'US', amount: '30' }, multipliers: { US: '1', GB: '0.9' } };
+    const { status, json } = await planEdit({ phases: [custom] });
+    expect(status).toBe(200);
+    expect(json.entry.strategy).toMatchObject({ strategy: 'custom', base: { territory: 'US', amount: '30' } });
+    expect(json.entry.strategy.territories.GB).toMatchObject({ multiplier: '0.9', source: 'custom' });
+    // A region the table leaves out is priced from PPP and marked, never 1.0
+    expect(Object.keys(json.entry.strategy.filled)).toContain('JP');
+    expect(json.entry.strategy.territories.JP).toMatchObject({ source: 'ppp-fill' });
+    expect(json.changeSet.ops[0].after.phases[0].regions.GB).toMatchObject({ type: 'price', currency: 'GBP' });
+    expect(json.entry.warnings.some((w: string) => /Priced by the custom strategy from US 30/.test(w))).toBe(true);
+    expect(store.writes()).toEqual([]);
+
+    // With the operator's rates: recorded per region as the rule's rates
+    getExchangeRates.mockResolvedValue({ base: 'USD', rates: { USD: 1, GBP: 0.5, JPY: 150 }, timestamp: Date.parse('2030-01-02T00:00:00Z') / 1000, fetchedAt: '2030-01-02T00:00:00Z' });
+    const live = await planEdit({ phases: [{ type: 'strategy', strategy: 'direct', base: { territory: 'US', amount: '30' }, rounding: 'none' }] });
+    expect(live.status).toBe(200);
+    expect(live.json.entry.strategy.territories.GB).toMatchObject({ exchangeRate: '0.5', exchangeRateSource: 'spec' });
+    expect(live.json.entry.warnings.some((w: string) => /exchange rates of 2030-01-02/.test(w))).toBe(true);
+
+    const rounded = await planEdit({ phases: [{ type: 'percentOfCurrent', percent: '40', rounding: 'nearest-99' }] });
+    expect(rounded.status).toBe(200);
+    expect((await planEdit({ phases: [{ type: 'strategy', strategy: 'custom', base: { territory: 'US', amount: '30' } }] })).status).toBe(400);
+    expect((await planEdit({ phases: [{ type: 'fixed', prices: { US: '24.99' }, rounding: 'nearest-tier' }] })).status).toBe(400);
   });
 
   it("refuses bad input, another package's subscription and an unknown base plan", async () => {

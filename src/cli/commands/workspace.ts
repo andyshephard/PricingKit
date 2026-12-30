@@ -58,7 +58,10 @@ import {
   baseApplyNote,
   formatOfferPlan,
   formatSyncPlan,
+  offerStrategyFreshness,
   planFromSpec,
+  strategyRulesOf,
+  withOfferFreshness,
   type OfferPlanner,
   type OfferSyncPlanner,
 } from './plan';
@@ -132,9 +135,15 @@ async function planApp(loaded: LoadedWorkspaceApp, adapter: WorkspacePlanningVie
         ...(description ? { description } : {}),
       });
       if (plan.hash !== changeSetHash(plan.changeSet)) throw new CliError('Internal error: plan hash mismatch');
-      changeSet = plan.changeSet;
+      // Strategy-priced rules add their reference data, as `plan --rules` does
+      const freshness = offerStrategyFreshness(
+        strategyRulesOf(loaded.rules.offers.map((o) => o.pricing)),
+        plan.entries.flatMap((e) => (e.strategy ? [e.strategy] : [])),
+        new Date(createdAt)
+      );
+      changeSet = withOfferFreshness(plan.changeSet, freshness);
       manual = plan.manualActions.length;
-      text = [formatSyncPlan(plan)];
+      text = [formatSyncPlan({ ...plan, changeSet })];
     } else {
       changeSet = basePlan!.changeSet;
       text = [formatPlanSummary(summarizeChangeSet(changeSet))];
@@ -150,7 +159,13 @@ async function planApp(loaded: LoadedWorkspaceApp, adapter: WorkspacePlanningVie
     if (plan.hash !== changeSetHash(plan.changeSet)) throw new CliError('Internal error: plan hash mismatch');
     const csv = csvImportOutcomes(offerImports, plan.changeSet, await offerImportStates(offerImports, readOnly(adapter)));
     out.csv.push(...csv);
-    const changeSet = withCsvWarnings(plan.changeSet, csv);
+    // Strategy-priced offers add their reference data, as `plan --spec` with an offer plan spec does
+    const freshness = offerStrategyFreshness(
+      strategyRulesOf([...loaded.offers.offers, ...(loaded.offers.inAppOffers ?? [])].map((o) => o.pricing)),
+      [...plan.entries, ...(plan.inAppEntries ?? [])].flatMap((e) => (e.strategy ? [e.strategy] : [])),
+      new Date(createdAt)
+    );
+    const changeSet = withOfferFreshness(withCsvWarnings(plan.changeSet, csv), freshness);
     out.offers = {
       changeSet,
       text: [formatOfferPlan({ ...plan, changeSet }), ...formatCsvOutcomes(csv)],

@@ -69,7 +69,9 @@ import {
   type CurrencyChange,
   type CurrencyConversion,
 } from './currency-change';
-import { currencyScale } from './rounding';
+import { currencyScale, roundOfferAmount } from './rounding';
+import { describeStrategyOffer, strategyOfferTargets, type StrategyOfferTargets } from './offer-strategy';
+import type { StoreExchangeRates } from './strategies';
 import { ABOVE_STORE_MAXIMUM, checkPlayPriceRange, RAISED_TO_STORE_MINIMUM } from './play-price-ranges';
 import { deviationRatio } from './snap';
 
@@ -87,6 +89,10 @@ export type PlayFlagCode =
   | 'SPAN_NOT_COMPARABLE'
   | 'INVALID_AMOUNT'
   | 'DEVIATION_ABOVE_THRESHOLD'
+  /** strategy pricing: the strategy gave no price for the region (no currency, no rate in any source) */
+  | 'NO_STRATEGY_PRICE'
+  /** strategy pricing: the strategy's own note (suspect or stale index figure, PPP fill, rate source) */
+  | 'STRATEGY_NOTE'
   | typeof RAISED_TO_STORE_MINIMUM
   | typeof ABOVE_STORE_MAXIMUM;
 
@@ -115,6 +121,8 @@ export interface PlayPreviewRow {
   discountPercent: Decimal | null;
   /** percentOfCurrent: the unsnapped target and how far Play's price is from it */
   exactTarget?: Decimal;
+  /** percentOfCurrent with a rounding other than "none": the rounded target Play was asked to price (deviation is measured against it) */
+  roundedTarget?: Decimal;
   deviation?: Decimal;
   deviationRatio?: Decimal;
   /** Whether the base plan is open to new subscribers here (the offer follows it) */
@@ -146,9 +154,23 @@ export interface PlayDerivationInput {
    * Default: the built-in fallback rates (offer plans are made offline).
    */
   conversionRates?: ConversionRates[];
+  /** strategy pricing: the plan's createdAt (PPP staleness policy) */
+  now?: Date;
+  /** strategy pricing: Play's own conversion, for currencies no offline rate covers */
+  storeRates?: StoreExchangeRates;
 }
 
 const TARGET_SCALE = 6;
+
+/** strategy pricing: the unsnapped targets for the derivation's regions (pure; the same in the adapter and the plan) */
+export function playStrategyTargets(input: Pick<PlayDerivationInput, 'pricing' | 'base' | 'territories' | 'now' | 'storeRates'>): StrategyOfferTargets | undefined {
+  if (input.pricing.type !== 'strategy') return undefined;
+  return strategyOfferTargets(input.pricing, input.base, {
+    territories: playDerivationRegions(input),
+    ...(input.now ? { now: input.now } : {}),
+    ...(input.storeRates ? { storeRates: input.storeRates } : {}),
+  });
+}
 
 /**
  * A region Play moved to a new billing currency whose base plan still has its
@@ -243,8 +265,9 @@ export function playRuleBasis(pricing: PlayPhasePricing): PercentOfCurrentRule['
  * the adapter to turn into a Play price. Regions without a base price are
  * left out (the derivation flags them).
  */
-export function playPercentTargets(input: Pick<PlayDerivationInput, 'pricing' | 'phase' | 'billingPeriod' | 'base' | 'territories' | 'conversionRates'>): Record<string, { currency: string; amount: Decimal }> {
+export function playPercentTargets(input: Pick<PlayDerivationInput, 'pricing' | 'phase' | 'billingPeriod' | 'base' | 'territories' | 'conversionRates' | 'now' | 'storeRates'>): Record<string, { currency: string; amount: Decimal }> {
   const pricing = input.pricing;
+  if (pricing.type === 'strategy') return playStrategyTargets(input)?.targets ?? {};
   if (pricing.type !== 'percentOfCurrent') return {};
   const factor = percentFactor(pricing, input.phase.duration, input.billingPeriod);
   if (!factor) return {};
@@ -256,7 +279,9 @@ export function playPercentTargets(input: Pick<PlayDerivationInput, 'pricing' | 
     const moved = movedBase(input.base.territories[region], input.conversionRates);
     if (moved && !moved.conversion) continue;
     const base = moved?.conversion ? { currency: moved.moved.to, amount: moved.conversion.converted } : current;
-    out[region] = { currency: base.currency, amount: roundDecimal(exactTarget(base.amount, factor), currencyScale(base.currency) + 2) };
+    const exact = exactTarget(base.amount, factor);
+    // Optional rounding (PRI-257): Play prices the rounded target; absent or "none": as before
+    out[region] = { currency: base.currency, amount: pricing.rounding && pricing.rounding !== 'none' ? roundOfferAmount(exact, pricing.rounding, base.currency) : roundDecimal(exact, currencyScale(base.currency) + 2) };
   }
   return out;
 }
@@ -307,6 +332,7 @@ export function derivePlayPhasePrices(input: PlayDerivationInput): PlayPreviewRo
   const threshold = normalizeDecimal(input.deviationThreshold ?? DEFAULT_OFFER_DEVIATION_THRESHOLD);
   const ratio = playDurationRatio(input.phase.duration, input.billingPeriod);
   const factor = pricing.type === 'percentOfCurrent' ? percentFactor(pricing, input.phase.duration, input.billingPeriod) : undefined;
+  const strategy = playStrategyTargets(input);
 
   return playDerivationRegions(input).map((region): PlayPreviewRow => {
     const state = base.territories[region];
@@ -451,22 +477,48 @@ export function derivePlayPhasePrices(input: PlayDerivationInput): PlayPreviewRo
           row.flags.push(flag('NO_AMOUNT', 'error', `The rule gives no price for ${region}`));
           return row;
         }
-        const amount = ruleAmount(written, 'price');
-        if (amount === undefined) return row;
+        const given = ruleAmount(written, 'price');
+        if (given === undefined) return row;
+        // Optional rounding (PRI-257) before the range check; absent or "none": the price as given
+        const amount = roundOfferAmount(given, pricing.rounding, currency);
         const { price } = fitPhasePrice(row, amount, scale, (asked, raised) => `${asked} ${currency}${raised ? `, raised to Google Play's minimum ${raised} ${currency},` : ''}`);
         row.config = { type: 'price', currency, amount: price };
         row.offerPrice = price;
         break;
       }
-      case 'percentOfCurrent': {
-        if (!factor) {
-          row.flags.push(flag('SPAN_NOT_COMPARABLE', 'error', `The rule can't price a ${input.phase.duration} phase on a ${input.billingPeriod} base plan`));
-          return row;
+      case 'percentOfCurrent':
+      case 'strategy': {
+        // The target Play is asked to price: percent of the base (optionally rounded), or the strategy's
+        let target: Decimal;
+        if (pricing.type === 'percentOfCurrent') {
+          if (!factor) {
+            row.flags.push(flag('SPAN_NOT_COMPARABLE', 'error', `The rule can't price a ${input.phase.duration} phase on a ${input.billingPeriod} base plan`));
+            return row;
+          }
+          row.exactTarget = exactTarget(current, factor);
+          target = row.exactTarget;
+          if (pricing.rounding && pricing.rounding !== 'none') {
+            row.roundedTarget = roundOfferAmount(row.exactTarget, pricing.rounding, currency);
+            target = row.roundedTarget;
+          }
+        } else {
+          const computed = strategy?.targets[region];
+          if (!computed) {
+            const why = strategy?.skipped.find((x) => x.territory === region)?.detail;
+            row.flags.push(flag('NO_STRATEGY_PRICE', 'error', why ?? `The ${pricing.strategy} strategy gave no price for ${region}`));
+            return row;
+          }
+          if (computed.currency !== currency) {
+            row.flags.push(flag('CURRENCY_MISMATCH', 'error', `The ${pricing.strategy} strategy priced ${region} in ${computed.currency}, the base price is in ${currency}`));
+            return row;
+          }
+          for (const note of strategy?.warnings ?? []) if (note.territory === region) row.flags.push(flag('STRATEGY_NOTE', 'warning', note.message));
+          row.exactTarget = computed.amount;
+          target = computed.amount;
         }
-        row.exactTarget = exactTarget(current, factor);
         const snapped = input.snapped?.resolved[region];
         if (!snapped) {
-          row.flags.push(flag('NO_PLAY_PRICE', 'error', input.snapped?.unresolved[region] ?? `Play gave no price for ${row.exactTarget} ${currency}`));
+          row.flags.push(flag('NO_PLAY_PRICE', 'error', input.snapped?.unresolved[region] ?? `Play gave no price for ${target} ${currency}`));
           return row;
         }
         if (snapped.currency !== currency) {
@@ -478,15 +530,15 @@ export function derivePlayPhasePrices(input: PlayDerivationInput): PlayPreviewRo
           row,
           played,
           scale,
-          (asked, raised) => `Play's price for the target ${row.exactTarget} ${currency}, ${asked},${raised ? ` raised to Google Play's minimum ${raised} ${currency},` : ''}`,
+          (asked, raised) => `Play's price for the target ${target} ${currency}, ${asked},${raised ? ` raised to Google Play's minimum ${raised} ${currency},` : ''}`,
         );
         row.config = { type: 'price', currency, amount };
         row.offerPrice = amount;
-        row.deviation = subtractDecimal(amount, row.exactTarget);
-        row.deviationRatio = deviationRatio(row.exactTarget, amount);
+        row.deviation = subtractDecimal(amount, target);
+        row.deviationRatio = deviationRatio(target, amount);
         if (compareDecimal(row.deviationRatio, threshold) > 0) {
           // A warning only (board decision 2026-12-14, no skips): Play's price is written and the plan says how far it is from the rule
-          row.flags.push(flag('DEVIATION_ABOVE_THRESHOLD', 'warning', `Play's price ${amount} is ${row.deviationRatio} away from the target ${row.exactTarget} (threshold ${threshold}); written as ${amount === played ? "Play's price" : amount === fitted ? "Google Play's minimum" : 'the highest Play price below the base price'}`));
+          row.flags.push(flag('DEVIATION_ABOVE_THRESHOLD', 'warning', `Play's price ${amount} is ${row.deviationRatio} away from the target ${target} (threshold ${threshold}); written as ${amount === played ? "Play's price" : amount === fitted ? "Google Play's minimum" : 'the highest Play price below the base price'}`));
         }
         break;
       }
@@ -594,6 +646,10 @@ export interface PlayOfferPlanInput {
   deviationThreshold?: Decimal;
   /** Rates for regions Play moved to a new billing currency (default: the built-in fallback rates); see derivePlayPhasePrices */
   conversionRates?: ConversionRates[];
+  /** strategy pricing: the plan's createdAt (PPP staleness policy) */
+  now?: Date;
+  /** strategy pricing: Play's own conversion, for currencies no offline rate covers */
+  storeRates?: StoreExchangeRates;
 }
 
 export interface PlanPlayOffersInput {
@@ -757,7 +813,22 @@ function planPlayOne(input: PlayOfferPlanInput, now: number): { entry: OfferPlan
     ...(input.snapped ? { snapped: input.snapped } : {}),
     ...(spec.play?.deviationThreshold ?? input.deviationThreshold ? { deviationThreshold: spec.play?.deviationThreshold ?? input.deviationThreshold } : {}),
     ...(input.conversionRates ? { conversionRates: input.conversionRates } : {}),
+    ...(input.now ? { now: input.now } : {}),
+    ...(input.storeRates ? { storeRates: input.storeRates } : {}),
   });
+  const strategy = playStrategyTargets({ pricing, base, territories: spec.territories, ...(input.now ? { now: input.now } : {}), ...(input.storeRates ? { storeRates: input.storeRates } : {}) });
+  if (strategy && pricing.type === 'strategy') {
+    entry.warnings.push(...describeStrategyOffer(pricing, strategy, 'google'));
+    entry.strategy = {
+      strategy: pricing.strategy,
+      base: pricing.base,
+      filled: strategy.filled,
+      pppPastLimit: strategy.pppPastLimit,
+      needsStoreRates: strategy.needsStoreRates,
+      referenceData: strategy.referenceData,
+      territories: strategy.details,
+    };
+  }
   for (const row of rows) {
     for (const f of row.flags) if (f.severity === 'warning') entry.warnings.push(`${row.region}: ${f.message}`);
     if (!row.ok) skipped.push({ product, territory: row.region, offerKey: spec.id, reason: skipReason(row), detail: row.flags.filter((f) => f.severity === 'error').map((f) => f.message).join('; ') });
@@ -779,7 +850,7 @@ function planPlayOne(input: PlayOfferPlanInput, now: number): { entry: OfferPlan
 
   const closed = ok.filter((r) => !r.newSubscriberAvailability).map((r) => r.region);
   if (closed.length) entry.warnings.push(`${closed.join(', ')}: the base plan is closed to new subscribers there, so the offer is too (it follows the base plan)`);
-  if (pricing.type === 'percentOfCurrent') {
+  if (pricing.type === 'percentOfCurrent' || pricing.type === 'strategy') {
     entry.warnings.push("Play has no price ladder: each target is made a valid price with Play's own price conversion (convertRegionPrices), so the rule's snap mode doesn't apply.");
   }
   if (pricing.type === 'play.relativeDiscount' && compareDecimal(normalizeDecimal(pricing.fraction), '0.5') !== 0) {
@@ -1127,6 +1198,8 @@ export interface PlayOfferEditInput {
   regionsVersion?: string;
   deviationThreshold?: Decimal;
   conversionRates?: ConversionRates[];
+  /** strategy phases: Play's own conversion, for currencies no offline rate covers */
+  storeRates?: StoreExchangeRates;
   createdAt?: string;
   id?: string;
 }
@@ -1146,23 +1219,40 @@ function freePhase(phase: PlayOfferState['phases'][number]): boolean {
 }
 
 /**
- * percentOfCurrent phases of an edit: each region's exact target, by phase
- * index (undefined for other phases), for the adapter to price with Play's
- * conversion and pass back as `snapped`.
+ * percentOfCurrent and strategy phases of an edit: each region's exact
+ * target, by phase index (undefined for other phases), for the adapter to
+ * price with Play's conversion and pass back as `snapped`. Strategy phases
+ * need `now` (the plan's createdAt) and, for currencies no offline rate
+ * covers, `storeRates`, as the plan gets them.
  */
 export function playOfferEditTargets(
   offer: PlayOfferState,
   edit: PlayOfferEdit,
   billingPeriod: string,
   base: ProductPriceState,
-  conversionRates?: ConversionRates[]
+  conversionRates?: ConversionRates[],
+  strategy: { now?: Date; storeRates?: StoreExchangeRates } = {}
 ): Array<Record<string, { currency: string; amount: Decimal }> | undefined> {
   return offer.phases.map((phase, i) => {
     const rule = edit.phases?.[i];
-    if (!rule || rule.type !== 'percentOfCurrent') return undefined;
+    if (!rule || (rule.type !== 'percentOfCurrent' && rule.type !== 'strategy')) return undefined;
     const territories = playPhaseEditRegions(offer, rule, edit.addRegions);
-    return playPercentTargets({ pricing: rule, phase, billingPeriod, base, territories, ...(conversionRates ? { conversionRates } : {}) });
+    return playPercentTargets({
+      pricing: rule,
+      phase,
+      billingPeriod,
+      base,
+      territories,
+      ...(conversionRates ? { conversionRates } : {}),
+      ...(strategy.now ? { now: strategy.now } : {}),
+      ...(strategy.storeRates ? { storeRates: strategy.storeRates } : {}),
+    });
   });
+}
+
+/** Whether an edit prices any phase by strategy (the adapter then reads Play's conversion rates for currencies the offline tables lack) */
+export function playOfferEditUsesStrategy(edit: PlayOfferEdit): boolean {
+  return (edit.phases ?? []).some((p) => p.type === 'strategy');
 }
 
 /**
@@ -1251,7 +1341,25 @@ export function planPlayOfferEdit(input: PlayOfferEditInput): OfferPlan {
       ...(input.snapped?.[i] ? { snapped: input.snapped[i] } : {}),
       ...(input.deviationThreshold ? { deviationThreshold: input.deviationThreshold } : {}),
       ...(input.conversionRates ? { conversionRates: input.conversionRates } : {}),
+      ...(rule.type === 'strategy' ? { now: new Date(now), ...(input.storeRates ? { storeRates: input.storeRates } : {}) } : {}),
     });
+    if (rule.type === 'strategy') {
+      const computed = playStrategyTargets({ pricing: rule, base, territories: covers, now: new Date(now), ...(input.storeRates ? { storeRates: input.storeRates } : {}) });
+      if (computed) {
+        entry.warnings.push(...describeStrategyOffer(rule, computed, 'google').map((w) => (current.phases.length > 1 ? `${label}: ${w}` : w)));
+        // One preview per entry: the first strategy phase's (each phase's own warnings name it)
+        entry.strategy ??= {
+          strategy: rule.strategy,
+          base: rule.base,
+          filled: computed.filled,
+          pppPastLimit: computed.pppPastLimit,
+          needsStoreRates: computed.needsStoreRates,
+          referenceData: computed.referenceData,
+          territories: computed.details,
+          phase: i + 1,
+        };
+      }
+    }
     for (const row of phaseRows) {
       row.phase = i + 1;
       rows.push(row);
@@ -1266,7 +1374,7 @@ export function planPlayOfferEdit(input: PlayOfferEditInput): OfferPlan {
         else entry.warnings.push(`${prefix}: keeps its current price; ${detail}`);
       }
     }
-    if (rule.type === 'percentOfCurrent') {
+    if (rule.type === 'percentOfCurrent' || rule.type === 'strategy') {
       entry.warnings.push(`${label}: Play has no price ladder; each target is made a valid price with Play's own price conversion (convertRegionPrices).`);
     }
     if (rule.type === 'play.relativeDiscount' && compareDecimal(normalizeDecimal(rule.fraction), '0.5') !== 0) {

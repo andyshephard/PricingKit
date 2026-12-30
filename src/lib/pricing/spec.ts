@@ -64,6 +64,7 @@
 // from a prices CSV ("pricesFile", read by the CLI, see prices-csv.ts).
 
 import { z } from 'zod';
+import { SPEC_ROUNDINGS, SPEC_STRATEGIES, type SpecRounding, type SpecStrategy } from './strategy-options';
 import { appRefSchema, productRefSchema, type PlanSkip } from './changeset';
 import { compareDecimal, decimalFromNumber, decimalToNumber, divideDecimal, isDecimalString, multiplyDecimal, normalizeDecimal, roundDecimal, type Decimal } from './decimal';
 import { isCalendarDate, type AppRef, type ProductPriceState, type ProductRef } from './model';
@@ -122,16 +123,7 @@ export type SpecTargets =
   /** One base price spread to each territory by a pricing strategy (strategies.ts) */
   | StrategyTargets;
 
-/**
- * Strategies a spec can name: the price-parity indexes (ppp = GDP PPP,
- * ppp-household = household consumption PPP), plain conversion, and "custom"
- * (a per-territory multiplier table)
- */
-export const SPEC_STRATEGIES = ['ppp', 'ppp-household', 'bigmac', 'netflix', 'direct', 'custom'] as const;
-export type SpecStrategy = (typeof SPEC_STRATEGIES)[number];
-/** Rounding before snapping (rounding.ts); "nearest-tier" needs a tier ladder, which snapping to store prices replaces */
-export const SPEC_ROUNDINGS = ['none', 'nearest-99', 'round-up'] as const;
-export type SpecRounding = (typeof SPEC_ROUNDINGS)[number];
+export { SPEC_STRATEGIES, SPEC_ROUNDINGS, type SpecStrategy, type SpecRounding } from './strategy-options';
 
 export interface StrategyTargets {
   type: 'strategy';
@@ -443,6 +435,24 @@ export interface SpecTargetResult {
    * PPP freshness entry stale, so refuseStale refuses it.
    */
   pppPastLimit?: string[];
+  /**
+   * strategy targets, only when asked for (`options.details`): each priced
+   * territory's multiplier relative to the base territory (custom: the
+   * table's ratio, or the PPP fill's), where it came from, and the exchange
+   * rate's source. For previews; never hashed.
+   */
+  details?: Record<string, StrategyTargetDetail>;
+}
+
+/** How a strategy priced one territory (SpecTargetResult.details) */
+export interface StrategyTargetDetail {
+  /** Relative to the base territory, 4 decimal places */
+  multiplier: Decimal;
+  /** calculateRegionalPrice's multiplierSource; "ppp-fill" for a territory the custom table left out */
+  source: string;
+  /** Units of the territory's currency per USD, 6 significant decimals, and where the rate came from */
+  exchangeRate?: Decimal;
+  exchangeRateSource?: 'spec' | 'fallback' | 'store';
 }
 
 /**
@@ -455,14 +465,20 @@ export interface SpecTargetResult {
 export function specTargets(
   entry: PricingSpecProduct,
   state: ProductPriceState,
-  options: { now?: Date; storeRates?: StoreExchangeRates } = {}
+  options: { now?: Date; storeRates?: StoreExchangeRates; details?: boolean } = {}
 ): SpecTargetResult {
   const product = state.product;
   const targets: Record<string, ResolveTarget> = {};
   const skipped: PlanSkip[] = [];
   const skip = (territory: string, reason: PlanSkip['reason'], detail: string) => skipped.push({ product, territory, reason, detail });
 
-  if (entry.targets.type === 'strategy') return strategyTargets(entry.targets, state, skip, targets, skipped, options.now ?? new Date(), options.storeRates);
+  if (entry.targets.type === 'strategy') {
+    const result = strategyTargets(entry.targets, state, skip, targets, skipped, options.now ?? new Date(), options.storeRates);
+    if (options.details) return result;
+    const { details: _details, ...rest } = result;
+    void _details;
+    return rest;
+  }
 
   // A territory the store moved to a new billing currency is converted (board decision 2026-12-14: never skipped),
   // offline first as for strategies (PRI-197): the spec's exchangeRates, then the built-in fallback table, then
@@ -618,6 +634,7 @@ function strategyTargets(
     ? { order: ['fallback', 'store'], primaryLabel: "the spec's exchangeRates", ...(storeRates ? { store: storeRates } : {}) }
     : { order: ['store'], primaryLabel: `PricingKit's built-in fallback rates (${REFERENCE_DATA.fallbackExchangeRates.asOf})`, ...(storeRates ? { store: storeRates } : {}) };
   const needsStoreRates: string[] = [];
+  const details: Record<string, StrategyTargetDetail> = {};
   const baseAmount = decimalToNumber(t.base.amount);
   const warnings: Array<{ territory: string; message: string }> = [];
 
@@ -696,6 +713,12 @@ function strategyTargets(
       continue;
     }
     targets[territory] = { currency, amount: normalizeDecimal(decimalFromNumber(price.rawPrice, currencyScale(currency))) };
+    details[territory] = {
+      multiplier: normalizeDecimal(decimalFromNumber(price.multiplier, 4)),
+      source: custom && filled[territory] ? 'ppp-fill' : (price.multiplierSource ?? t.strategy),
+      ...(Number.isFinite(price.exchangeRate) && price.exchangeRate > 0 ? { exchangeRate: normalizeDecimal(decimalFromNumber(price.exchangeRate, 6)) } : {}),
+      ...(price.exchangeRateSource ? { exchangeRateSource: price.exchangeRateSource === 'live' ? (t.exchangeRates ? 'spec' : 'fallback') : price.exchangeRateSource } : {}),
+    };
     // The plan names the territory itself: drop the strategy's own "XX: " prefix
     for (const message of price.warnings ?? []) warnings.push({ territory, message: message.startsWith(`${territory}: `) ? message.slice(territory.length + 2) : message });
   }
@@ -708,6 +731,7 @@ function strategyTargets(
     ...(Object.keys(usedFills).length > 0 ? { filled: usedFills } : {}),
     ...(needsStoreRates.length > 0 ? { needsStoreRates } : {}),
     ...(pppPastLimit.length > 0 ? { pppPastLimit } : {}),
+    details,
   };
 }
 

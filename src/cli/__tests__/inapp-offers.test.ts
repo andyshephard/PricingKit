@@ -91,6 +91,25 @@ describe('Google Play one-time product offers', () => {
     expect(readPlan('undo.json').ops[0]).toMatchObject({ kind: 'deactivateOffer' });
   });
 
+  it('plan with a strategy-priced in-app offer (PRI-257): multipliersFile inlined, PPP fills listed, reference data recorded', async () => {
+    writeFileSync(join(tmp.dir, 'm.csv'), 'territory,multiplier\nUS,1\nGB,0.6\n');
+    writeJson('offers.json', {
+      kind: 'pricingkit.offerPlanSpec',
+      schemaVersion: 1,
+      app: { packageName: OT_PKG },
+      inAppOffers: [{ id: 'by-index', kind: 'play.oneTimeOffer', product: OT_PRODUCT, pricing: { type: 'strategy', strategy: 'custom', base: { territory: 'US', amount: '2.99' }, multipliersFile: 'm.csv' } }],
+    });
+    const planned = await run(['plan', '--spec', 'offers.json', '--out', 'plan.json'], { env, cwd: tmp.dir });
+    expect(planned.code).toBe(2);
+    const plan = readPlan('plan.json');
+    expect(plan.ops[0]).toMatchObject({ kind: 'createOffer' });
+    // DE isn't in the table: priced with its PPP multiplier, so PPP joins the reference data
+    expect((plan.dataFreshness ?? []).map((f) => f.id)).toEqual(expect.arrayContaining(['ppp']));
+    const messages = (plan.warnings ?? []).map((w) => w.message).join('\n');
+    expect(messages).toMatch(/Priced by the custom strategy from US 2\.99/);
+    expect(messages).toMatch(/PPP fill .*DE/);
+  });
+
   it('offer deactivate|delete --in-app plans one lifecycle op; delete of an active offer is refused', async () => {
     store.seed(discountedOfferResource());
     const off = await run(['offer', 'deactivate', '--package-name', OT_PKG, '--in-app', OT_PRODUCT, '--offer', 'winter-sale', '--out', 'off.json'], { env, cwd: tmp.dir });

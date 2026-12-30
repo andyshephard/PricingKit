@@ -10,17 +10,41 @@ import {
   OfferLifecycleError,
   OfferRuleError,
   parseOfferSpec,
+  SPEC_ROUNDINGS,
+  strategyOfferRuleSchema,
+  type OfferPricingRule,
   type OfferSpec,
   type ProductRef,
 } from '@/lib/pricing';
 import { appleErrorResponse } from '../../../../_lib/error-response';
+import { withLiveRates } from '@/app/api/_lib/offer-strategy-rates';
 import { rejectCrossSite, readJsonBody, LARGE_BODY_LIMIT } from '@/lib/request-guard';
 
-const rule = {
-  percent: z.string().min(1).max(20),
-  basis: z.enum(['perPeriod', 'totalOverDuration']),
-  snap: z.enum(['nearest', 'floor', 'ceil']).default('nearest'),
-};
+const snap = z.enum(['nearest', 'floor', 'ceil']);
+const rounding = z.enum(SPEC_ROUNDINGS).optional();
+
+/**
+ * The offer's pricing (the shared offer pricing picker, PRI-257): percent of
+ * each territory's current price, a fixed price per territory, or an index
+ * strategy from one territory's price (the core's strategy rule, as in an
+ * offer plan spec). parseOfferSpec checks the rest.
+ */
+const pricing = z.discriminatedUnion('type', [
+  z
+    .object({ type: z.literal('percentOfCurrent'), percent: z.string().min(1).max(20), basis: z.enum(['perPeriod', 'totalOverDuration']), snap: snap.default('nearest'), rounding })
+    .strict(),
+  z
+    .object({
+      type: z.literal('fixed'),
+      prices: z
+        .record(z.string().regex(/^[A-Z]{2}$/, 'territory must be ISO 3166-1 alpha-2, e.g. "GB"'), z.string().min(1).max(24))
+        .refine((r) => Object.keys(r).length > 0 && Object.keys(r).length <= 250, { message: 'give between 1 and 250 territories' }),
+      rounding,
+    })
+    .strict(),
+  strategyOfferRuleSchema,
+]);
+const rule = { pricing };
 
 /** The offer kinds the web app can end and re-activate */
 const lifecycleKind = z.enum(['apple.offerCode', 'apple.intro', 'apple.winBack']);
@@ -44,8 +68,9 @@ const bodySchema = z.discriminatedUnion('action', [
 ]);
 
 // POST /api/apple/subscriptions/[id]/offers/plan
-// Dry run: plans creating a promotional offer from a percent-of-current rule,
-// re-pricing an existing one to its rule, or ending (deactivate) / re-activating
+// Dry run: plans creating a promotional offer from a pricing rule (percent of
+// current, fixed per territory, or an index strategy), re-pricing an existing
+// one to a rule, or ending (deactivate) / re-activating
 // an offer code, introductory or win-back offer (`planOfferLifecycle`; a
 // refusal is 422 OFFER_LIFECYCLE_REFUSED, no plan). Reads only; returns the plan
 // (pricingkit.changeset), its hash (what an apply must confirm) and the
@@ -99,7 +124,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         throw error;
       }
     }
-    const pricing = { type: 'percentOfCurrent' as const, percent: body.percent, basis: body.basis, snap: body.snap };
+    // A strategy rule is priced at the operator's exchange rates, as the bulk modals are (fallback table without them)
+    const [pricing] = await withLiveRates([body.pricing as OfferPricingRule]);
 
     let spec: OfferSpec;
     if (body.action === 'create') {

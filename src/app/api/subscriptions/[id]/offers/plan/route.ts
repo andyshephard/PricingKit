@@ -17,10 +17,13 @@ import {
   PLAY_OFFER_TAG_PATTERN,
   PlayOfferLifecycleError,
   playTargetingSchema,
+  SPEC_ROUNDINGS,
+  strategyOfferRuleSchema,
   type PlayOfferEdit,
   type ProductRef,
 } from '@/lib/pricing';
 import { rejectCrossSite, readJsonBody, LARGE_BODY_LIMIT } from '@/lib/request-guard';
+import { withLiveRates } from '@/app/api/_lib/offer-strategy-rates';
 
 const decimal = z
   .string()
@@ -31,14 +34,17 @@ const region = z.string().regex(/^[A-Z]{2}$/, 'region must be ISO 3166-1 alpha-2
 const amounts = z.record(region, decimal).refine((r) => Object.keys(r).length > 0 && Object.keys(r).length <= 250, { message: 'give between 1 and 250 regions' });
 const time = z.string().max(40).refine(isRfc3339Timestamp, { message: 'must be an RFC 3339 timestamp such as "2027-01-31T00:00:00Z"' }).nullable().optional();
 
-/** One phase of the edit, in the offer's phase order */
+const rounding = z.enum(SPEC_ROUNDINGS).optional();
+
+/** One phase of the edit, in the offer's phase order (strategy and rounding: the shared offer pricing picker, PRI-257) */
 const phaseSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('keep') }).strict(),
   z
-    .object({ type: z.literal('percentOfCurrent'), percent: decimal, basis: z.enum(['perPeriod', 'totalOverDuration']).optional() })
+    .object({ type: z.literal('percentOfCurrent'), percent: decimal, basis: z.enum(['perPeriod', 'totalOverDuration']).optional(), rounding })
     .strict()
     .transform((p) => ({ ...p, snap: 'nearest' as const })),
-  z.object({ type: z.literal('fixed'), prices: amounts }).strict(),
+  z.object({ type: z.literal('fixed'), prices: amounts, rounding }).strict(),
+  strategyOfferRuleSchema,
   z.object({ type: z.literal('play.relativeDiscount'), fraction: decimal }).strict(),
   z.object({ type: z.literal('play.absoluteDiscount'), amounts }).strict(),
   z.object({ type: z.literal('free') }).strict(),
@@ -99,7 +105,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (body.action === 'edit') {
       const edit: PlayOfferEdit = {
         key: body.offerId,
-        ...(body.phases ? { phases: body.phases } : {}),
+        // A strategy phase is priced at the operator's exchange rates, as the bulk modals are (fallback table without them)
+        ...(body.phases ? { phases: await withLiveRates(body.phases) } : {}),
         ...(body.addRegions ? { addRegions: body.addRegions } : {}),
         ...(body.tags ? { tags: body.tags } : {}),
         ...(body.targeting ? { targeting: body.targeting } : {}),

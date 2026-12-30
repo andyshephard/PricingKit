@@ -1,6 +1,8 @@
 // Pure helpers for the in-app purchase Offers card (PRI-253): the create
-// form's checks and request body, the review list from a plan entry, and how
-// an offer reads in the list. No React, so they are tested directly.
+// form's checks and request body (pricing from the shared offer pricing
+// picker, PRI-257: percent of current, fixed per territory or an index
+// strategy, with rounding), the review list from a plan entry, and how an
+// offer reads in the list. No React, so they are tested directly.
 
 import {
   APPLE_IAP_OFFER_CODE_ELIGIBILITIES,
@@ -21,6 +23,7 @@ import {
   type StoreOffer,
 } from '@/lib/pricing';
 import type { ReviewChange } from '@/components/pricing/review-summary';
+import { applePricingRequest, initialApplePricingForm, initialStrategyForm, isPppFill, strategyDetail, type AppleOfferPricingForm } from '@/components/pricing/offer-pricing';
 import type { InAppStore } from '@/hooks/use-inapp-offers';
 
 export const ELIGIBILITY_LABELS: Record<AppleIapOfferCodeEligibility, string> = {
@@ -32,8 +35,8 @@ export const ELIGIBILITY_LABELS: Record<AppleIapOfferCodeEligibility, string> = 
 export interface InAppOfferForm {
   /** Play offer ID / App Store offer code name */
   id: string;
-  /** Percent of the current price the offer charges, e.g. "75" = 25% off */
-  percent: string;
+  /** The offer's pricing (the shared picker); percentOfCurrent: the share of the current price charged, e.g. "75" = 25% off */
+  pricing: AppleOfferPricingForm;
   /** App Store only */
   eligibilities: AppleIapOfferCodeEligibility[];
   /** Play only: create it active, or as a draft */
@@ -44,8 +47,20 @@ export interface InAppOfferForm {
   redemptionLimit: string;
 }
 
-export function emptyInAppOfferForm(): InAppOfferForm {
-  return { id: '', percent: '', eligibilities: [...APPLE_IAP_OFFER_CODE_ELIGIBILITIES], state: 'ACTIVE', endTime: '', redemptionLimit: '' };
+/** In-app purchases have no billing period (basis per purchase); percent rounds down to the currency, as before the picker */
+export function emptyInAppOfferForm(store: InAppStore = 'apple'): InAppOfferForm {
+  const pricing: AppleOfferPricingForm = { ...initialApplePricingForm('perPeriod'), percent: '', snap: 'floor', strategy: initialStrategyForm(store) };
+  return { id: '', pricing, eligibilities: [...APPLE_IAP_OFFER_CODE_ELIGIBILITIES], state: 'ACTIVE', endTime: '', redemptionLimit: '' };
+}
+
+/** The pricing as the plan routes take it (in-app: no basis; Google Play: no snap for a strategy, Play has no ladder) */
+function inAppPricing(form: InAppOfferForm, store: InAppStore): { pricing: Record<string, unknown> } | { error: string } {
+  const built = applePricingRequest(form.pricing);
+  if ('error' in built) return built;
+  const pricing: Record<string, unknown> = { ...built.pricing };
+  if (pricing.type === 'percentOfCurrent') delete pricing.basis;
+  if (pricing.type === 'strategy' && store === 'google') delete pricing.snap;
+  return { pricing };
 }
 
 /** What stops the form from being previewed; empty = ready */
@@ -55,9 +70,14 @@ export function inAppOfferFormProblems(form: InAppOfferForm, store: InAppStore):
   if (!id) problems.push(store === 'google' ? 'Enter an offer ID.' : 'Enter an offer code name.');
   else if (store === 'google' && !PLAY_OFFER_ID_PATTERN.test(id)) problems.push('The offer ID takes lower-case letters, digits and hyphens only (at most 63), and starts with a letter or digit.');
   else if (id.length > 200) problems.push('The name is too long.');
-  const percent = form.percent.trim();
-  if (!isDecimalString(percent) || compareDecimal(percent, '0') <= 0 || compareDecimal(percent, '100') >= 0) {
-    problems.push('The offer price is a percentage of the current price above 0 and below 100.');
+  if (form.pricing.type === 'percentOfCurrent') {
+    const percent = form.pricing.percent.trim();
+    if (!isDecimalString(percent) || compareDecimal(percent, '0') <= 0 || compareDecimal(percent, '100') >= 0) {
+      problems.push('The offer price is a percentage of the current price above 0 and below 100.');
+    }
+  } else {
+    const built = inAppPricing(form, store);
+    if ('error' in built) problems.push(`${built.error}.`);
   }
   if (store === 'apple' && form.eligibilities.length === 0) problems.push('Choose at least one group of customers.');
   if (store === 'google') {
@@ -73,7 +93,9 @@ export function inAppOfferFormProblems(form: InAppOfferForm, store: InAppStore):
 
 /** The plan route's create body; call only when inAppOfferFormProblems is empty */
 export function inAppOfferCreateRequest(form: InAppOfferForm, store: InAppStore): { action: 'create'; [field: string]: unknown } {
-  const pricing = { type: 'percentOfCurrent', percent: form.percent.trim(), snap: 'floor' };
+  const built = inAppPricing(form, store);
+  if ('error' in built) throw new Error(built.error);
+  const { pricing } = built;
   if (store === 'apple') {
     // Same order as APPLE_IAP_OFFER_CODE_ELIGIBILITIES, whatever order they were ticked in
     const eligibilities = APPLE_IAP_OFFER_CODE_ELIGIBILITIES.filter((e) => form.eligibilities.includes(e));
@@ -93,19 +115,28 @@ export function inAppOfferCreateRequest(form: InAppOfferForm, store: InAppStore)
 
 const money = (amount: string | null | undefined, currency: string) => (amount ? `${amount} ${currency}` : '-');
 
-/** One review line per priced territory: current price -> offer price (Play: with the amount off) */
+/**
+ * One review line per priced territory: current price -> offer price (Play:
+ * with the amount off). A strategy offer's lines also say how each territory
+ * was priced (computed price, multiplier and its source, flags) and mark PPP fills.
+ */
 export function inAppOfferReviewChanges(entry: InAppOfferPlanEntry): ReviewChange[] {
   return entry.rows
     .filter((row) => row.offerPrice !== null)
-    .map((row) => ({
-      id: row.territory,
-      label: row.territory,
-      before: money(row.currentPrice, row.currency),
-      after: money(row.offerPrice, row.currency),
-      beforeAmount: row.currentPrice ? Number(row.currentPrice) : null,
-      afterAmount: row.offerPrice ? Number(row.offerPrice) : null,
-      ...(row.discount ? { note: `${row.discount} ${row.currency} off` } : row.flags.length ? { note: row.flags.join(', ') } : {}),
-    }));
+    .map((row) => {
+      const notes = [...(isPppFill(entry.strategy, row.territory) ? ['PPP fill'] : []), ...(row.discount ? [`${row.discount} ${row.currency} off`] : row.flags.length ? [row.flags.join(', ')] : [])];
+      const detail = strategyDetail(entry.strategy, row.territory, { amount: row.target, currency: row.currency }, row.discount ? row.flags : []);
+      return {
+        id: row.territory,
+        label: row.territory,
+        before: money(row.currentPrice, row.currency),
+        after: money(row.offerPrice, row.currency),
+        beforeAmount: row.currentPrice ? Number(row.currentPrice) : null,
+        afterAmount: row.offerPrice ? Number(row.offerPrice) : null,
+        ...(notes.length ? { note: notes.join(' · ') } : {}),
+        ...(detail ? { detail } : {}),
+      };
+    });
 }
 
 /** A lifecycle plan's one line: state before -> after */

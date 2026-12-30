@@ -39,6 +39,7 @@ import { productKey, type AppRef, type ProductPriceState, type ProductRef } from
 import {
   defaultOfferBasis,
   deriveOfferPrices,
+  deriveOfferPricesFromTargets,
   OfferRuleError,
   type OfferDerivation,
   type OfferPreviewRow,
@@ -54,7 +55,12 @@ import {
   type OfferTerritoryPrice,
   type PercentOfCurrentRule,
   type StoreOffer,
+  strategyOfferRuleSchema,
+  type StrategyOfferRule,
 } from './offers';
+import { describeStrategyOffer, strategyOfferTargets } from './offer-strategy';
+import type { OfferStrategyPreview } from './offer-plan';
+import { SPEC_ROUNDINGS, type SpecRounding } from './strategy-options';
 import { appRefSchema, productRefSchema } from './refs';
 import type { SnapMode } from './snap';
 import type { PlayOfferPreview, PlayPreviewRow } from './play-offer-plan';
@@ -71,6 +77,8 @@ export interface OfferRulePricing {
   percent: Decimal;
   basis?: PercentOfCurrentRule['basis'];
   snap: SnapMode;
+  /** Rounding before snapping (absent: snap only) */
+  rounding?: SpecRounding;
 }
 
 /**
@@ -81,7 +89,8 @@ export interface OfferRulePricing {
  */
 export type PlayRulePricing =
   | OfferRulePricing
-  | { type: 'fixed'; prices: Record<string, Decimal> }
+  | StrategyOfferRule
+  | { type: 'fixed'; prices: Record<string, Decimal>; rounding?: SpecRounding }
   | { type: 'play.relativeDiscount'; fraction: Decimal }
   | { type: 'play.absoluteDiscount'; amounts: Record<string, Decimal> };
 
@@ -92,8 +101,8 @@ export interface OfferRule {
   kind: OfferKind;
   /** The offer's key as `pricingkit offers` lists it (promo offer code, offer code name, win-back offer ID, intro key, Play offer ID) or its store ID */
   key: string;
-  /** App Store offers: percentOfCurrent only. Play offers: any PlayRulePricing. */
-  pricing: OfferRulePricing | PlayRulePricing;
+  /** App Store offers: percentOfCurrent or strategy. Play offers: any PlayRulePricing. */
+  pricing: OfferRulePricing | StrategyOfferRule | PlayRulePricing;
   /** Play offers with two phases: which phase (1 or 2) the rule prices. Default: the offer's only priced phase. */
   phase?: number;
   /** Territories the rule covers (default: all of the offer's) */
@@ -131,9 +140,11 @@ const offerRuleSchema = z
           percent: decimalSchema,
           basis: z.enum(['perPeriod', 'totalOverDuration']).optional(),
           snap: z.enum(['nearest', 'floor', 'ceil']),
+          rounding: z.enum(SPEC_ROUNDINGS).optional(),
         })
         .strict(),
-      z.object({ type: z.literal('fixed'), prices: z.record(territorySchema, decimalSchema) }).strict(),
+      z.object({ type: z.literal('fixed'), prices: z.record(territorySchema, decimalSchema), rounding: z.enum(SPEC_ROUNDINGS).optional() }).strict(),
+      strategyOfferRuleSchema,
       z.object({ type: z.literal('play.relativeDiscount'), fraction: decimalSchema }).strict(),
       z.object({ type: z.literal('play.absoluteDiscount'), amounts: z.record(territorySchema, decimalSchema) }).strict(),
     ]),
@@ -194,7 +205,7 @@ export function parseOfferRules(input: string | unknown): OfferRules {
     } else {
       if (rule.kind === 'play.offer' || rule.product.platform !== 'apple') problems.push(`${where}: an App Store app (bundleId) has Apple offer rules only`);
       else if (rule.product.type !== 'subscription') problems.push(`${where}: offers belong to subscriptions; product.type must be "subscription"`);
-      if (rule.pricing.type !== 'percentOfCurrent') problems.push(`${where}.pricing: App Store offer rules are percentOfCurrent (${rule.pricing.type} is Play-only)`);
+      if (rule.pricing.type !== 'percentOfCurrent' && rule.pricing.type !== 'strategy') problems.push(`${where}.pricing: App Store offer rules are percentOfCurrent or strategy (${rule.pricing.type} is Play-only)`);
       if (rule.phase !== undefined) problems.push(`${where}.phase: phases are Play-only`);
     }
     const pricing = rule.pricing;
@@ -204,6 +215,8 @@ export function parseOfferRules(input: string | unknown): OfferRules {
       } catch (error) {
         problems.push(...((error as { problems?: string[] }).problems ?? [(error as Error).message]).map((p) => `${where}.pricing: ${p}`));
       }
+    } else if (pricing.type === 'strategy') {
+      // Checked by its schema (the spec's strategy target rules)
     } else if (pricing.type === 'play.relativeDiscount') {
       if (compareDecimal(pricing.fraction, '0') <= 0 || compareDecimal(pricing.fraction, '1') >= 0) problems.push(`${where}.pricing.fraction: the share taken off, above 0 and below 1 ("0.5" = 50% off)`);
     } else {
@@ -238,9 +251,9 @@ export function findRuleOffer(rule: Pick<OfferRule, 'kind' | 'key'>, offers: Sto
 }
 
 /** The complete rule for an offer: a missing basis follows the offer's mode */
-export function resolveOfferRule(pricing: OfferRulePricing | PlayRulePricing, offer: Pick<StoreOffer, 'mode'>): PercentOfCurrentRule {
-  if (pricing.type !== 'percentOfCurrent') throw new OfferRuleError(`${pricing.type} rules are Play-only`);
-  return { type: 'percentOfCurrent', percent: pricing.percent, basis: pricing.basis ?? defaultOfferBasis(offer.mode), snap: pricing.snap };
+export function resolveOfferRule(pricing: OfferRule['pricing'], offer: Pick<StoreOffer, 'mode'>): PercentOfCurrentRule {
+  if (pricing.type !== 'percentOfCurrent') throw new OfferRuleError(`${pricing.type} rules are not percent-of-current rules`);
+  return { type: 'percentOfCurrent', percent: pricing.percent, basis: pricing.basis ?? defaultOfferBasis(offer.mode), snap: pricing.snap, ...(pricing.rounding ? { rounding: pricing.rounding } : {}) };
 }
 
 // ---------------------------------------------------------------------------
@@ -333,6 +346,8 @@ export interface OfferSyncEntry {
   /** The base prices the offer was derived against: the plan's targets, or today's prices */
   pricedAgainst: 'planTargets' | 'currentPrices';
   rule?: PercentOfCurrentRule;
+  /** Strategy rules (PRI-257): the strategy, its targets' sources, PPP fills and (App Store) the snapped rows */
+  strategy?: OfferStrategyPreview;
   /** Play offers: the rule, the phase it prices and the per-region preview */
   play?: { rule: PlayRulePricing; phase: number; rows: PlayPreviewRow[]; changes: PlayOfferPreview['changes'] };
   derivation?: OfferDerivation;
@@ -444,8 +459,9 @@ export function planOfferSync(input: PlanOfferSyncInput): OfferSyncPlan {
       manual('RULE_NOT_APPLICABLE', `The ${label} "${rule.key}" is a free trial; it has no price to keep in step. Remove it from the rules file.`);
       continue;
     }
-    const resolved = resolveOfferRule(rule.pricing, state);
-    entry.rule = resolved;
+    const strategyRule = rule.pricing.type === 'strategy' ? rule.pricing : undefined;
+    const resolved = strategyRule ? undefined : resolveOfferRule(rule.pricing, state);
+    if (resolved) entry.rule = resolved;
 
     // Sync keeps the offer's own territories in step; it doesn't add territories
     const offerTerritories = Object.keys(state.prices).sort();
@@ -479,10 +495,40 @@ export function planOfferSync(input: PlanOfferSyncInput): OfferSyncPlan {
     if (used.length > 0) entry.pricedAgainst = 'planTargets';
     const projected = projectBasePrices(data.base, used, policy);
 
+    let rows: OfferPreviewRow[];
+    /** Territories a strategy rule gave no target (no currency, no rate): not compared with the rule (PRI-48) */
+    const strategyUnpriced: { territory: string; detail: string }[] = [];
+    if (strategyRule) {
+      // Re-derived on each sync: the strategy's targets for the offer's territories, checked against the projected base prices
+      const computed = strategyOfferTargets(strategyRule, projected, { territories: deriveScope, ...(input.createdAt ? { now: new Date(input.createdAt) } : {}) });
+      for (const s of computed.skipped) strategyUnpriced.push({ territory: s.territory, detail: s.detail ?? `the ${strategyRule.strategy} strategy gave no price` });
+      entry.warnings.push(...describeStrategyOffer(strategyRule, computed, 'apple'));
+      for (const w of computed.warnings) entry.warnings.push(`${w.territory}: ${w.message}`);
+      const derivedTargets = deriveOfferPricesFromTargets({
+        targets: computed.targets,
+        snap: strategyRule.snap ?? 'nearest',
+        offer: { mode: state.mode, duration: state.duration },
+        billingPeriod: data.billingPeriod,
+        base: projected,
+        ladders: data.ladders,
+        ...(rule.deviationThreshold ? { deviationThreshold: rule.deviationThreshold } : {}),
+      });
+      entry.strategy = {
+        strategy: strategyRule.strategy,
+        base: strategyRule.base,
+        derivation: derivedTargets,
+        filled: computed.filled,
+        pppPastLimit: computed.pppPastLimit,
+        needsStoreRates: computed.needsStoreRates,
+        referenceData: computed.referenceData,
+        territories: computed.details,
+      };
+      rows = derivedTargets.rows;
+    } else {
     let derivation: OfferDerivation;
     try {
       derivation = deriveOfferPrices({
-        rule: resolved,
+        rule: resolved!,
         offer: { mode: state.mode, duration: state.duration },
         billingPeriod: data.billingPeriod,
         base: projected,
@@ -496,10 +542,16 @@ export function planOfferSync(input: PlanOfferSyncInput): OfferSyncPlan {
       continue;
     }
     entry.derivation = derivation;
+    rows = derivation.rows;
+    }
 
     const derived: Record<string, OfferTerritoryPrice> = {};
     const unchecked: { territory: string; detail: string }[] = [];
-    for (const row of derivation.rows) {
+    for (const u of strategyUnpriced) {
+      skipped.push({ product: rule.product, territory: u.territory, offerKey: rule.key, reason: 'INVALID_TARGET', detail: `${u.detail} (the offer keeps its current price here)` });
+      unchecked.push(u);
+    }
+    for (const row of rows) {
       for (const f of row.flags) if (f.severity === 'warning') entry.warnings.push(`${row.territory}: ${f.message}`);
       if (!row.ok || row.snappedPrice === null || !row.pricePointId) {
         const detail = row.flags.filter((f) => f.severity === 'error').map((f) => f.message).join('; ') || `${row.snappedPrice} ${row.currency} has no price point ID`;
@@ -567,10 +619,11 @@ export function planOfferSync(input: PlanOfferSyncInput): OfferSyncPlan {
       target: { product: rule.product, offer: { kind: 'apple.promo', key: state.key } },
       before: state,
       after,
-      note:
-        entry.pricedAgainst === 'planTargets'
-          ? `sync: ${resolved.percent}% of the base prices this plan sets (${dependsOn.length} base-price ops)`
-          : `sync: ${resolved.percent}% of current base prices`,
+      note: strategyRule
+        ? `sync: the ${strategyRule.strategy} strategy from ${strategyRule.base.territory} ${strategyRule.base.amount}${strategyRule.base.currency ? ` ${strategyRule.base.currency}` : ''}${entry.pricedAgainst === 'planTargets' ? `, checked against the base prices this plan sets (${dependsOn.length} base-price ops)` : ''}`
+        : entry.pricedAgainst === 'planTargets'
+          ? `sync: ${resolved!.percent}% of the base prices this plan sets (${dependsOn.length} base-price ops)`
+          : `sync: ${resolved!.percent}% of current base prices`,
       ...(dependsOn.length > 0 ? { dependsOn } : {}),
     };
     offerOps.push({ ...op, idempotencyKey: computeOfferIdempotencyKey(op) });

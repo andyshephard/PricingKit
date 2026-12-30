@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireAppleAuth } from '@/middleware/auth';
 import { appleErrorResponse } from '../../../../_lib/error-response';
 import { appleCreateSpec, appleInAppPlanBodySchema, issuesText } from '@/app/api/_lib/inapp-offers';
+import { withLiveRates } from '@/app/api/_lib/offer-strategy-rates';
 import { AppleAdapter } from '@/lib/adapters/apple';
 import { validateAndDecodeAppleProductId, ValidationError } from '@/lib/validation';
 import { RequestBudget } from '@/lib/utils/request-budget';
@@ -38,7 +39,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const adapter = new AppleAdapter({ ...connection, budget: new RequestBudget() });
     let plan;
     if (body.action === 'create') {
-      const spec = appleCreateSpec(productId, body);
+      // A strategy rule is priced at the operator's exchange rates, as the bulk modals are (fallback table without them)
+      const [pricing] = await withLiveRates([body.pricing]);
+      const spec = { ...appleCreateSpec(productId, body), pricing };
       const problems = inAppOfferSpecProblems(spec, app);
       if (problems.length) return NextResponse.json({ error: problems.join('; ') }, { status: 400 });
       plan = await adapter.planOffers({ app, offers: [], inAppOffers: [spec], createdAt: new Date().toISOString() });

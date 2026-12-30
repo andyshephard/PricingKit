@@ -5,6 +5,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
 
 vi.mock('@/lib/google-play/client', async (importOriginal) => ({ ...(await importOriginal<object>()), googlePlayFetch: vi.fn() }));
+const getExchangeRates = vi.fn();
+vi.mock('@/lib/exchange-rates/client', () => ({ getExchangeRates: () => getExchangeRates() }));
 
 import { googlePlayFetch } from '@/lib/google-play/client';
 import { googleHeaders } from '@/app/api/__tests__/helpers';
@@ -21,6 +23,8 @@ beforeEach(() => {
   store = new FakePlayOneTimeOffers();
   fetchMock.mockReset();
   fetchMock.mockImplementation(store.handle as never);
+  getExchangeRates.mockReset();
+  getExchangeRates.mockRejectedValue(new Error('no operator key'));
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
@@ -59,6 +63,24 @@ describe('/api/products/[sku]/offers', () => {
     expect(applied.status).toBe(200);
     expect((await applied.json()).run.status).toBe('completed');
     expect(store.offers.get('spring')?.state).toBe('ACTIVE');
+  });
+
+  it('plans a strategy-priced create (PRI-257) at the operator rates, and percent / fixed with rounding', async () => {
+    getExchangeRates.mockResolvedValue({ base: 'USD', rates: { USD: 1, GBP: 0.8, EUR: 0.9 }, timestamp: Date.parse('2026-12-29T10:00:00Z') / 1000, fetchedAt: '2026-12-29T11:00:00Z' });
+    const strategy = { type: 'strategy', strategy: 'direct', base: { territory: 'US', amount: '2.99' }, rounding: 'none' };
+    const planned = await post(plan, '/plan', { ...create, pricing: strategy });
+    expect(planned.status).toBe(200);
+    const { changeSet, entry } = await planned.json();
+    // GB 2.99 x 0.8 = 2.39: 3.99 - 2.39 = 1.60 off
+    expect(changeSet.ops[0].after.regions.GB.price).toEqual({ type: 'absoluteDiscount', currency: 'GBP', amount: '1.6' });
+    expect(entry.strategy).toMatchObject({ strategy: 'direct', base: { territory: 'US', amount: '2.99' } });
+    expect(entry.warnings.join('\n')).toMatch(/2026-12-29/);
+    expect(store.writes()).toEqual([]);
+
+    const rounded = await post(plan, '/plan', { ...create, pricing: { type: 'fixed', prices: { US: '2.5' }, rounding: 'round-up' } });
+    expect((await rounded.json()).changeSet.ops[0].after.regions.US.price).toEqual({ type: 'absoluteDiscount', currency: 'USD', amount: '2' }); // 4.99 - 2.99
+    const bad = await post(plan, '/plan', { ...create, pricing: { ...strategy, base: { territory: 'US', amount: '10000000000' } } });
+    expect(bad.status).toBe(400);
   });
 
   it('plans activate/deactivate; refuses a delete, another product, another app and bad input', async () => {

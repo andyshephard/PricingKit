@@ -3,6 +3,7 @@ import { requireGoogleAuth } from '@/middleware/auth';
 import { googleRefusedTokenResponse } from '@/app/api/_lib/google-error';
 import { googleWriteRefusalResponse } from '@/app/api/_lib/google-write-refusal';
 import { issuesText, playCreateSpec, playInAppPlanBodySchema } from '@/app/api/_lib/inapp-offers';
+import { withLiveRates } from '@/app/api/_lib/offer-strategy-rates';
 import { PlayAdapter } from '@/lib/adapters/play';
 import { getErrorStatus, toApiError } from '@/lib/utils/api-error';
 import { RequestBudget } from '@/lib/utils/request-budget';
@@ -42,7 +43,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const adapter = new PlayAdapter({ tokens, packageName, budget: new RequestBudget() });
     let plan;
     if (body.action === 'create') {
-      const spec = playCreateSpec(productId, body);
+      // A strategy rule is priced at the operator's exchange rates, as the bulk modals are (fallback table without them)
+      const [pricing] = await withLiveRates([body.pricing]);
+      const spec = { ...playCreateSpec(productId, body), pricing };
       const problems = inAppOfferSpecProblems(spec, app);
       if (problems.length) return NextResponse.json({ error: problems.join('; ') }, { status: 400 });
       plan = await adapter.planOffers({ app, offers: [], inAppOffers: [spec], createdAt: new Date().toISOString() });

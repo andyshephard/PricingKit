@@ -20,8 +20,11 @@ export const appleOffers: DocPage = {
           <p>The Offers card can change offers in these ways:</p>
           <ul>
             <li>
-              <strong>Create from rule:</strong> a new promotional offer priced at a percent of each territory&apos;s own current price (basis,
-              snapping, duration, mode, offer code and name).
+              <strong>Create from rule:</strong> a new promotional offer (duration, mode, offer code and name) priced by one of the same options as
+              base prices: a percent of each territory&apos;s own current price (basis), a fixed price per territory (one per line, e.g.{' '}
+              <code>GB=15.99</code>, each in the territory&apos;s billing currency), or an index strategy (see{' '}
+              <DocLink to="apple-offers#pricing-by-strategy">Pricing by strategy</DocLink>), with optional rounding, then snapped to each territory&apos;s
+              price points (nearest, down or up).
             </li>
             <li>
               <strong>Update prices to rule:</strong> re-price an existing promotional offer to such a rule. Its terms stay as they are.
@@ -112,6 +115,68 @@ pricingkit apply offers-plan.json --confirm <hash from diff>`}
             difference from the target.
           </li>
         </ul>
+      ),
+    },
+    {
+      id: 'pricing-by-strategy',
+      title: 'Pricing by strategy',
+      body: (
+        <>
+          <p>
+            Offers take the same strategies as base prices: <code>ppp</code>, <code>bigmac</code>, <code>netflix</code>, <code>direct</code> and{' '}
+            <code>custom</code>. Give the offer&apos;s price in one territory as <code>base</code>; every other territory is priced from it exactly as a
+            base-price spec&apos;s <code>strategy</code> target is (each territory&apos;s billing currency, your <code>exchangeRates</code>, then the
+            built-in fallback rates, then the store&apos;s own conversion), then snapped and checked by the offer rules above: an offer price that
+            isn&apos;t below the base price takes the highest price point (Google Play: the highest Play price) below it, with a warning.
+          </p>
+          <CodeBlock
+            example
+            lang="json"
+            code={`"pricing": {
+  "type": "strategy",
+  "strategy": "custom",
+  "base": { "territory": "US", "amount": "29.99" },
+  "multipliersFile": "offer-multipliers.csv",
+  "rounding": "nearest-99"
+}`}
+          />
+          <ul>
+            <li>
+              <code>base.amount</code> is in the same unit as the offer&apos;s own price: the total for the whole duration for a pay-up-front offer, the
+              price of one period for pay as you go. It is at most 1,000,000,000.
+            </li>
+            <li>
+              <code>custom</code> takes <code>multipliers</code> (or, in the CLI, <code>multipliersFile</code>); a territory the table leaves out is
+              priced with its PPP multiplier relative to the base territory, and the plan lists it as a PPP fill. <code>pppStaleness</code>,{' '}
+              <code>exchangeRates</code> and <code>exchangeRatesAsOf</code> work as in a spec.
+            </li>
+            <li>
+              A territory no exchange rate covers (not yours, not the built-in table, not the store&apos;s conversion) isn&apos;t priced at a made-up rate: it is skipped with the reason. Sync from a rules file uses your rates and the built-in table only, and lists such a territory as a manual
+              action.
+            </li>
+            <li>
+              <code>rounding</code> (<code>none</code>, <code>nearest-99</code>, <code>round-up</code>) defaults to <code>none</code> on the App Store
+              and <code>nearest-99</code> on Google Play, as in a spec. <code>percentOfCurrent</code> and <code>fixed</code> pricing take{' '}
+              <code>rounding</code> too; without it they snap only, as before.
+            </li>
+            <li>
+              The plan records the reference data used (the index, PPP for fills, the exchange rates) in its data freshness, and its warnings say how
+              each offer was priced; <code>pricingkit diff</code> shows them.
+            </li>
+            <li>
+              Rules files take <code>strategy</code> pricing too (App Store and Google Play): each sync prices the offer from the strategy again and
+              checks it against the base prices the plan sets.
+            </li>
+          </ul>
+          <p>
+            In the web app, the App Store promotional offer dialog and each phase of the Google Play offer edit have the same choice: pick the
+            strategy, the base territory and the offer&apos;s price there, the rounding, and for <code>custom</code> type or paste the multiplier table
+            (as in the bulk price modals). The server prices it like a plan made from a spec, with the operator&apos;s exchange rates (recorded in the
+            plan&apos;s warnings with their date) where it has them, else the built-in fallback rates, else the store&apos;s own conversion. The
+            preview shows each territory&apos;s strategy price, multiplier and its source, a rate from the fallback table or the store, and marks PPP
+            fills, which you can copy into the table to edit; the review lists the same for every price that changes.
+          </p>
+        </>
       ),
     },
     {
@@ -216,8 +281,9 @@ export const googlePlayOffers: DocPage = {
           <ul>
             <li>
               <strong>Prices, phase by phase:</strong> keep them, a percent of the base price over the phase (made a valid price with Play&apos;s own
-              price conversion), a fixed price per region, a percent off (Play&apos;s relative discount), or an amount off per region. A free phase (a
-              free trial) stays free. A per-region table starts empty and shows each region&apos;s current price beside its field; type a value only where it should change (in the region&apos;s billing currency), and an empty field keeps that region&apos;s price.
+              price conversion), a fixed price per region, an index strategy from one region&apos;s price (see{' '}
+              <DocLink to="apple-offers#pricing-by-strategy">Pricing by strategy</DocLink>), a percent off (Play&apos;s relative discount), or an amount
+              off per region. Percent and fixed prices take an optional rounding (nearest .99, round up). A free phase (a free trial) stays free. A per-region table starts empty and shows each region&apos;s current price beside its field; type a value only where it should change (in the region&apos;s billing currency), and an empty field keeps that region&apos;s price.
             </li>
             <li>
               <strong>Regions:</strong> add regions of the base plan the offer doesn&apos;t have yet; every phase needs a price for them. Regions are
@@ -584,6 +650,7 @@ pricingkit plan --spec pricing.json --rules offer-rules.json --out plan.json # b
             rows={[
               [<code key="k">play.relativeDiscount</code>, 'Follows the base price by itself: listed as "follows base automatically"; patched only if the store’s fraction differs from the rule.'],
               [<code key="k">percentOfCurrent</code>, 'Fixed prices go out of step when a base price changes: re-derived against the new base prices (about one Play request per region) and patched.'],
+              [<code key="k">strategy</code>, 'Priced from the strategy again (made Play prices by Play’s own conversion, about one request per region), checked against the base prices, and patched when it differs.'],
               [
                 <>
                   <code>fixed</code>, <code>play.absoluteDiscount</code>
@@ -651,6 +718,11 @@ export const inAppPurchaseOffers: DocPage = {
                 'Current price x percent, snapped to the in-app purchase’s price points in that territory',
               ],
               [<code key="f">fixed</code>, 'The price per region, sent as the exact amount off', 'The nearest price point per territory'],
+              [
+                <code key="s">strategy</code>,
+                'The index strategy’s price per region (from one territory’s offer price), sent as the exact amount off',
+                'The index strategy’s price per territory, snapped to the in-app purchase’s price points',
+              ],
               [<code key="r">play.relativeDiscount</code>, 'Sent as given (fraction taken off; Play rounds the result)', 'Refused'],
               [<code key="a">play.absoluteDiscount</code>, 'Sent as given (amount off per region)', 'Refused'],
             ]}
@@ -663,7 +735,9 @@ export const inAppPurchaseOffers: DocPage = {
             <code>play.absoluteDiscount</code> amount, which is read in the old currency (<code>CURRENCY_CONVERTED</code>); an existing offer that
             still prices a region in its old currency can&apos;t be changed (<code>REGION_CURRENCY_CHANGED</code>). Re-pricing an existing offer keeps
             each region&apos;s availability; only added regions are made available. A <code>play.relativeDiscount</code> fraction has at most 4
-            decimal places. Every op must be on the product&apos;s first purchase option. App Store: a price that isn&apos;t below the current price takes the highest
+            decimal places. Every op must be on the product&apos;s first purchase option. <code>strategy</code> pricing works as for subscription
+            offers (<DocLink to="apple-offers#pricing-by-strategy">Pricing by strategy</DocLink>); its <code>base.amount</code> is the offer price
+            itself. <code>percentOfCurrent</code> and <code>fixed</code> take the optional <code>rounding</code> too. App Store: a price that isn&apos;t below the current price takes the highest
             price point below it (<code>NOT_BELOW_CURRENT</code>); a <code>floor</code> or <code>ceil</code> snap with no point on its side uses the
             nearest one (<code>NEAREST_PRICE_POINT</code>).
           </p>
@@ -749,10 +823,11 @@ pricingkit offer deactivate --bundle-id com.example.app --in-app com.example.app
           <p>
             A Google Play one-time product&apos;s page has an Offers card, an App Store in-app purchase&apos;s page an Offer codes card: each offer&apos;s
             state and prices, Deactivate or Activate on readable offers, and New offer / New offer code, priced at a percentage of the current price in
-            every territory (Google Play: optional end time, redemption limit, or as a draft; App Store: who can redeem it). Each previews every
-            territory (current price, offer price, amount off on Google Play, warnings), then the review and apply with the plan&apos;s hash; nothing is
-            sent if the offer changed since the preview. Download the plan and run log: the command line resumes and undoes the run. Fixed prices,
-            Play&apos;s own discounts, tags and deleting a draft are command-line only.
+            every territory, a fixed price per territory or an index strategy, with rounding (the same picker as the App Store promotional offer
+            dialog; Google Play: optional end time, redemption limit, or as a draft; App Store: who can redeem it). Each previews every territory
+            (current price, offer price, amount off on Google Play, warnings, and for a strategy the multiplier, its source and PPP fills), then the
+            review and apply with the plan&apos;s hash; nothing is sent if the offer changed since the preview. Download the plan and run log: the
+            command line resumes and undoes the run. Play&apos;s own discounts, tags and deleting a draft are command-line only.
           </p>
           <p>
             Routes: <code>GET /api/products/[sku]/offers</code>, <code>POST /api/products/[sku]/offers/plan</code> (reads only) and{' '}

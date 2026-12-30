@@ -12,10 +12,12 @@ import {
   type PlayOfferState,
   type PlayScope,
   type PlayTargeting,
+  type SpecRounding,
 } from '@/lib/pricing';
 import type { ReviewChange } from '@/components/pricing/review-summary';
+import { initialStrategyForm, isPppFill, roundingField, strategyDetail, strategyRule, type StrategyForm, type StrategyRuleRequest } from '@/components/pricing/offer-pricing';
 
-export type PhaseRuleType = 'keep' | 'percentOfCurrent' | 'fixed' | 'play.relativeDiscount' | 'play.absoluteDiscount' | 'free';
+export type PhaseRuleType = 'keep' | 'percentOfCurrent' | 'fixed' | 'strategy' | 'play.relativeDiscount' | 'play.absoluteDiscount' | 'free';
 
 export interface PhaseForm {
   type: PhaseRuleType;
@@ -25,6 +27,10 @@ export interface PhaseForm {
   percentOff: string;
   /** fixed: per-region offer prices; absoluteDiscount: per-region amounts off. Starts empty; empty = the region keeps its price. */
   amounts: Record<string, string>;
+  /** percentOfCurrent and fixed: rounding before Play prices the target ("none": as typed / computed) */
+  rounding: SpecRounding;
+  /** strategy: the shared offer pricing picker's strategy (PRI-257) */
+  strategy: StrategyForm;
 }
 
 export interface TargetingForm {
@@ -57,8 +63,9 @@ export type PlayOfferPlanRequest =
       offerId: string;
       phases?: Array<
         | { type: 'keep' }
-        | { type: 'percentOfCurrent'; percent: string }
-        | { type: 'fixed'; prices: Record<string, string> }
+        | { type: 'percentOfCurrent'; percent: string; rounding?: Exclude<SpecRounding, 'none'> }
+        | { type: 'fixed'; prices: Record<string, string>; rounding?: Exclude<SpecRounding, 'none'> }
+        | StrategyRuleRequest
         | { type: 'play.relativeDiscount'; fraction: string }
         | { type: 'play.absoluteDiscount'; amounts: Record<string, string> }
         | { type: 'free' }
@@ -80,13 +87,14 @@ export function isFreePhase(phase: PlayOfferState['phases'][number]): boolean {
 
 /** The rules a phase can take: a free phase stays free, a priced one can't become free */
 export function phaseRuleTypes(phase: PlayOfferState['phases'][number]): PhaseRuleType[] {
-  return isFreePhase(phase) ? ['keep', 'free'] : ['keep', 'percentOfCurrent', 'fixed', 'play.relativeDiscount', 'play.absoluteDiscount'];
+  return isFreePhase(phase) ? ['keep', 'free'] : ['keep', 'percentOfCurrent', 'fixed', 'strategy', 'play.relativeDiscount', 'play.absoluteDiscount'];
 }
 
 export const PHASE_RULE_LABELS: Record<PhaseRuleType, string> = {
   keep: 'Keep current prices',
   percentOfCurrent: '% of base price',
   fixed: 'Fixed price per region',
+  strategy: 'Index strategy (PPP, Big Mac, ...)',
   'play.relativeDiscount': '% off (relative discount)',
   'play.absoluteDiscount': 'Amount off per region',
   free: 'Free',
@@ -111,6 +119,9 @@ export function initialEditForm(offer: PlayOfferState): PlayOfferEditForm {
       // Empty: a region's current config (a price, an amount off, perhaps in a currency Play no longer bills it in) is shown
       // beside the field, never prefilled, so a changed pricing type can't send it as the other kind (PRI-254 review)
       amounts: {},
+      rounding: 'none',
+      // Base territory: US when the offer has it, else its first region
+      strategy: initialStrategyForm('google', 'US' in offer.regions ? 'US' : (Object.keys(offer.regions).sort()[0] ?? 'US')),
     })),
     addRegions: '',
     tags: offer.tags.join(', '),
@@ -187,8 +198,14 @@ export function editRequest(offer: PlayOfferState, basePlanId: string, form: Pla
         break;
       case 'percentOfCurrent':
         if (!/^\d+(\.\d{1,4})?$/.test(p.percent.trim())) return { error: `${label}: the percent is a number such as 50` };
-        phases.push({ type: 'percentOfCurrent', percent: p.percent.trim() });
+        phases.push({ type: 'percentOfCurrent', percent: p.percent.trim(), ...roundingField(p.rounding) });
         break;
+      case 'strategy': {
+        const built = strategyRule(p.strategy);
+        if ('error' in built) return { error: `${label}: ${built.error}` };
+        phases.push(built.rule);
+        break;
+      }
       case 'play.relativeDiscount':
         if (!/^\d+(\.\d{1,2})?$/.test(p.percentOff.trim())) return { error: `${label}: the percent off is a number such as 50` };
         phases.push({ type: 'play.relativeDiscount', fraction: divideDecimal(p.percentOff.trim(), '100', 4) });
@@ -197,7 +214,7 @@ export function editRequest(offer: PlayOfferState, basePlanId: string, form: Pla
       case 'play.absoluteDiscount': {
         const amounts = amountsOf(p, regions);
         if (typeof amounts === 'string') return { error: `${label}: ${amounts}` };
-        phases.push(p.type === 'fixed' ? { type: 'fixed', prices: amounts } : { type: 'play.absoluteDiscount', amounts });
+        phases.push(p.type === 'fixed' ? { type: 'fixed', prices: amounts, ...roundingField(p.rounding) } : { type: 'play.absoluteDiscount', amounts });
         break;
       }
     }
@@ -248,9 +265,20 @@ function amountOf(price: { type: string; amount?: string } | null): number | nul
  * so discounts aren't counted as increases or decreases.
  */
 export function playOfferReviewChanges(entry: OfferPlanEntry, phaseCount: number): ReviewChange[] {
+  const strategy = entry.strategy;
+  const strategyPhase = strategy?.phase ?? 1;
+  const rows = new Map((entry.play?.rows ?? []).map((r) => [`${r.region}-${r.phase ?? 1}`, r]));
   return (entry.play?.changes ?? []).map(({ region, phase, before, after }) => {
     const same = before && after && before.type === 'price' && after.type === 'price' && before.currency === after.currency;
+    // A strategy-priced phase: how the region was priced (computed price, multiplier, source, warnings), PPP fills marked
+    const priced = strategy && phase === strategyPhase;
+    const row = rows.get(`${region}-${phase}`);
+    const detail = priced
+      ? strategyDetail(strategy, region, row?.exactTarget ? { amount: row.exactTarget, currency: row.currency } : undefined, row?.flags.filter((f) => f.severity === 'warning').map((f) => f.message) ?? [])
+      : undefined;
     return {
+      ...(priced && isPppFill(strategy, region) ? { note: 'PPP fill' } : {}),
+      ...(detail ? { detail } : {}),
       id: `${region}-${phase}`,
       label: phaseCount > 1 ? `${region} · phase ${phase}` : region,
       before: before ? describePlayRegionPrice(before) : 'none',

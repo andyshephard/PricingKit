@@ -169,6 +169,13 @@ export async function readContainedFile(
   }
 }
 
+/**
+ * Custom multipliers from a CSV ("multipliersFile", see src/lib/pricing/multipliers.ts):
+ *   pricingkit.spec                          products[].targets { "strategy": "custom", "multipliersFile": "m.csv" }
+ *   pricingkit.offerPlanSpec / offerRules    offers[].pricing   { "type": "strategy", "strategy": "custom", "multipliersFile": "m.csv" }
+ *   pricingkit.offerPlanSpec                 inAppOffers[].pricing (the same)
+ * inlined as `multipliers` before the core parser checks the file.
+ */
 export async function inlineMultiplierFiles(ctx: CommandContext, specText: string, specPath: string): Promise<string> {
   let spec: unknown;
   try {
@@ -176,25 +183,34 @@ export async function inlineMultiplierFiles(ctx: CommandContext, specText: strin
   } catch {
     return specText; // the spec parser reports it
   }
+  const holders: Array<{ where: string; holder: Record<string, unknown> }> = [];
   const products = (spec as { products?: unknown })?.products;
-  if (!Array.isArray(products)) return specText;
-  let changed = false;
-  for (const [index, entry] of products.entries()) {
+  for (const [index, entry] of (Array.isArray(products) ? products : []).entries()) {
     const targets = (entry as { targets?: Record<string, unknown> } | null)?.targets;
-    if (!targets || typeof targets !== 'object' || !Object.hasOwn(targets, 'multipliersFile')) continue;
-    const where = `products.${index}.targets.multipliersFile`;
-    const file = targets.multipliersFile;
+    if (targets && typeof targets === 'object') holders.push({ where: `products.${index}.targets.multipliersFile`, holder: targets });
+  }
+  for (const list of ['offers', 'inAppOffers'] as const) {
+    const offers = (spec as Record<string, unknown> | null)?.[list];
+    for (const [index, entry] of (Array.isArray(offers) ? offers : []).entries()) {
+      const pricing = (entry as { pricing?: Record<string, unknown> } | null)?.pricing;
+      if (pricing && typeof pricing === 'object') holders.push({ where: `${list}.${index}.pricing.multipliersFile`, holder: pricing });
+    }
+  }
+  let changed = false;
+  for (const { where, holder } of holders) {
+    if (!Object.hasOwn(holder, 'multipliersFile')) continue;
+    const file = holder.multipliersFile;
     if (!isSafeRelativePath(file, ['.csv'])) {
       throw new CliError(`${where}: a relative .csv path (letters, digits, ".", "_", "-", "/"; no ".." segments)`, 'INVALID_SPEC');
     }
-    if (targets.multipliers !== undefined) throw new CliError(`${where}: give multipliers or multipliersFile, not both`, 'INVALID_SPEC');
+    if (holder.multipliers !== undefined) throw new CliError(`${where}: give multipliers or multipliersFile, not both`, 'INVALID_SPEC');
     const text = await readContainedFile(ctx, specPath, file, { where, extensions: ['.csv'], maxBytes: MAX_MULTIPLIER_FILE_BYTES });
     try {
-      targets.multipliers = parseMultiplierCsv(text);
+      holder.multipliers = parseMultiplierCsv(text);
     } catch (error) {
       throw new CliError(`${where}: ${(error as Error).message}`, 'INVALID_SPEC');
     }
-    delete targets.multipliersFile;
+    delete holder.multipliersFile;
     changed = true;
   }
   return changed ? JSON.stringify(spec) : specText;

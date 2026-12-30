@@ -44,6 +44,8 @@ import {
   type PriceNoteProductInput,
   currencyChanges,
   describeCurrencyChange,
+  type OfferStrategyPreview,
+  type StrategyOfferRule,
 } from '@/lib/pricing';
 import { appSelection, sameApp, stringFlag } from '../args';
 import { appleAdapter, playAdapter, readOnly, writeOutputFile, type CommandContext, type CommandResult, type PriceReader } from '../context';
@@ -270,6 +272,39 @@ export function specFreshness(
   for (const id of noteData) add(REFERENCE_DATA[id]);
   return [...entries.values()];
 }
+
+/**
+ * The reference data strategy-priced offers rest on (PRI-257), like a spec's
+ * strategy targets: the index, PPP for custom-table fills, the rule's own
+ * exchange rates (with their date) and the built-in fallback rates. PPP used
+ * past a rule's staleness policy marks the PPP entry stale.
+ */
+export function offerStrategyFreshness(rules: StrategyOfferRule[], previews: Array<Pick<OfferStrategyPreview, 'referenceData' | 'pppPastLimit'>>, now: Date): FreshnessEntry[] {
+  const entries = new Map<string, FreshnessEntry>();
+  const add = (info: Parameters<typeof checkFreshness>[0]) => {
+    if (!entries.has(info.id)) entries.set(info.id, checkFreshness(info, now, DEFAULT_MAX_AGE_DAYS[info.id]));
+  };
+  for (const preview of previews) for (const id of preview.referenceData) if (id !== 'exchangeRates' && Object.hasOwn(REFERENCE_DATA, id)) add(REFERENCE_DATA[id as keyof typeof REFERENCE_DATA]);
+  if (previews.some((p) => p.referenceData.includes('exchangeRates'))) {
+    for (const rule of rules) if (rule.exchangeRates) add({ id: 'exchangeRates', label: 'Exchange rates (offer pricing)', ...(rule.exchangeRatesAsOf ? { asOf: rule.exchangeRatesAsOf } : {}) });
+  }
+  // ppp-household reads its own index (its previews list pppHousehold): mark that entry, not the GDP one
+  const household = (p: Pick<OfferStrategyPreview, 'referenceData'>) => p.referenceData.includes('pppHousehold');
+  const pastLimit = (list: typeof previews) => [...new Set(list.flatMap((p) => p.pppPastLimit))].sort();
+  return markPppPastLimit([...entries.values()], pastLimit(previews.filter((p) => !household(p))), pastLimit(previews.filter(household)));
+}
+
+/** A plan with the strategy offers' freshness entries merged in (by id, existing first) and a "-" warning per stale one */
+export function withOfferFreshness(changeSet: ChangeSet, extra: FreshnessEntry[]): ChangeSet {
+  if (extra.length === 0) return changeSet;
+  const existing = changeSet.dataFreshness ?? [];
+  const added = extra.filter((e) => !existing.some((x) => x.id === e.id));
+  if (added.length === 0) return changeSet;
+  const warnings = [...(changeSet.warnings ?? []), ...added.filter((f) => f.stale).map((f) => ({ opId: '-', message: `Reference data: ${f.message}` }))];
+  return { ...changeSet, dataFreshness: [...existing, ...added], ...(warnings.length > 0 ? { warnings } : {}) };
+}
+
+export const strategyRulesOf = (pricings: Array<{ type: string }>): StrategyOfferRule[] => pricings.filter((p): p is StrategyOfferRule => p.type === 'strategy');
 
 /**
  * Territories priced with PPP data older than the spec's staleness policy allows (never skipped, board
@@ -502,7 +537,7 @@ export function formatOfferPlan(plan: OfferPlan): string {
 
 /** pricingkit plan with a pricingkit.offerPlanSpec: plan creating or re-pricing offers. Reads only. */
 async function planOffersCommand(ctx: CommandContext, rawSpecText: string, out: string, specPath: string): Promise<CommandResult> {
-  const { text: specText, imports } = await inlinePricesFiles(ctx, rawSpecText, specPath);
+  const { text: specText, imports } = await inlinePricesFiles(ctx, await inlineMultiplierFiles(ctx, rawSpecText, specPath), specPath);
   let spec: OfferPlanSpec;
   try {
     spec = parseOfferPlanSpec(specText);
@@ -518,7 +553,12 @@ async function planOffersCommand(ctx: CommandContext, rawSpecText: string, out: 
   const offerPlan = await planner.planOffers({ app: spec.app, offers: spec.offers, ...(spec.inAppOffers ? { inAppOffers: spec.inAppOffers } : {}), createdAt: ctx.now().toISOString(), ...(spec.description ? { description: spec.description } : {}) });
   if (offerPlan.hash !== changeSetHash(offerPlan.changeSet)) throw new CliError('Internal error: plan hash mismatch');
   const csvOutcomes = csvImportOutcomes(imports, offerPlan.changeSet, await offerImportStates(imports, readOnly(adapter)));
-  const plan = { ...offerPlan, changeSet: withCsvWarnings(offerPlan.changeSet, csvOutcomes) };
+  const freshness = offerStrategyFreshness(
+    strategyRulesOf([...spec.offers, ...(spec.inAppOffers ?? [])].map((o) => o.pricing)),
+    [...offerPlan.entries, ...(offerPlan.inAppEntries ?? [])].flatMap((e) => (e.strategy ? [e.strategy] : [])),
+    ctx.now()
+  );
+  const plan = { ...offerPlan, changeSet: withOfferFreshness(withCsvWarnings(offerPlan.changeSet, csvOutcomes), freshness) };
   const written = await writeOutputFile(ctx, out, serializeChangeSet(plan.changeSet));
   const refused = [...plan.entries, ...(plan.inAppEntries ?? [])].filter((e) => e.action === 'refused').length;
   const text = [formatOfferPlan(plan), ...formatCsvOutcomes(csvOutcomes), '', `Plan written to ${written}`, 'Dry run: nothing was changed in the store.'].join('\n');
@@ -574,7 +614,7 @@ async function planSyncCommand(ctx: CommandContext, rulesPath: string, specPath:
 
   let rules: OfferRules;
   try {
-    rules = parseOfferRules(await readSpecText(ctx, rulesPath, 'rules file'));
+    rules = parseOfferRules(await inlineMultiplierFiles(ctx, await readSpecText(ctx, rulesPath, 'rules file'), rulesPath));
   } catch (error) {
     if (error instanceof CliError) throw error;
     if (error instanceof InvalidOfferRulesError) throw new CliError(error.message, 'INVALID_RULES');
@@ -619,7 +659,12 @@ async function planSyncCommand(ctx: CommandContext, rulesPath: string, specPath:
   });
   if (syncPlan.hash !== changeSetHash(syncPlan.changeSet)) throw new CliError('Internal error: plan hash mismatch');
   const csvOutcomes = basePlan ? csvImportOutcomes(imports, syncPlan.changeSet, basePlan.states) : [];
-  const plan = { ...syncPlan, changeSet: withCsvWarnings(syncPlan.changeSet, csvOutcomes) };
+  const freshness = offerStrategyFreshness(
+    strategyRulesOf(rules.offers.map((o) => o.pricing)),
+    syncPlan.entries.flatMap((e) => (e.strategy ? [e.strategy] : [])),
+    new Date(createdAt)
+  );
+  const plan = { ...syncPlan, changeSet: withOfferFreshness(withCsvWarnings(syncPlan.changeSet, csvOutcomes), freshness) };
 
   const written = await writeOutputFile(ctx, out, serializeChangeSet(plan.changeSet));
   const stateWritten =
