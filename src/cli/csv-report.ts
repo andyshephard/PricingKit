@@ -71,7 +71,8 @@ export function csvImportOutcomes(imports: CsvImport[], changeSet: ChangeSet, st
         if (isPlayOfferOp(op)) {
           const config = op.after.phases[0]?.regions[territory];
           if (config && (config.type === 'price' || config.type === 'absoluteDiscount')) planned = { amount: config.amount, currency: config.currency };
-        } else {
+        } else if ('prices' in op.after) {
+          // App Store offers (a Play one-time product offer has amounts off, not prices)
           const price = op.after.prices[territory];
           if (price) planned = { amount: price.amount, currency: price.currency };
         }

@@ -47,7 +47,7 @@ import {
   type OfferOp,
   type AnyOfferOp,
   type OfferState,
-  isPlayOfferOp,
+  isAppleOfferOp,
   type OfferPlan,
   type OfferPlanInput,
   type OfferSpec,
@@ -693,13 +693,13 @@ export class AppleAdapter implements PlatformAdapter {
 
   /** An intro offer op sends one request per pending territory; every other offer op one */
   offerRequestsNeeded(op: AnyOfferOp, context: OfferApplyContext): number {
-    if (isPlayOfferOp(op)) return 1;
+    if (!isAppleOfferOp(op)) return 1;
     if (op.target.offer.kind === 'apple.intro') return Math.max(1, context.pending?.length ?? Object.keys((op.after ?? op.before)!.prices).length);
     return 1;
   }
 
   async applyOffer(op: AnyOfferOp, context: OfferApplyContext): Promise<OpResponse> {
-    if (isPlayOfferOp(op)) throw unsupported('The Apple adapter applies App Store offer ops only');
+    if (!isAppleOfferOp(op)) throw unsupported('The Apple adapter applies App Store subscription offer ops only');
     const id = subscriptionId(op.target.product);
     try {
       switch (op.target.offer.kind) {

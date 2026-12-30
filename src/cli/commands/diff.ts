@@ -6,7 +6,16 @@ import {
   describePlayRegionPrice,
   describePlayTargeting,
   isOfferOp,
+  isInAppOfferOp,
   isPlayOfferOp,
+  changedInAppOfferRegions,
+  describeInAppOfferChanges,
+  describePlayOneTimeRegionPrice,
+  PLAY_ONE_TIME_OFFER_KIND,
+  type AppleIapOfferCodeState,
+  type InAppOfferOp,
+  type InAppOfferState,
+  type PlayOneTimeOfferState,
   playOfferWindowChanges,
   type PlayOfferOp,
   type PlayPhaseRegionPrice,
@@ -146,7 +155,7 @@ export function summarizeChangeSet(changeSet: ChangeSet): PlanSummary {
     const key = productKey(op.target.product);
     if (!products.has(key)) products.set(key, { product: op.target.product, key, ops: [] });
     if (isOfferOp(op)) {
-      products.get(key)!.ops.push(...(isPlayOfferOp(op) ? playOfferRows(op) : offerRows(op)));
+      products.get(key)!.ops.push(...(isInAppOfferOp(op) ? inAppOfferRows(op) : isPlayOfferOp(op) ? playOfferRows(op) : offerRows(op)));
       continue;
     }
     const change = percentChange(op.before, op.after);
@@ -259,6 +268,29 @@ function playOfferRows(op: PlayOfferOp): PlanSummary['products'][number]['ops'] 
     }
   }
   return rows;
+}
+
+/** Rows of an offer on an in-app purchase: one per changed region / territory, or one for a lifecycle change */
+function inAppOfferRows(op: InAppOfferOp): PlanSummary['products'][number]['ops'] {
+  const offer = { kind: op.target.offer.kind, key: op.target.offer.key };
+  const before = op.before;
+  const after = op.after;
+  const subject = (after ?? before)!;
+  const all = (s: InAppOfferState | null) => (s ? Object.keys(s.kind === PLAY_ONE_TIME_OFFER_KIND ? s.regions : s.prices).sort() : []);
+  const regions = op.kind === 'deleteOffer' ? all(before) : before && after ? changedInAppOfferRegions(before, after) : all(after);
+  const changes = describeInAppOfferChanges(before, after);
+  if (regions.length === 0) return [{ id: op.id, kind: op.kind, territory: '-', offer, before: null, after: null, note: changes.join('; ') || op.note || '' }];
+  return regions.map((r) => {
+    if (subject.kind === PLAY_ONE_TIME_OFFER_KIND) {
+      const b = (before as PlayOneTimeOfferState | null)?.regions[r];
+      const a = (after as PlayOneTimeOfferState | null)?.regions[r];
+      return { id: op.id, kind: op.kind, territory: r, offer, before: null, after: null, note: `${describePlayOneTimeRegionPrice(b)} -> ${describePlayOneTimeRegionPrice(a)}` };
+    }
+    const b = offerPrice((before as AppleIapOfferCodeState | null)?.prices[r]);
+    const a = offerPrice((after as AppleIapOfferCodeState | null)?.prices[r]);
+    const change = percentChange(b, a);
+    return { id: op.id, kind: op.kind, territory: r, offer, before: b, after: a, ...(change ? { change } : {}), ...(op.note ? { note: op.note } : {}) };
+  });
 }
 
 const offerPrice = (p: OfferTerritoryPrice | undefined): PriceValue | null =>
