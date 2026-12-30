@@ -521,6 +521,7 @@ export function planOfferSync(input: PlanOfferSyncInput): OfferSyncPlan {
         pppPastLimit: computed.pppPastLimit,
         needsStoreRates: computed.needsStoreRates,
         referenceData: computed.referenceData,
+        territories: computed.details,
       };
       rows = derivedTargets.rows;
     } else {

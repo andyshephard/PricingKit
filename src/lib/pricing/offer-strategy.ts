@@ -13,7 +13,7 @@ import type { Decimal } from './decimal';
 import { strategyReferenceData, type ReferenceDataId } from './freshness';
 import type { ProductPriceState } from './model';
 import type { StrategyOfferRule } from './offers';
-import { specTargets, type SpecTargetResult, type StrategyTargets } from './spec';
+import { specTargets, type SpecTargetResult, type StrategyTargetDetail, type StrategyTargets } from './spec';
 import type { StoreExchangeRates } from './strategies';
 
 export interface StrategyOfferTarget {
@@ -37,6 +37,8 @@ export interface StrategyOfferTargets {
   needsStoreRates: string[];
   /** Reference data the targets used, for the plan's dataFreshness */
   referenceData: ReferenceDataId[];
+  /** Per priced territory: multiplier relative to the base, its source, the exchange rate and its source (previews) */
+  details: Record<string, StrategyTargetDetail>;
 }
 
 export interface StrategyOfferOptions {
@@ -73,6 +75,7 @@ export function strategyOfferTargets(rule: StrategyOfferRule, state: ProductPric
   const result: SpecTargetResult = specTargets({ product: state.product, targets: t }, state, {
     ...(options.now ? { now: options.now } : {}),
     ...(options.storeRates ? { storeRates: options.storeRates } : {}),
+    details: true,
   });
   const filled = result.filled ?? {};
   return {
@@ -83,6 +86,7 @@ export function strategyOfferTargets(rule: StrategyOfferRule, state: ProductPric
     pppPastLimit: result.pppPastLimit ?? [],
     needsStoreRates: result.needsStoreRates ?? [],
     referenceData: strategyOfferReferenceData(rule, state, Object.keys(filled).length > 0),
+    details: result.details ?? {},
   };
 }
 

@@ -25,6 +25,7 @@ import { describeStrategyOffer, strategyOfferTargets } from './offer-strategy';
 import { roundOfferAmount } from './rounding';
 import type { ReferenceDataId } from './freshness';
 import type { StoreExchangeRates } from './strategies';
+import type { StrategyTargetDetail } from './spec';
 import {
   changedTerritories,
   computeOfferIdempotencyKey,
@@ -182,6 +183,8 @@ export interface OfferStrategyPreview {
   /** Territories no offline rate covers (priced once the store's conversion is read) */
   needsStoreRates: string[];
   referenceData: ReferenceDataId[];
+  /** Per priced territory: the multiplier relative to the base, its source, the exchange rate and its source */
+  territories?: Record<string, StrategyTargetDetail>;
 }
 
 export type OfferRefusalCode =
@@ -371,6 +374,7 @@ function derivePrices(input: OfferPlanInput): Derived {
         pppPastLimit: computed.pppPastLimit,
         needsStoreRates: computed.needsStoreRates,
         referenceData: computed.referenceData,
+        territories: computed.details,
       };
       return { prices, skipped, warnings, strategy };
     }

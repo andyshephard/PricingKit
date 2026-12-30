@@ -203,3 +203,37 @@ describe('planning an edit of an existing Play offer', () => {
     expect(theOp(fixed).after!.phases[0].regions.AR).toEqual({ type: 'relativeDiscount', fraction: '0.5' });
   });
 });
+
+describe('editing a Play offer phase priced by a strategy (PRI-257)', () => {
+  const direct = { type: 'strategy', strategy: 'direct', base: { territory: 'GB', amount: '20' }, exchangeRates: { GBP: '0.8' } } as const;
+
+  it('targets each region from the strategy and prices it at Play\'s price, with the strategy summary and per-region details', () => {
+    const edit = { key: 'winback', phases: [direct] };
+    const [targets] = playOfferEditTargets(offerState(), edit, 'P1Y', base, undefined, { now: new Date(createdAt) });
+    // GB 20 -> 19.99; US 20 / 0.8 = 25 -> 24.99 (Play's default rounding nearest-99)
+    expect(targets).toEqual({ GB: { currency: 'GBP', amount: '19.99' }, US: { currency: 'USD', amount: '24.99' } });
+    const p = plan({ phases: [direct] }, { snapped: [{ resolved: targets!, unresolved: {} }] });
+    expect(p.entries[0].action).toBe('updatePrices');
+    expect(theOp(p).after.phases[0].regions).toMatchObject({ GB: { type: 'price', amount: '19.99' }, US: { type: 'price', amount: '24.99' } });
+    expect(p.entries[0].strategy).toMatchObject({
+      strategy: 'direct',
+      base: { territory: 'GB', amount: '20' },
+      territories: {
+        GB: { multiplier: '1', source: 'direct' },
+        US: { multiplier: '1', source: 'direct', exchangeRate: '1', exchangeRateSource: 'spec' },
+      },
+    });
+    expect(p.entries[0].warnings.some((w) => /Priced by the direct strategy from GB 20/.test(w))).toBe(true);
+    expect(p.entries[0].warnings.some((w) => /Play has no price ladder/.test(w))).toBe(true);
+  });
+
+  it('keeps a region the strategy cannot price at its offer price, with the reason (never 1.0)', () => {
+    const odd: ProductPriceState = { ...base, territories: { ...base.territories, US: { territory: 'US', currency: 'XXX', current: { currency: 'XXX', amount: '9' } } } };
+    const edit = { key: 'winback', phases: [direct] };
+    const [targets] = playOfferEditTargets(offerState(), edit, 'P1Y', odd, undefined, { now: new Date(createdAt) });
+    expect(Object.keys(targets!)).toEqual(['GB']);
+    const p = plan({ phases: [direct] }, { base: odd, snapped: [{ resolved: targets!, unresolved: {} }] });
+    expect(p.changeSet.skipped).toEqual([expect.objectContaining({ territory: 'US', offerKey: 'winback' })]);
+    expect(p.entries[0].warnings.some((w) => /^US: keeps its current price/.test(w))).toBe(true);
+  });
+});

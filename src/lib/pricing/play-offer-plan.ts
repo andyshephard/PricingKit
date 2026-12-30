@@ -826,6 +826,7 @@ function planPlayOne(input: PlayOfferPlanInput, now: number): { entry: OfferPlan
       pppPastLimit: strategy.pppPastLimit,
       needsStoreRates: strategy.needsStoreRates,
       referenceData: strategy.referenceData,
+      territories: strategy.details,
     };
   }
   for (const row of rows) {
@@ -1197,6 +1198,8 @@ export interface PlayOfferEditInput {
   regionsVersion?: string;
   deviationThreshold?: Decimal;
   conversionRates?: ConversionRates[];
+  /** strategy phases: Play's own conversion, for currencies no offline rate covers */
+  storeRates?: StoreExchangeRates;
   createdAt?: string;
   id?: string;
 }
@@ -1216,23 +1219,40 @@ function freePhase(phase: PlayOfferState['phases'][number]): boolean {
 }
 
 /**
- * percentOfCurrent phases of an edit: each region's exact target, by phase
- * index (undefined for other phases), for the adapter to price with Play's
- * conversion and pass back as `snapped`.
+ * percentOfCurrent and strategy phases of an edit: each region's exact
+ * target, by phase index (undefined for other phases), for the adapter to
+ * price with Play's conversion and pass back as `snapped`. Strategy phases
+ * need `now` (the plan's createdAt) and, for currencies no offline rate
+ * covers, `storeRates`, as the plan gets them.
  */
 export function playOfferEditTargets(
   offer: PlayOfferState,
   edit: PlayOfferEdit,
   billingPeriod: string,
   base: ProductPriceState,
-  conversionRates?: ConversionRates[]
+  conversionRates?: ConversionRates[],
+  strategy: { now?: Date; storeRates?: StoreExchangeRates } = {}
 ): Array<Record<string, { currency: string; amount: Decimal }> | undefined> {
   return offer.phases.map((phase, i) => {
     const rule = edit.phases?.[i];
-    if (!rule || rule.type !== 'percentOfCurrent') return undefined;
+    if (!rule || (rule.type !== 'percentOfCurrent' && rule.type !== 'strategy')) return undefined;
     const territories = playPhaseEditRegions(offer, rule, edit.addRegions);
-    return playPercentTargets({ pricing: rule, phase, billingPeriod, base, territories, ...(conversionRates ? { conversionRates } : {}) });
+    return playPercentTargets({
+      pricing: rule,
+      phase,
+      billingPeriod,
+      base,
+      territories,
+      ...(conversionRates ? { conversionRates } : {}),
+      ...(strategy.now ? { now: strategy.now } : {}),
+      ...(strategy.storeRates ? { storeRates: strategy.storeRates } : {}),
+    });
   });
+}
+
+/** Whether an edit prices any phase by strategy (the adapter then reads Play's conversion rates for currencies the offline tables lack) */
+export function playOfferEditUsesStrategy(edit: PlayOfferEdit): boolean {
+  return (edit.phases ?? []).some((p) => p.type === 'strategy');
 }
 
 /**
@@ -1321,7 +1341,24 @@ export function planPlayOfferEdit(input: PlayOfferEditInput): OfferPlan {
       ...(input.snapped?.[i] ? { snapped: input.snapped[i] } : {}),
       ...(input.deviationThreshold ? { deviationThreshold: input.deviationThreshold } : {}),
       ...(input.conversionRates ? { conversionRates: input.conversionRates } : {}),
+      ...(rule.type === 'strategy' ? { now: new Date(now), ...(input.storeRates ? { storeRates: input.storeRates } : {}) } : {}),
     });
+    if (rule.type === 'strategy') {
+      const computed = playStrategyTargets({ pricing: rule, base, territories: covers, now: new Date(now), ...(input.storeRates ? { storeRates: input.storeRates } : {}) });
+      if (computed) {
+        entry.warnings.push(...describeStrategyOffer(rule, computed, 'google').map((w) => (current.phases.length > 1 ? `${label}: ${w}` : w)));
+        // One preview per entry: the first strategy phase's (each phase's own warnings name it)
+        entry.strategy ??= {
+          strategy: rule.strategy,
+          base: rule.base,
+          filled: computed.filled,
+          pppPastLimit: computed.pppPastLimit,
+          needsStoreRates: computed.needsStoreRates,
+          referenceData: computed.referenceData,
+          territories: computed.details,
+        };
+      }
+    }
     for (const row of phaseRows) {
       row.phase = i + 1;
       rows.push(row);
@@ -1336,7 +1373,7 @@ export function planPlayOfferEdit(input: PlayOfferEditInput): OfferPlan {
         else entry.warnings.push(`${prefix}: keeps its current price; ${detail}`);
       }
     }
-    if (rule.type === 'percentOfCurrent') {
+    if (rule.type === 'percentOfCurrent' || rule.type === 'strategy') {
       entry.warnings.push(`${label}: Play has no price ladder; each target is made a valid price with Play's own price conversion (convertRegionPrices).`);
     }
     if (rule.type === 'play.relativeDiscount' && compareDecimal(normalizeDecimal(rule.fraction), '0.5') !== 0) {

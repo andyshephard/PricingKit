@@ -98,6 +98,12 @@ describe('strategyOfferTargets', () => {
     expect(Object.keys(result.targets).sort()).toEqual(['GB', 'IN', 'US']);
     expect(Object.keys(result.filled)).toEqual(['IN']);
     expect(result.targets.IN.currency).toBe('INR');
+    // Per territory for the review: the table's ratio, the PPP fill marked as such
+    expect(result.details.US).toMatchObject({ multiplier: '1.2', source: 'custom' });
+    expect(result.details.IN).toMatchObject({ source: 'ppp-fill', exchangeRateSource: 'fallback' });
+    expect(Number(result.details.IN.multiplier)).toBeGreaterThan(0);
+    // specTargets itself leaves details out unless asked
+    expect(specTargets({ product: appleSub, targets: { type: 'strategy', strategy: 'ppp', base: { territory: 'GB', amount: '4.99' }, territories: ['US'] } }, state(appleSub), { now })).not.toHaveProperty('details');
     expect(result.referenceData).toEqual(expect.arrayContaining(['ppp', 'fallbackExchangeRates']));
     expect(result.referenceData).not.toContain('bigmac');
   });

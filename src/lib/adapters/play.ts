@@ -54,6 +54,7 @@ import {
   planPlayOfferLifecycle,
   planPlayOfferEdit,
   playOfferEditTargets,
+  playOfferEditUsesStrategy,
   planPlayOfferSync,
   playPercentTargets,
   playRuleKey,
@@ -685,10 +686,14 @@ export class PlayAdapter implements PlatformAdapter {
     const base = await this.fetchState(input.product);
     const existing = await this.fetchOffers(input.product);
     const conversionRates = await this.conversionRates();
+    // Strategy phases: the plan's createdAt fixes the PPP staleness check; Play's conversion covers currencies the offline tables lack
+    const createdAt = input.createdAt ?? new Date().toISOString();
+    const strategy = playOfferEditUsesStrategy(input.edit);
+    const storeRates = strategy ? await this.fetchStoreExchangeRates() : undefined;
     const offer = existing.find((o) => o.kind === 'play.offer' && o.key === input.edit.key)?.play?.offer;
     const snapped: Array<PlayOfferPlanInput['snapped'] | undefined> = [];
     if (offer) {
-      const targets = playOfferEditTargets(offer, input.edit, billingPeriod, base, conversionRates);
+      const targets = playOfferEditTargets(offer, input.edit, billingPeriod, base, conversionRates, { now: new Date(createdAt), ...(storeRates ? { storeRates } : {}) });
       for (const t of targets) snapped.push(t ? await this.snap(input.product, t) : undefined);
     }
     // fetchState already read Play's live regions (version and currencies): no extra request
@@ -702,8 +707,9 @@ export class PlayAdapter implements PlatformAdapter {
       edit: input.edit,
       snapped,
       conversionRates,
+      ...(storeRates ? { storeRates } : {}),
       ...(regionsVersion ? { regionsVersion } : {}),
-      ...(input.createdAt ? { createdAt: input.createdAt } : {}),
+      createdAt,
       ...(input.id ? { id: input.id } : {}),
     });
   }
