@@ -1,7 +1,7 @@
 // Google Play subscription offers (monetization.subscriptions.basePlans.offers).
 //
 // Endpoints and fields follow the Android Publisher v3 discovery document
-// (revision 20261216; startTime / endTime are read and kept, never sent):
+// (revision 20261216, which added startTime / endTime):
 //   list       GET    .../subscriptions/{productId}/basePlans/{basePlanId}/offers   (basePlanId "-" = every base plan)
 //   get        GET    .../offers/{offerId}
 //   create     POST   .../offers?offerId=&regionsVersion.version=      (the offer starts as DRAFT)
@@ -272,6 +272,9 @@ export function playOfferResource(id: PlayOfferIdentity, state: PlayOfferState):
     ...(state.otherRegionsNewSubscriberAvailability !== undefined
       ? { otherRegionsConfig: { otherRegionsNewSubscriberAvailability: state.otherRegionsNewSubscriberAvailability } }
       : {}),
+    // Absent = not set; a patch that clears one names it in updateMask and leaves it out of the body
+    ...(state.startTime ? { startTime: state.startTime } : {}),
+    ...(state.endTime ? { endTime: state.endTime } : {}),
   };
 }
 
@@ -512,7 +515,7 @@ export function parsePlayOffer(raw: unknown, expected?: { productId: string; bas
     else otherRegionsNewSubscriberAvailability = o.otherRegionsNewSubscriberAvailability === true;
   }
 
-  // Availability window (revision 20261216): read and kept, never written
+  // Availability window (revision 20261216)
   const window: Pick<PlayOfferState, 'startTime' | 'endTime'> = {};
   for (const field of ['startTime', 'endTime'] as const) {
     const value = r[field];

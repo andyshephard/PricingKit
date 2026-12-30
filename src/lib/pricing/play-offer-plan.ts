@@ -45,6 +45,8 @@ import {
   playDurationRatio,
   trimPercent,
   samePlayOfferContent,
+  samePlayOfferWindow,
+  playOfferWindowChanges,
   samePlayPhaseTerms,
   sameTargeting,
   storeOfferProblems,
@@ -550,11 +552,13 @@ export interface PlayOfferPreview {
   phases: string[];
   tags: string[];
   regionsVersion?: string;
-  /** The offer's start and end time as set in Play (RFC 3339); plans keep them and never set them */
+  /** The offer's start and end time once applied (RFC 3339); absent = none */
   startTime?: string;
   endTime?: string;
-  /** The offer as it is now (absent for a create): state, eligibility and tags before the plan */
-  before?: { state: PlayOfferState['state']; eligibility: string; targeting: PlayTargeting; tags: string[] };
+  /** The offer as it is now (absent for a create): state, eligibility, tags and times before the plan */
+  before?: { state: PlayOfferState['state']; eligibility: string; targeting: PlayTargeting; tags: string[]; startTime?: string; endTime?: string };
+  /** "endTime: none -> 2027-01-31T00:00:00Z" for each time the plan sets, changes or clears */
+  timeChanges: string[];
   /** Tags the plan adds and removes */
   tagChanges: { added: string[]; removed: string[] };
   /** Set when the plan changes the eligibility */
@@ -647,7 +651,19 @@ function previewOf(state: PlayOfferState, rows: PlayPreviewRow[], regionsVersion
     ...(regionsVersion ? { regionsVersion } : {}),
     ...(state.startTime ? { startTime: state.startTime } : {}),
     ...(state.endTime ? { endTime: state.endTime } : {}),
-    ...(before ? { before: { state: before.state, eligibility: was!, targeting: before.targeting, tags: before.tags } } : {}),
+    ...(before
+      ? {
+          before: {
+            state: before.state,
+            eligibility: was!,
+            targeting: before.targeting,
+            tags: before.tags,
+            ...(before.startTime ? { startTime: before.startTime } : {}),
+            ...(before.endTime ? { endTime: before.endTime } : {}),
+          },
+        }
+      : {}),
+    timeChanges: playOfferWindowChanges(before ?? null, state),
     tagChanges: {
       added: state.tags.filter((t) => !before?.tags.includes(t)),
       removed: before ? before.tags.filter((t) => !state.tags.includes(t)) : [],
@@ -669,8 +685,35 @@ function priceChanges(before: PlayOfferState | null, after: PlayOfferState): Pla
   return out;
 }
 
+/** `state` with the spec's start and end time: absent keeps what it has, null clears, a timestamp sets */
+export function withPlayOfferTimes(state: PlayOfferState, times: { startTime?: string | null; endTime?: string | null }): PlayOfferState {
+  const out: PlayOfferState = { ...state };
+  for (const field of ['startTime', 'endTime'] as const) {
+    const value = times[field];
+    if (value === null) delete out[field];
+    else if (value !== undefined) out[field] = value;
+  }
+  return out;
+}
+
+/**
+ * Why `state`'s times can't be planned, or undefined: the end must be after
+ * the start, and an end time the plan sets (not one the offer already has)
+ * must not have passed at `now` (the plan's createdAt).
+ */
+export function playOfferTimesProblem(state: PlayOfferState, previous: PlayOfferState | null, now: number): string | undefined {
+  if (state.startTime && state.endTime && Date.parse(state.endTime) <= Date.parse(state.startTime)) {
+    return `endTime ${state.endTime} is not after startTime ${state.startTime}`;
+  }
+  const setsEnd = state.endTime !== undefined && (previous?.endTime === undefined || Date.parse(previous.endTime) !== Date.parse(state.endTime));
+  if (setsEnd && Date.parse(state.endTime!) <= now) {
+    return `endTime ${state.endTime} has already passed (the plan is made at ${new Date(now).toISOString()}); set a later one, or null to clear it`;
+  }
+  return undefined;
+}
+
 /** Plan one Play offer: create it, change it, activate it, leave it, or refuse with the reason */
-function planPlayOne(input: PlayOfferPlanInput): { entry: OfferPlanEntry; op?: Omit<PlayOfferOp, 'id'>; skipped: PlanSkip[]; warnings: string[] } {
+function planPlayOne(input: PlayOfferPlanInput, now: number): { entry: OfferPlanEntry; op?: Omit<PlayOfferOp, 'id'>; skipped: PlanSkip[]; warnings: string[] } {
   const { spec } = input;
   const product = spec.productRef;
   const entry: OfferPlanEntry = { product, kind: 'play.offer', specId: spec.id, key: spec.id, action: 'refused', changes: [], refusals: [], warnings: [] };
@@ -715,15 +758,18 @@ function planPlayOne(input: PlayOfferPlanInput): { entry: OfferPlanEntry; op?: O
     if (!row.ok) skipped.push({ product, territory: row.region, offerKey: spec.id, reason: skipReason(row), detail: row.flags.filter((f) => f.severity === 'error').map((f) => f.message).join('; ') });
   }
   const ok = rows.filter((r) => r.ok);
-  const target: PlayOfferState = {
-    kind: 'play.offer',
-    key: spec.id,
-    state: spec.play?.state ?? 'ACTIVE',
-    phases: [{ ...phase, regions: Object.fromEntries(ok.map((r) => [r.region, r.config!])) }],
-    targeting,
-    tags: [...new Set(spec.tags ?? [])].sort(),
-    regions: Object.fromEntries(ok.map((r) => [r.region, { newSubscriberAvailability: r.newSubscriberAvailability }])),
-  };
+  const target: PlayOfferState = withPlayOfferTimes(
+    {
+      kind: 'play.offer',
+      key: spec.id,
+      state: spec.play?.state ?? 'ACTIVE',
+      phases: [{ ...phase, regions: Object.fromEntries(ok.map((r) => [r.region, r.config!])) }],
+      targeting,
+      tags: [...new Set(spec.tags ?? [])].sort(),
+      regions: Object.fromEntries(ok.map((r) => [r.region, { newSubscriberAvailability: r.newSubscriberAvailability }])),
+    },
+    spec
+  );
   entry.play = previewOf(target, rows, regionsVersion);
 
   const closed = ok.filter((r) => !r.newSubscriberAvailability).map((r) => r.region);
@@ -746,6 +792,8 @@ function planPlayOne(input: PlayOfferPlanInput): { entry: OfferPlanEntry; op?: O
   const matches = input.existing.filter((o) => o.kind === 'play.offer' && o.key === spec.id);
   if (matches.length > 1) return refuse('AMBIGUOUS_OFFER', `${matches.length} offers on this base plan have the ID "${spec.id}"`);
   if (matches.length === 0) {
+    const timesProblem = playOfferTimesProblem(target, null, now);
+    if (timesProblem) return refuse('INVALID_SCHEDULE', `The Play offer "${spec.id}": ${timesProblem}`);
     entry.action = 'create';
     entry.play.changes = priceChanges(null, target);
     return {
@@ -768,16 +816,23 @@ function planPlayOne(input: PlayOfferPlanInput): { entry: OfferPlanEntry; op?: O
       `The Play offer "${spec.id}" already exists with other phases (${current.phases.map(describePlayPhase).join('; ')}). PricingKit doesn't change an existing offer's phase durations or recurrences; create the offer under a new ID.`
     );
   }
-  // Same phase terms: regions the spec doesn't price keep their price; targeting and tags follow the spec
-  const merged: PlayOfferState = {
-    ...current,
-    phases: current.phases.map((p, i) => ({ ...p, regions: { ...p.regions, ...target.phases[i].regions } })),
-    targeting,
-    tags: target.tags,
-    // Existing regions keep their availability; regions the spec adds follow the base plan's
-    regions: { ...target.regions, ...current.regions },
-  };
+  // Same phase terms: regions the spec doesn't price keep their price; targeting and tags follow the spec;
+  // start and end time follow it where it gives them (null clears) and are kept otherwise
+  const merged: PlayOfferState = withPlayOfferTimes(
+    {
+      ...current,
+      phases: current.phases.map((p, i) => ({ ...p, regions: { ...p.regions, ...target.phases[i].regions } })),
+      targeting,
+      tags: target.tags,
+      // Existing regions keep their availability; regions the spec adds follow the base plan's
+      regions: { ...target.regions, ...current.regions },
+    },
+    spec
+  );
   entry.play = previewOf(merged, rows, regionsVersion, current);
+  const timesProblem = playOfferTimesProblem(merged, current, now);
+  if (timesProblem) return refuse('INVALID_SCHEDULE', `The Play offer "${spec.id}": ${timesProblem}`);
+  for (const line of entry.play.timeChanges) entry.warnings.push(line);
   const stale = playOfferCurrencyMismatches(merged, base);
   const { added, removed } = entry.play.tagChanges;
   if (removed.length > 0 && !spec.play?.allowTagRemoval) {
@@ -812,8 +867,13 @@ function planPlayOne(input: PlayOfferPlanInput): { entry: OfferPlanEntry; op?: O
       `Google Play bills ${regions.join(', ')} in a new currency now, and the Play offer "${spec.id}" still prices ${regions.length > 1 ? 'them' : 'it'} in the old one: ${describePlayOfferCurrencyMismatches(stale)}. A change sends the whole offer, so Play would refuse it. Include ${regions.join(', ')} in this spec's territories so the offer gets a price in the new currency (converted from the base price), or re-price the base plan in it first (pricingkit plan).`
     );
   }
-  const pricesOnly = sameTargeting(current.targeting, targeting) && added.length === 0 && removed.length === 0;
-  if (!pricesOnly) {
+  const timesChange = !samePlayOfferWindow(current, merged);
+  const eligibilityOrTags = !sameTargeting(current.targeting, targeting) || added.length > 0 || removed.length > 0;
+  const pricesOnly = !eligibilityOrTags && !timesChange;
+  if (timesChange) {
+    entry.warnings.push("Changing an existing offer's start or end time: whether Play accepts this (on an active offer, or a start time in the past) is not confirmed; Play's refusal is shown if it doesn't.");
+  }
+  if (eligibilityOrTags) {
     entry.warnings.push("Changing an existing offer's eligibility or tags: whether Play accepts this for an active offer is not confirmed; Play's refusal is shown if it doesn't.");
   }
   if (target.state === 'ACTIVE' && current.state !== 'ACTIVE') entry.warnings.push(`The offer is ${current.state}; this plan changes it but doesn't activate it. Apply, then plan again to activate it.`);
@@ -833,8 +893,9 @@ export function planPlayOfferChanges(input: PlanPlayOffersInput): OfferPlan {
   const skipped: PlanSkip[] = [];
   const warnings: Array<{ index: number; message: string }> = [];
   const keys = new Set<string>();
+  const now = Date.parse(input.createdAt ?? new Date().toISOString());
   for (const item of input.inputs) {
-    const result = planPlayOne(item);
+    const result = planPlayOne(item, now);
     const targetKey = `${productKey(item.spec.productRef)}|play.offer|${item.spec.id}`;
     if (keys.has(targetKey)) {
       result.entry.refusals.push({ code: 'AMBIGUOUS_OFFER', message: `Another offer in this plan already targets "${item.spec.id}" on this base plan` });
@@ -888,8 +949,11 @@ export interface PlayOfferLifecycleInput {
   /** The base plan's offers, as read now */
   existing: StoreOffer[];
   key: string;
-  action: 'activate' | 'deactivate' | 'delete';
-  /** Kept on a delete op so its undo can re-create the offer */
+  action: 'activate' | 'deactivate' | 'delete' | 'schedule';
+  /** schedule: the new start / end time (RFC 3339); absent = keep, null = clear */
+  startTime?: string | null;
+  endTime?: string | null;
+  /** Kept on a delete op so its undo can re-create the offer; schedule: the regionsVersion.version its patch sends */
   regionsVersion?: string;
   createdAt?: string;
   id?: string;
@@ -902,7 +966,7 @@ export class PlayOfferLifecycleError extends Error {
   }
 }
 
-/** A one-op plan that activates, deactivates or deletes an existing Play offer */
+/** A one-op plan that activates, deactivates, deletes or (re)schedules an existing Play offer */
 export function planPlayOfferLifecycle(input: PlayOfferLifecycleInput): OfferPlan {
   const matches = input.existing.filter((o) => o.kind === 'play.offer' && (o.key === input.key || o.storeId === input.key));
   if (matches.length !== 1) throw new PlayOfferLifecycleError(matches.length ? `${matches.length} Play offers match "${input.key}"` : `No Play offer "${input.key}"`);
@@ -923,6 +987,18 @@ export function planPlayOfferLifecycle(input: PlayOfferLifecycleInput): OfferPla
       op = makePlayOp('deactivateOffer', input.product, current, { ...current, state: 'INACTIVE' }, undefined);
       warnings.push('Subscribers who took the offer keep it; new customers can no longer get it.');
       break;
+    case 'schedule': {
+      if (input.startTime === undefined && input.endTime === undefined) throw new PlayOfferLifecycleError('Give a start time, an end time, or both (an end time of none clears it)');
+      if (!input.regionsVersion) throw new PlayOfferLifecycleError("Play needs a regionsVersion to change an offer and none could be read");
+      const after = withPlayOfferTimes(current, input);
+      if (samePlayOfferContent(current, after)) throw new PlayOfferLifecycleError(`The Play offer "${current.key}" already has these start and end times`);
+      const problem = playOfferTimesProblem(after, current, Date.parse(input.createdAt ?? new Date().toISOString()));
+      if (problem) throw new PlayOfferLifecycleError(`The Play offer "${current.key}": ${problem}`);
+      op = makePlayOp('updateOffer', input.product, current, after, input.regionsVersion, playOfferWindowChanges(current, after).join('; '));
+      warnings.push(...playOfferWindowChanges(current, after));
+      warnings.push("Whether Play accepts a start or end time change on an active offer (or a start time in the past) is not confirmed; Play's refusal is shown if it doesn't. Undo restores the earlier times.");
+      break;
+    }
     case 'delete':
       if (current.state !== 'DRAFT') throw new PlayOfferLifecycleError(`Google Play deletes only draft offers; "${current.key}" is ${current.state} (deactivate it instead)`);
       op = makePlayOp('deleteOffer', input.product, current, null, input.regionsVersion, 'Deleting is irreversible; applying needs force.deleteOffers');

@@ -13,7 +13,9 @@ import {
   changeSetHash,
   describeRun,
   isOfferOp,
+  isPlayOfferOp,
   parseChangeSet,
+  playOfferWindowChanges,
   parseRun,
   serializeRun,
   summarizeRun,
@@ -91,6 +93,9 @@ export function applySummary(changeSet: ChangeSet): string[] {
     `Plan ${changeSet.id} for ${appLabel(changeSet.app)}: ${changeSet.ops.length} ${changeSet.ops.length === 1 ? 'op' : 'ops'}${changeSet.ops.length ? ` (${describeCounts(countBy(changeSet.ops, (op) => op.kind))})` : ''}`,
     ...(baseOps.length > 0 ? [`  Base prices: ${baseOps.length} ${baseOps.length === 1 ? 'op' : 'ops'}`] : []),
     ...(deletes > 0 ? [`  Deletes ${deletes} ${deletes === 1 ? 'offer' : 'offers'}`] : []),
+    ...changeSet.ops.filter(isOfferOp).filter(isPlayOfferOp).flatMap((op) =>
+      op.after ? playOfferWindowChanges(op.before, op.after).map((line) => `  Play offer ${op.target.offer.key}: ${line}`) : []
+    ),
     ...(moves.length > 0 ? [`  MOVES EXISTING SUBSCRIBERS to the new price (preserveCurrentPrice: false): ${[...new Set(moves)].sort().join(', ')}`] : []),
   ];
 }

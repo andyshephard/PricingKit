@@ -7,6 +7,7 @@ import {
   describePlayTargeting,
   isOfferOp,
   isPlayOfferOp,
+  playOfferWindowChanges,
   type PlayOfferOp,
   type PlayPhaseRegionPrice,
   parseChangeSet,
@@ -124,6 +125,13 @@ export interface PlanSummary {
     tags: string[];
     tagsAdded: string[];
     tagsRemoved: string[];
+    /** The offer's start / end time before (null for a create) and after the op; absent = none */
+    startTimeBefore?: string | null;
+    endTimeBefore?: string | null;
+    startTime?: string;
+    endTime?: string;
+    /** "endTime: none -> 2027-01-31T00:00:00Z" for each time the op sets, changes or clears */
+    timeChanges: string[];
   }>;
 }
 
@@ -212,6 +220,11 @@ export function summarizeChangeSet(changeSet: ChangeSet): PlanSummary {
         tags: state.tags,
         tagsAdded: op.after ? op.after.tags.filter((t) => !(tagsBefore ?? []).includes(t)) : [],
         tagsRemoved: op.after && tagsBefore ? tagsBefore.filter((t) => !op.after!.tags.includes(t)) : [],
+        startTimeBefore: op.before ? op.before.startTime ?? null : null,
+        endTimeBefore: op.before ? op.before.endTime ?? null : null,
+        ...(state.startTime ? { startTime: state.startTime } : {}),
+        ...(state.endTime ? { endTime: state.endTime } : {}),
+        timeChanges: op.after ? playOfferWindowChanges(op.before, op.after) : [],
       };
     }),
   };
@@ -339,6 +352,10 @@ export function formatPlanSummary(summary: PlanSummary): string {
       lines.push(`    Phases: ${o.phases.join('; ')}`);
       const notes = [...o.tagsRemoved.map((t) => `removes ${t}`), ...(o.tagsBefore ? o.tagsAdded.map((t) => `adds ${t}`) : [])];
       lines.push(`    Tags: ${change(o.tagsBefore ? tags(o.tagsBefore) : null, tags(o.tags))}${notes.length ? ` (${notes.join(', ')})` : ''}`);
+      for (const line of o.timeChanges) lines.push(`    ${line}`);
+      if (o.timeChanges.length === 0 && (o.startTime || o.endTime)) {
+        lines.push(`    Times: ${[o.startTime ? `startTime ${o.startTime}` : '', o.endTime ? `endTime ${o.endTime}` : ''].filter(Boolean).join(', ')} (unchanged)`);
+      }
     }
   }
   if (summary.byGroup.basePrices > 0 && summary.byGroup.offers > 0) {

@@ -130,10 +130,12 @@ describe('parsePlayOffer', () => {
     expect(dev).not.toHaveProperty('targeting');
     expect(dev.offerTags).toEqual([{ tag: 'rc-customer-center' }, { tag: 'rc-ignore-offer' }]);
     expect((dev.phases as Array<{ regionalConfigs: unknown[] }>)[0].regionalConfigs[0]).toEqual({ regionCode: 'GB', relativeDiscount: 0.5 });
-    // Start and end times are never sent: a patch keeps them by leaving them out of the updateMask
-    const ending = playOfferResource(id, parsePlayOffer(endingOfferResource('2027-01-31T00:00:00Z', '2026-12-01T00:00:00Z')).play!.offer);
-    expect(ending).not.toHaveProperty('startTime');
-    expect(ending).not.toHaveProperty('endTime');
+    // Start and end times are sent when set (a patch changes them only when its updateMask names them), and read back unchanged
+    const endingOffer = parsePlayOffer(endingOfferResource('2027-01-31T00:00:00Z', '2026-12-01T00:00:00Z')).play!.offer;
+    const ending = playOfferResource(id, endingOffer);
+    expect(ending).toMatchObject({ startTime: '2026-12-01T00:00:00Z', endTime: '2027-01-31T00:00:00Z' });
+    expect(parsePlayOffer({ ...ending, state: endingOffer.state }).play!.offer).toEqual(endingOffer);
+    expect(playOfferResource(id, parsePlayOffer(retentionOfferResource()).play!.offer)).not.toHaveProperty('endTime');
     const trial = playOfferResource(id, parsePlayOffer(trialOfferResource()).play!.offer);
     expect(trial.targeting).toEqual({ acquisitionRule: { scope: { anySubscriptionInApp: {} } } });
   });

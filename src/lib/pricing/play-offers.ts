@@ -148,10 +148,10 @@ export interface PlayOfferState {
   /** OtherRegionsSubscriptionOfferConfig; undefined = not set (Play's default is not available) */
   otherRegionsNewSubscriberAvailability?: boolean;
   /**
-   * SubscriptionOffer.startTime / endTime (RFC 3339, as Play sent them): when
-   * the offer becomes available and when it stops being available whatever
-   * its state. Read and kept, never set: no op changes them, creates don't
-   * send them and patches leave them out of the updateMask.
+   * SubscriptionOffer.startTime / endTime (RFC 3339): when the offer becomes
+   * available and when it stops being available whatever its state. Absent =
+   * not set. A create sends them when set; an updateOffer whose before and
+   * after differ names them in its updateMask (absent in after = cleared).
    */
   startTime?: string;
   endTime?: string;
@@ -173,6 +173,22 @@ function sameInstant(a: string | undefined, b: string | undefined): boolean {
 /** Whether two offer states have the same start and end times */
 export function samePlayOfferWindow(a: PlayOfferState, b: PlayOfferState): boolean {
   return sameInstant(a.startTime, b.startTime) && sameInstant(a.endTime, b.endTime);
+}
+
+/** "none" or the timestamp, for before -> after lines */
+export function describePlayOfferTime(value: string | undefined): string {
+  return value ?? 'none';
+}
+
+/** "startTime: none -> 2027-01-01T00:00:00Z" lines for the times that differ between two states */
+export function playOfferWindowChanges(before: Pick<PlayOfferState, 'startTime' | 'endTime'> | null, after: Pick<PlayOfferState, 'startTime' | 'endTime'> | null): string[] {
+  const lines: string[] = [];
+  for (const field of ['startTime', 'endTime'] as const) {
+    const a = before?.[field];
+    const b = after?.[field];
+    if (!sameInstant(a, b)) lines.push(`${field}: ${describePlayOfferTime(a)} -> ${describePlayOfferTime(b)}`);
+  }
+  return lines;
 }
 
 /** True when the offer has an end time and it has passed at `now` */
@@ -291,6 +307,7 @@ export function playOfferStateProblems(state: PlayOfferState): string[] {
   for (const tag of state.tags) if (!PLAY_OFFER_TAG_PATTERN.test(tag)) problems.push(`offer tag "${tag}" must start with a lower-case letter and have lower-case letters, digits and hyphens only (at most 20)`);
   if (state.tags.length > MAX_PLAY_OFFER_TAGS) problems.push(`at most ${MAX_PLAY_OFFER_TAGS} offer tags`);
   if (state.tags.some((t, i) => i > 0 && state.tags[i - 1] > t)) problems.push('offer tags must be sorted');
+  if (state.startTime && state.endTime && Date.parse(state.endTime) <= Date.parse(state.startTime)) problems.push('endTime must be after startTime');
   const t = state.targeting;
   if (t.type === 'acquisition' && typeof t.scope === 'object') problems.push('an acquisition rule takes the scope anySubscriptionInApp or thisSubscription');
   if (t.type === 'upgrade' && t.scope === 'anySubscriptionInApp') problems.push('an upgrade rule takes the scope thisSubscription or a specific subscription');
@@ -380,9 +397,12 @@ export function playOfferStateMatches(observed: PlayOfferState, expected: PlayOf
   return observed.state === expected.state && samePlayOfferContent(observed, expected);
 }
 
+/** A top-level SubscriptionOffer field an updateMask can name */
+export type PlayOfferField = 'phases' | 'targeting' | 'offerTags' | 'regionalConfigs' | 'otherRegionsConfig' | 'startTime' | 'endTime';
+
 /** Top-level SubscriptionOffer fields that differ between two states (an update's updateMask) */
-export function changedPlayOfferFields(a: PlayOfferState, b: PlayOfferState): Array<'phases' | 'targeting' | 'offerTags' | 'regionalConfigs' | 'otherRegionsConfig'> {
-  const fields: Array<'phases' | 'targeting' | 'offerTags' | 'regionalConfigs' | 'otherRegionsConfig'> = [];
+export function changedPlayOfferFields(a: PlayOfferState, b: PlayOfferState): PlayOfferField[] {
+  const fields: PlayOfferField[] = [];
   const regionsDiffer =
     canonicalJson(Object.keys(a.regions).sort()) !== canonicalJson(Object.keys(b.regions).sort()) ||
     Object.keys(a.regions).some((r) => a.regions[r].newSubscriberAvailability !== b.regions[r]?.newSubscriberAvailability);
@@ -394,6 +414,8 @@ export function changedPlayOfferFields(a: PlayOfferState, b: PlayOfferState): Ar
   if (canonicalJson([...a.tags].sort()) !== canonicalJson([...b.tags].sort())) fields.push('offerTags');
   if (regionsDiffer) fields.push('regionalConfigs');
   if ((a.otherRegionsNewSubscriberAvailability ?? false) !== (b.otherRegionsNewSubscriberAvailability ?? false)) fields.push('otherRegionsConfig');
+  if (!sameInstant(a.startTime, b.startTime)) fields.push('startTime');
+  if (!sameInstant(a.endTime, b.endTime)) fields.push('endTime');
   return fields;
 }
 
@@ -538,7 +560,6 @@ export function checkPlayOfferOpRules(op: PlayOfferOp, appPlatform: 'apple' | 'g
   switch (op.kind) {
     case 'createOffer':
       if (op.before !== null || op.after === null) problems.push(`${where}: createOffer goes from no offer (before: null) to an offer`);
-      else if (op.after.startTime !== undefined || op.after.endTime !== undefined) problems.push(`${where}: PricingKit doesn't set a Play offer's start or end time; create it without them`);
       else if (op.after.state === 'INACTIVE') problems.push(`${where}: a new Play offer is DRAFT, or ACTIVE once activated; it can't be created INACTIVE`);
       break;
     case 'updateOffer':
@@ -548,12 +569,12 @@ export function checkPlayOfferOpRules(op: PlayOfferOp, appPlatform: 'apple' | 'g
         break;
       }
       if (op.before.state !== op.after.state) problems.push(`${where}: ${op.kind} doesn't change the offer's state (use activateOffer or deactivateOffer)`);
-      if (!samePlayOfferWindow(op.before, op.after)) problems.push(`${where}: PricingKit doesn't change a Play offer's start or end time`);
       if (samePlayOfferContent(op.before, op.after)) problems.push(`${where}: no changes`);
       if (op.kind === 'updateOfferPrices') {
         if (!samePlayPhaseTerms(op.before, op.after) || !sameTargeting(op.before.targeting, op.after.targeting) || canonicalJson(op.before.tags) !== canonicalJson(op.after.tags)) {
           problems.push(`${where}: updateOfferPrices changes phase prices only; use updateOffer for terms, targeting or tags`);
         }
+        if (!samePlayOfferWindow(op.before, op.after)) problems.push(`${where}: updateOfferPrices changes phase prices only; use updateOffer for the start or end time`);
         for (const r of Object.keys(op.before.regions)) if (!op.after.regions[r]) problems.push(`${where}: ${r} would lose its price; updateOfferPrices only changes or adds regions`);
       }
       break;

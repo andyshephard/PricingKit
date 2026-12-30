@@ -11,6 +11,7 @@ vi.mock('@/lib/google-play/client', () => ({ googlePlayFetch: (...args: unknown[
 import { endingOfferResource, FakePlayOffers, money, PKG, PRODUCT, retentionOfferResource } from '@/lib/adapters/__tests__/fake-play-offers';
 import { changeSetHash, parseChangeSet, parseRun, type ChangeSet } from '@/lib/pricing';
 import { run, tempDir, throwawayRsaPem } from './fixtures';
+import { applySummary } from '../commands/apply';
 
 let store: FakePlayOffers;
 let env: Record<string, string>;
@@ -200,7 +201,51 @@ describe('pricingkit plan, diff, apply and undo with Play offers', () => {
     writeJson('change.json', spec);
     const r = await run(['plan', '--spec', 'change.json', '--out', 'change-plan.json'], { env, cwd: tmp.dir });
     expect(r.code).toBe(2);
-    expect(r.stdout).toContain('  Availability: Ends 2030-03-31 (Play; the plan keeps it)');
+    expect(r.stdout).toContain('  Availability: Ends 2030-03-31 (unchanged)');
+  });
+
+  it('offer schedule: plans a time change, diff and the apply summary show it, apply and undo restore it', async () => {
+    store.seed('annual', endingOfferResource('2030-06-30T00:00:00Z'));
+    const base = ['offer', 'schedule', '--package-name', PKG, '--subscription', PRODUCT, '--base-plan', 'annual', '--offer', 'annual-half-off'];
+    const r = await run([...base, '--end-time', '2030-09-30T00:00:00Z', '--start-time', '2030-02-01T00:00:00Z', '--out', 'schedule.json'], { env, cwd: tmp.dir });
+    expect(r.code).toBe(2);
+    expect(r.stdout).toMatch(/startTime: none -> 2030-02-01T00:00:00Z/);
+    expect(r.stdout).toMatch(/endTime: 2030-06-30T00:00:00Z -> 2030-09-30T00:00:00Z/);
+    const plan = parseChangeSet(readFileSync(join(tmp.dir, 'schedule.json'), 'utf8'));
+    const hash = changeSetHash(plan);
+    expect(r.stdout).toContain(`pricingkit apply schedule.json --confirm ${hash}\n`);
+    expect(store.writes()).toEqual([]);
+
+    const diff = await run(['diff', 'schedule.json'], { env: {}, cwd: tmp.dir });
+    expect(diff.stdout).toMatch(/op-0001 updateOffer annual-half-off[\s\S]* {4}startTime: none -> 2030-02-01T00:00:00Z\n {4}endTime: 2030-06-30T00:00:00Z -> 2030-09-30T00:00:00Z/);
+    expect(applySummary(plan)).toContain('  Play offer annual-half-off: endTime: 2030-06-30T00:00:00Z -> 2030-09-30T00:00:00Z');
+
+    const applied = await run(['apply', 'schedule.json', '--confirm', hash], { env, cwd: tmp.dir });
+    expect(applied.code).toBe(0);
+    expect(store.offer('annual', 'annual-half-off')).toMatchObject({ startTime: '2030-02-01T00:00:00Z', endTime: '2030-09-30T00:00:00Z', state: 'ACTIVE' });
+    const undo = await run(['undo', 'schedule.json', 'schedule.run.json'], { env: {}, cwd: tmp.dir });
+    expect(undo.code).toBe(2);
+    const undoPlan = parseChangeSet(readFileSync(join(tmp.dir, 'schedule.undo.json'), 'utf8'));
+    expect((await run(['apply', 'schedule.undo.json', '--confirm', changeSetHash(undoPlan)], { env, cwd: tmp.dir })).code).toBe(0);
+    expect(store.offer('annual', 'annual-half-off')!.endTime).toBe('2030-06-30T00:00:00Z');
+    expect(store.offer('annual', 'annual-half-off')).not.toHaveProperty('startTime');
+
+    // "none" clears; refusals write no plan
+    const clear = await run([...base, '--end-time', 'none', '--out', 'clear.json'], { env, cwd: tmp.dir });
+    expect(clear.code).toBe(2);
+    expect(clear.stdout).toMatch(/endTime: 2030-06-30T00:00:00Z -> none/);
+    for (const [args, message] of [
+      [['--end-time', '2030-09-30'], /--end-time must be an RFC 3339 timestamp/],
+      [[], /needs --start-time and\/or --end-time/],
+      [['--end-time', '2029-09-30T00:00:00Z'], /already passed/],
+    ] as const) {
+      const refused = await run([...base, ...args, '--out', 'refused.json'], { env, cwd: tmp.dir });
+      expect(refused.code).toBe(1);
+      expect(refused.stderr).toMatch(message);
+      expect(existsSync(join(tmp.dir, 'refused.json'))).toBe(false);
+    }
+    const wrongAction = await run(['offer', 'deactivate', '--package-name', PKG, '--subscription', PRODUCT, '--base-plan', 'annual', '--offer', 'annual-half-off', '--end-time', 'none'], { env, cwd: tmp.dir });
+    expect(wrongAction.stderr).toMatch(/--start-time and --end-time go with offer schedule/);
   });
 
   it('writes a region Play prices further from its target than the threshold, with a warning (exit 2, not 1)', async () => {

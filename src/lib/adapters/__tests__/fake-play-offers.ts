@@ -8,8 +8,12 @@
 //   - delete works on DRAFT offers only (documented) and answers 400 otherwise
 //   - a developer-determined offer reads back without a targeting field
 //   - proto3 JSON: false booleans and zero units are left out of responses
-//   - startTime / endTime (revision 20261216) are kept by a patch whose
-//     updateMask doesn't name them, like every other field
+//   - startTime / endTime (revision 20261216): set on create when sent; a
+//     patch naming them in updateMask sets them, or clears one the body
+//     leaves out; a patch that doesn't name them keeps them. Patching them
+//     is accepted on any state (ACTIVE included) and for a start time in the
+//     past, and an offer past its endTime keeps its state (no flip to
+//     INACTIVE). All unconfirmed on a Play test app.
 // Nothing here talks to a network.
 
 import { ApiError } from '@/lib/utils/api-error';

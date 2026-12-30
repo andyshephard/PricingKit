@@ -409,8 +409,10 @@ export function formatPlayOfferPreview(entry: OfferPlanEntry, now: Date = new Da
     `  Tags: ${change(p.before ? tags(p.before.tags) : undefined, tags(p.tags))}${tagNotes.length ? ` (${tagNotes.join(', ')})` : ''}`,
     ...(p.regionsVersion ? [`  Regions version: ${p.regionsVersion}`] : []),
   ];
+  // Plans from before PRI-248's scheduling have no timeChanges
+  for (const line of p.timeChanges ?? []) lines.push(`  ${line}`);
   const window = describePlayOfferWindow(p, now);
-  if (window) lines.push(`  Availability: ${window} (Play; the plan keeps it)`);
+  if (window) lines.push(`  Availability: ${window}${(p.timeChanges ?? []).length === 0 && p.before ? ' (unchanged)' : ''}`);
   if (p.rows.length > 0) {
     lines.push(
       table([

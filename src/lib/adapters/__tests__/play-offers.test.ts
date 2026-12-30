@@ -329,7 +329,7 @@ describe('updates, activation and deletion', () => {
     expect(run.status).toBe('completed');
     const patch = store.calls.find((c) => c.method === 'PATCH')!;
     expect(patch.query).toMatchObject({ updateMask: 'phases' });
-    expect(patch.body).not.toHaveProperty('endTime');
+    expect(patch.query!.updateMask).not.toMatch(/Time/);
     expect(store.offer('annual', 'annual-half-off')!.endTime).toBe('2031-01-31T00:00:00Z');
     // Read back, the offer is exactly the plan's after: nothing left to do
     const again = await adapter().planOffers({ app, offers: [spec], createdAt: NOW });
@@ -345,6 +345,89 @@ describe('updates, activation and deletion', () => {
     const lifecycle = await adapter().planOfferLifecycle({ app, product: annual, key: 'annual-half-off', action: 'deactivate', createdAt: NOW });
     await applyChangeSet(lifecycle.changeSet, { adapter: adapter(), confirm: lifecycle.hash });
     expect(store.offer('annual', 'annual-half-off')).toMatchObject({ state: 'INACTIVE', endTime: '2031-01-31T00:00:00Z' });
+  });
+
+  it('creates an offer with the spec\'s start and end time, and sends them', async () => {
+    const plan = await adapter().planOffers({ app, offers: [{ ...retentionSpec, startTime: '2030-02-01T00:00:00Z', endTime: '2030-03-01T00:00:00Z' }], createdAt: NOW });
+    expect(plan.changeSet.ops).toMatchObject([{ kind: 'createOffer', after: { startTime: '2030-02-01T00:00:00Z', endTime: '2030-03-01T00:00:00Z' } }]);
+    expect(plan.entries[0].play!.timeChanges).toEqual(['startTime: none -> 2030-02-01T00:00:00Z', 'endTime: none -> 2030-03-01T00:00:00Z']);
+    await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash });
+    expect(store.calls.find((c) => c.method === 'POST' && c.path.endsWith('/offers'))!.body).toMatchObject({ startTime: '2030-02-01T00:00:00Z', endTime: '2030-03-01T00:00:00Z' });
+    expect(store.offer('annual', 'annual-half-off')).toMatchObject({ state: 'ACTIVE', startTime: '2030-02-01T00:00:00Z', endTime: '2030-03-01T00:00:00Z' });
+    const again = await adapter().planOffers({ app, offers: [{ ...retentionSpec, startTime: '2030-02-01T00:00:00Z', endTime: '2030-03-01T00:00:00Z' }], createdAt: NOW });
+    expect(again.changeSet.ops).toEqual([]);
+  });
+
+  it('changes, adds and clears times on an existing offer with updateOffer naming them in updateMask; undo restores them', async () => {
+    store.seed('annual', endingOfferResource('2031-01-31T00:00:00Z'));
+    // Times only: the patch names endTime and startTime, nothing else
+    const spec = { ...retentionSpec, startTime: '2030-06-01T00:00:00Z', endTime: '2031-06-30T00:00:00Z' };
+    const plan = await adapter().planOffers({ app, offers: [spec], createdAt: NOW });
+    const op = plan.changeSet.ops[0] as PlayOfferOp;
+    expect(op.kind).toBe('updateOffer');
+    expect(op.before).toMatchObject({ endTime: '2031-01-31T00:00:00Z' });
+    expect(op.after).toMatchObject({ startTime: '2030-06-01T00:00:00Z', endTime: '2031-06-30T00:00:00Z' });
+    expect(plan.entries[0].play!.timeChanges).toEqual(['startTime: none -> 2030-06-01T00:00:00Z', 'endTime: 2031-01-31T00:00:00Z -> 2031-06-30T00:00:00Z']);
+    expect(plan.entries[0].warnings.join('\n')).toMatch(/start or end time: whether Play accepts this .* is not confirmed/);
+    const run = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash });
+    expect(run.status).toBe('completed');
+    const patch = store.calls.find((c) => c.method === 'PATCH')!;
+    expect(patch.query).toMatchObject({ updateMask: 'startTime,endTime' });
+    expect(store.offer('annual', 'annual-half-off')).toMatchObject({ startTime: '2030-06-01T00:00:00Z', endTime: '2031-06-30T00:00:00Z', offerTags: [{ tag: 'rc-customer-center' }, { tag: 'rc-ignore-offer' }] });
+    expect((await adapter().planOffers({ app, offers: [spec], createdAt: NOW })).changeSet.ops).toEqual([]);
+
+    // Undo restores the earlier end time and clears the start time the op added
+    const undo = buildUndoChangeSet(plan.changeSet, run);
+    expect(undo.ops).toMatchObject([{ kind: 'updateOffer' }]);
+    await applyChangeSet(undo, { adapter: adapter(), confirm: changeSetHash(undo) });
+    expect(store.calls.filter((c) => c.method === 'PATCH').at(-1)!.query).toMatchObject({ updateMask: 'startTime,endTime' });
+    expect(store.offer('annual', 'annual-half-off')!.endTime).toBe('2031-01-31T00:00:00Z');
+    expect(store.offer('annual', 'annual-half-off')).not.toHaveProperty('startTime');
+
+    // Prices and a cleared end time in one patch
+    const both = await adapter().planOffers({ app, offers: [{ ...retentionSpec, pricing: { type: 'play.relativeDiscount', fraction: '0.4' }, endTime: null }], createdAt: NOW });
+    expect(both.changeSet.ops).toMatchObject([{ kind: 'updateOffer' }]);
+    await applyChangeSet(both.changeSet, { adapter: adapter(), confirm: both.hash });
+    expect(store.calls.filter((c) => c.method === 'PATCH').at(-1)!.query).toMatchObject({ updateMask: 'phases,endTime' });
+    expect(store.offer('annual', 'annual-half-off')).not.toHaveProperty('endTime');
+  });
+
+  it('refuses an end time that has passed or is not after the start, sending nothing (INVALID_SCHEDULE)', async () => {
+    const past = await adapter().planOffers({ app, offers: [{ ...retentionSpec, endTime: '2029-12-31T23:59:59Z' }], createdAt: NOW });
+    expect(past.entries[0].refusals).toMatchObject([{ code: 'INVALID_SCHEDULE', message: expect.stringMatching(/already passed/) }]);
+    expect(past.changeSet.ops).toEqual([]);
+    store.seed('annual', endingOfferResource('2031-01-31T00:00:00Z'));
+    const after = await adapter().planOffers({ app, offers: [{ ...retentionSpec, startTime: '2031-02-01T00:00:00Z' }], createdAt: NOW });
+    expect(after.entries[0].refusals).toMatchObject([{ code: 'INVALID_SCHEDULE', message: expect.stringMatching(/is not after startTime/) }]);
+    // An end time the offer already has may lie in the past: the plan doesn't set it
+    store.seed('annual', endingOfferResource('2029-06-30T00:00:00Z'));
+    const kept = await adapter().planOffers({ app, offers: [{ ...retentionSpec, pricing: { type: 'play.relativeDiscount', fraction: '0.4' } }], createdAt: NOW });
+    expect(kept.entries[0].refusals).toEqual([]);
+    expect(kept.changeSet.ops).toMatchObject([{ kind: 'updateOfferPrices' }]);
+    expect(store.writes()).toEqual([]);
+  });
+
+  it('plans a schedule change of an existing offer as a one-op lifecycle plan', async () => {
+    store.seed('annual', retentionOfferResource());
+    const plan = await adapter().planOfferLifecycle({ app, product: annual, key: 'annual-half-off', action: 'schedule', endTime: '2030-06-30T00:00:00Z', createdAt: NOW });
+    expect(plan.changeSet.ops).toMatchObject([{ kind: 'updateOffer', regionsVersion: '2025/03', after: { endTime: '2030-06-30T00:00:00Z', state: 'ACTIVE' } }]);
+    expect(plan.changeSet.warnings!.map((w) => w.message)).toContain('endTime: none -> 2030-06-30T00:00:00Z');
+    expect(store.writes()).toEqual([]);
+    const run = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash });
+    expect(run.status).toBe('completed');
+    expect(store.calls.find((c) => c.method === 'PATCH')!.query).toMatchObject({ updateMask: 'endTime' });
+    expect(store.offer('annual', 'annual-half-off')!.endTime).toBe('2030-06-30T00:00:00Z');
+    // Re-applying is a no-op; clearing it again is the next schedule
+    expect((await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash })).ops[0].status).toBe('skipped');
+    const clear = await adapter().planOfferLifecycle({ app, product: annual, key: 'annual-half-off', action: 'schedule', endTime: null, createdAt: NOW });
+    expect(clear.changeSet.ops[0]).toMatchObject({ kind: 'updateOffer', before: { endTime: '2030-06-30T00:00:00Z' } });
+    expect((clear.changeSet.ops[0] as PlayOfferOp).after).not.toHaveProperty('endTime');
+
+    const refused = (input: Record<string, unknown>) => adapter().planOfferLifecycle({ app, product: annual, key: 'annual-half-off', action: 'schedule', createdAt: NOW, ...input });
+    await expect(refused({ endTime: '2030-06-30T00:00:00Z' })).rejects.toThrow(/already has these start and end times/);
+    await expect(refused({ endTime: '2029-06-30T00:00:00Z' })).rejects.toThrow(/already passed/);
+    await expect(refused({ startTime: '2030-07-01T00:00:00Z' })).rejects.toThrow(/not after startTime/);
+    await expect(refused({})).rejects.toThrow(/Give a start time, an end time, or both/);
   });
 
   it('activates a matching draft, and deletes only drafts, with force', async () => {

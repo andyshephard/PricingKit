@@ -6,7 +6,9 @@ import {
   computePlayOfferIdempotencyKey,
   createRun,
   derivePlayPhasePrices,
+  changedPlayOfferFields,
   describePlayOfferWindow,
+  playOfferWindowChanges,
   isRfc3339Timestamp,
   playOfferEnded,
   playOfferStateMatches,
@@ -107,7 +109,7 @@ describe('Play offer op rules', () => {
   });
 });
 
-describe('Play offer start and end times (read and kept, never set)', () => {
+describe('Play offer start and end times', () => {
   const ends = state({ endTime: '2027-01-31T00:00:00Z' });
 
   it('accepts RFC 3339 timestamps only', () => {
@@ -130,14 +132,27 @@ describe('Play offer start and end times (read and kept, never set)', () => {
     expect(() => parseChangeSet(JSON.stringify(bad))).toThrow(/RFC 3339/);
   });
 
-  it('no op sets or changes them', () => {
+  it('creates may set them; updateOffer changes them (updateMask names them); updateOfferPrices never does', () => {
     const problems = (o: PlayOfferOp) => checkPlayOfferOpRules(o, 'google').join('\n');
-    expect(problems(op('createOffer', null, state({ startTime: '2027-01-01T00:00:00Z' })))).toMatch(/doesn't set a Play offer's start or end time/);
+    expect(checkPlayOfferOpRules(op('createOffer', null, state({ startTime: '2027-01-01T00:00:00Z', endTime: '2027-01-31T00:00:00Z' })), 'google')).toEqual([]);
+    expect(problems(op('createOffer', null, state({ startTime: '2027-02-01T00:00:00Z', endTime: '2027-01-31T00:00:00Z' })))).toMatch(/endTime must be after startTime/);
     const repriced = (s: PlayOfferState) => ({ ...s, phases: [{ ...s.phases[0], regions: { ...s.phases[0].regions, US: { type: 'relativeDiscount' as const, fraction: '0.4' } } }] });
     expect(checkPlayOfferOpRules(op('updateOfferPrices', ends, repriced(ends)), 'google')).toEqual([]);
-    expect(problems(op('updateOfferPrices', ends, repriced(state())))).toMatch(/doesn't change a Play offer's start or end time/);
-    expect(problems(op('updateOffer', state(), { ...state({ tags: [] }), endTime: '2027-01-31T00:00:00Z' }))).toMatch(/doesn't change a Play offer's start or end time/);
-    // Undo keeps them: the inverse of a re-price restores the before state, end time included
+    expect(problems(op('updateOfferPrices', ends, repriced(state())))).toMatch(/use updateOffer for the start or end time/);
+    // Time only, time and prices, and clearing
+    const later = { ...ends, endTime: '2027-02-28T00:00:00Z' };
+    expect(checkPlayOfferOpRules(op('updateOffer', ends, later), 'google')).toEqual([]);
+    expect(changedPlayOfferFields(ends, later)).toEqual(['endTime']);
+    expect(changedPlayOfferFields(state(), repriced(state({ startTime: '2027-01-01T00:00:00Z' })))).toEqual(['phases', 'startTime']);
+    expect(changedPlayOfferFields(ends, state())).toEqual(['endTime']);
+    expect(changedPlayOfferFields(ends, state({ endTime: '2027-01-31T01:00:00+01:00' }))).toEqual([]);
+    expect(playOfferWindowChanges(state(), ends)).toEqual(['endTime: none -> 2027-01-31T00:00:00Z']);
+    expect(playOfferWindowChanges(ends, state({ startTime: '2026-12-01T00:00:00Z' }))).toEqual(['startTime: none -> 2026-12-01T00:00:00Z', 'endTime: 2027-01-31T00:00:00Z -> none']);
+    // Undo restores the earlier times, or clears one the op added
+    expect(invertPlayOfferOp(op('updateOffer', ends, later)).op).toMatchObject({ kind: 'updateOffer', before: later, after: ends });
+    const inverseOfAdd = invertPlayOfferOp(op('updateOffer', state(), ends)).op!;
+    expect(inverseOfAdd.after).toEqual(state());
+    expect(changedPlayOfferFields(inverseOfAdd.before!, inverseOfAdd.after!)).toEqual(['endTime']);
     expect(invertPlayOfferOp(op('updateOfferPrices', ends, repriced(ends))).op?.after).toEqual(ends);
   });
 

@@ -54,6 +54,8 @@ const OPTIONS: Record<CommandName, OptionSpec> = {
     kind: { type: 'string' },
     offer: { type: 'string' },
     'end-date': { type: 'string' },
+    'start-time': { type: 'string' },
+    'end-time': { type: 'string' },
     out: { type: 'string', short: 'o' },
     force: { type: 'boolean' },
   },
@@ -369,6 +371,9 @@ ${SHARED_HELP}`,
                    [--out <plan.json>] [--force]
   pricingkit offer deactivate|activate|delete --package-name <name> --subscription <product id>
                    --base-plan <id> --offer <offer id> [--out <plan.json>] [--force]
+  pricingkit offer schedule --package-name <name> --subscription <product id> --base-plan <id>
+                   --offer <offer id> [--start-time <ts>|none] [--end-time <ts>|none]
+                   [--out <plan.json>] [--force]
 
 Plans one lifecycle change of an existing offer and writes it as a plan file
 (default pricingkit-plan.json, never replaced without --force or --out). A dry
@@ -390,6 +395,12 @@ Google Play (--offer is the offer ID):
   deactivate  an active offer; subscribers who took it keep it
   activate    a draft or inactive offer
   delete      draft offers only; irreversible, so applying needs --force-delete
+  schedule    set or change the offer's start and end time (RFC 3339, e.g.
+              2027-01-31T00:00:00Z), or clear one with "none"; a time left
+              out is kept. The end must be after the start and not already
+              past. Reversible (undo restores the earlier times), so no force
+              flag. Whether Play accepts this on an active offer is not yet
+              confirmed.
 
 Anything the store doesn't allow (e.g. deleting an active Play offer) is
 refused with the reason and no plan is written (OFFER_LIFECYCLE_REFUSED).

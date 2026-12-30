@@ -24,6 +24,11 @@
 //   currency    ISO 4217
 //   price       the customer price, a plain decimal ("4.99")
 //   proceeds    informational (Apple's proceeds for the price); ignored on import
+//   offer_start_time, offer_end_time
+//               informational: a Google Play offer's start / end time (RFC 3339), empty
+//               when unset or for anything else. Checked on import (empty or a
+//               timestamp) but not used: an offer plan keeps the offer's times
+//               unless its spec sets startTime / endTime
 //
 // A spreadsheet may add trailing empty cells to the first line; they are
 // allowed. Every cell is written with the export's formula-injection guard
@@ -41,12 +46,13 @@ import { stateFromPriceExport } from './state';
 import { isDecimalString, isNegativeDecimal, normalizeDecimal, type Decimal } from './decimal';
 import type { AppRef, ProductPriceState, ProductRef } from './model';
 import { OFFER_KINDS, type OfferKind, type StoreOffer } from './offers';
+import { isRfc3339Timestamp } from './play-offers';
 
 export const PRICES_CSV_FORMAT = 'pricingkit.prices' as const;
 export const PRICES_CSV_VERSION = 1 as const;
 export const PRICES_CSV_HEADER_LINE = `# ${PRICES_CSV_FORMAT} v${PRICES_CSV_VERSION}`;
 
-export const PRICES_CSV_COLUMNS = ['app', 'platform', 'product_type', 'product', 'base_plan', 'offer_kind', 'offer_key', 'territory', 'currency', 'price', 'proceeds'] as const;
+export const PRICES_CSV_COLUMNS = ['app', 'platform', 'product_type', 'product', 'base_plan', 'offer_kind', 'offer_key', 'territory', 'currency', 'price', 'proceeds', 'offer_start_time', 'offer_end_time'] as const;
 export type PricesCsvColumn = (typeof PRICES_CSV_COLUMNS)[number];
 const REQUIRED_COLUMNS: PricesCsvColumn[] = ['app', 'platform', 'product', 'territory', 'currency', 'price'];
 
@@ -80,6 +86,9 @@ export interface PricesCsvRow {
   currency: string;
   price: Decimal;
   proceeds?: Decimal;
+  /** Google Play offer rows: the offer's start / end time (informational) */
+  offerStartTime?: string;
+  offerEndTime?: string;
 }
 
 export class PricesCsvError extends Error {
@@ -259,6 +268,11 @@ export function parsePricesCsv(text: string): PricesCsvRow[] {
     if (!isDecimalString(price) || isNegativeDecimal(price)) bad('price', 'must be a plain non-negative decimal such as 4.99');
     const proceeds = cell('proceeds');
     if (proceeds !== '' && !isDecimalString(proceeds)) bad('proceeds', 'must be empty or a plain decimal');
+    const offerStartTime = cell('offer_start_time');
+    const offerEndTime = cell('offer_end_time');
+    for (const [column, value] of [['offer_start_time', offerStartTime], ['offer_end_time', offerEndTime]] as const) {
+      if (value !== '' && !isRfc3339Timestamp(value)) bad(column, 'must be empty or an RFC 3339 timestamp');
+    }
     if (issues.length > before) continue;
 
     const key = [app, platform, product, basePlan, offerKind, offerKey, territory].join('\u0000');
@@ -280,6 +294,8 @@ export function parsePricesCsv(text: string): PricesCsvRow[] {
       currency,
       price: normalizeDecimal(price),
       ...(proceeds ? { proceeds: normalizeDecimal(proceeds) } : {}),
+      ...(offerStartTime ? { offerStartTime } : {}),
+      ...(offerEndTime ? { offerEndTime } : {}),
     });
   }
   if (issues.length > 0) throw new PricesCsvError(issues);
@@ -394,7 +410,17 @@ export function pricesCsvRowsFromOffers(app: AppRef, product: ProductRef, offers
       continue;
     }
     for (const territory of Object.keys(offer.territoryProblems ?? {}).sort()) skipped.push({ offer: label, territory, reason: 'its price could not be read exactly' });
-    const base = { app: appId(app), platform: product.platform, productType: csvProductType(product), ...cells, offerKind: offer.kind, offerKey: offer.key };
+    const times = offer.play?.offer;
+    const base = {
+      app: appId(app),
+      platform: product.platform,
+      productType: csvProductType(product),
+      ...cells,
+      offerKind: offer.kind,
+      offerKey: offer.key,
+      ...(times?.startTime ? { offerStartTime: times.startTime } : {}),
+      ...(times?.endTime ? { offerEndTime: times.endTime } : {}),
+    };
     if (offer.kind === 'play.offer') {
       const phases = offer.play?.offer.phases ?? [];
       if (phases.length !== 1) {
@@ -427,7 +453,7 @@ export function serializePricesCsv(rows: PricesCsvEntry[]): string {
     PRICES_CSV_HEADER_LINE,
     PRICES_CSV_COLUMNS.join(','),
     ...sorted.map((r) =>
-      [r.app, r.platform, r.productType, r.product, r.basePlan ?? '', r.offerKind ?? '', r.offerKey ?? '', r.territory, r.currency, r.price, r.proceeds ?? ''].map(escapeCsvCell).join(',')
+      [r.app, r.platform, r.productType, r.product, r.basePlan ?? '', r.offerKind ?? '', r.offerKey ?? '', r.territory, r.currency, r.price, r.proceeds ?? '', r.offerStartTime ?? '', r.offerEndTime ?? ''].map(escapeCsvCell).join(',')
     ),
   ];
   return `${lines.join('\r\n')}\r\n`;

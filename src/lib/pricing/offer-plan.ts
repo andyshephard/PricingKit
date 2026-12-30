@@ -159,7 +159,9 @@ export type OfferRefusalCode =
   /** Play: the spec leaves out a tag the offer has, without play.allowTagRemoval */
   | 'TAG_REMOVAL'
   /** Play: the offer keeps a region priced in a currency Play no longer bills it in */
-  | 'REGION_CURRENCY_CHANGED';
+  | 'REGION_CURRENCY_CHANGED'
+  /** Play: the start / end time the spec asks for can't be set (end not after start, or already past) */
+  | 'INVALID_SCHEDULE';
 
 export interface OfferPlanEntry {
   product: ProductRef;

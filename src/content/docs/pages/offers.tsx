@@ -177,15 +177,15 @@ export const googlePlayOffers: DocPage = {
             library, for example for RevenueCat (<code>rc-customer-center</code>, <code>rc-ignore-offer</code>).
           </p>
           <p>
-            An offer may also have a start and an end time, set in Play Console (<code>startTime</code> / <code>endTime</code>): after its end time the
-            offer is no longer available, whatever its state. PricingKit reads and keeps them but never sets or changes them: a create sends none, a
-            patch leaves them as they are, and undo never touches them.
+            An offer may also have a start and an end time (<code>startTime</code> / <code>endTime</code>): after its end time the offer is no longer
+            available, whatever its state. PricingKit reads them, keeps them when a plan doesn&apos;t mention them, and sets, changes or clears them
+            from an offer plan spec or with <code>pricingkit offer schedule</code> (see <DocLink to="google-play-offers#start-and-end-times">Start
+            and end times</DocLink>).
           </p>
           <p>
             The web app lists a subscription&apos;s Play offers on its page, read-only: state, start and end dates (an offer past its end time is
             marked Ended), eligibility, tags, phases and every region&apos;s price. <code>pricingkit offers</code> prints the same, with the times as
-            Play returns them, and a plan&apos;s preview of an existing offer shows its dates (for example{' '}
-            <code>Availability: Ends 2027-01-31 (Play; the plan keeps it)</code>).
+            Play returns them and &quot;(ended)&quot; once the end time has passed.
           </p>
         </>
       ),
@@ -228,6 +228,42 @@ pricingkit offers --package-name com.example.app --subscription com.example.pro 
 pricingkit plan --spec play-offers.json --out play-plan.json
 pricingkit apply play-plan.json --confirm <hash>`}
           />
+        </>
+      ),
+    },
+    {
+      id: 'start-and-end-times',
+      title: 'Start and end times',
+      body: (
+        <>
+          <p>
+            A <code>play.offer</code> entry in an offer plan spec takes optional <code>startTime</code> and <code>endTime</code>: RFC 3339
+            timestamps in UTC (<code>Z</code>) or with an offset, in JSON or YAML. Left out, the offer keeps what Play has (a new offer gets none);{' '}
+            <code>null</code> clears it. A plan is refused (<code>INVALID_SCHEDULE</code>) when the end isn&apos;t after the start, or when it sets
+            an end time that has already passed when the plan is made.
+          </p>
+          <CodeBlock example lang="json" code={`"startTime": "2027-01-01T00:00:00Z", "endTime": "2027-01-31T00:00:00Z"`} />
+          <p>
+            To change only the times of an existing offer, <code>pricingkit offer schedule</code> writes a one-op plan (<code>none</code> clears a
+            time; a time left out is kept). Apply it like any plan, with <code>--confirm</code>; it needs no force flag because undo restores the
+            earlier times (or clears one the plan added).
+          </p>
+          <CodeBlock
+            example
+            lang="bash"
+            code={`pricingkit offer schedule --package-name com.example.app --subscription com.example.pro --base-plan annual \\
+  --offer spring-sale --end-time 2027-01-31T00:00:00Z
+pricingkit apply pricingkit-plan.json --confirm <hash>`}
+          />
+          <p>
+            A time change is a patch naming <code>startTime</code> / <code>endTime</code> in its update mask, alone or with price changes; a patch
+            that doesn&apos;t change them leaves them as they are. The plan preview, <code>pricingkit diff</code> and the <code>apply</code> summary
+            show each change, for example <code>endTime: none -&gt; 2027-01-31T00:00:00Z</code>. The plan&apos;s hash covers the times.
+          </p>
+          <Callout tone="warn" title="Not yet confirmed on a Play test app:">
+            whether Play accepts changing the start or end time of an active offer, a start time in the past, and clearing a time by naming it in the
+            update mask without a value, and whether Play switches an offer to inactive once its end time has passed.
+          </Callout>
         </>
       ),
     },
