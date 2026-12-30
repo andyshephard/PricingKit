@@ -176,7 +176,17 @@ export const googlePlayOffers: DocPage = {
             upgrade rule, or none (developer-determined: the app decides who sees it). Tags (<code>offerTags</code>) are passed to the app by the billing
             library, for example for RevenueCat (<code>rc-customer-center</code>, <code>rc-ignore-offer</code>).
           </p>
-          <p>The web app lists a subscription&apos;s Play offers on its page, read-only: state, eligibility, tags, phases and every region&apos;s price.</p>
+          <p>
+            An offer may also have a start and an end time, set in Play Console (<code>startTime</code> / <code>endTime</code>): after its end time the
+            offer is no longer available, whatever its state. PricingKit reads and keeps them but never sets or changes them: a create sends none, a
+            patch leaves them as they are, and undo never touches them.
+          </p>
+          <p>
+            The web app lists a subscription&apos;s Play offers on its page, read-only: state, start and end dates (an offer past its end time is
+            marked Ended), eligibility, tags, phases and every region&apos;s price. <code>pricingkit offers</code> prints the same, with the times as
+            Play returns them, and a plan&apos;s preview of an existing offer shows its dates (for example{' '}
+            <code>Availability: Ends 2027-01-31 (Play; the plan keeps it)</code>).
+          </p>
         </>
       ),
     },

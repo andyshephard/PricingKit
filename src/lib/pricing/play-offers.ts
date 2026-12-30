@@ -19,7 +19,7 @@
 
 import { z } from 'zod';
 import { compareDecimal, isDecimalString, multiplyDecimal, normalizeDecimal, type Decimal } from './decimal';
-import { productKey, type ProductRef } from './model';
+import { isCalendarDate, productKey, type ProductRef } from './model';
 import { canonicalJson, currencySchema, decimalSchema, fnv1a64, productRefSchema, territorySchema } from './refs';
 import type { StoreOffer } from './offers';
 
@@ -147,6 +147,50 @@ export interface PlayOfferState {
   regions: Record<string, { newSubscriberAvailability: boolean }>;
   /** OtherRegionsSubscriptionOfferConfig; undefined = not set (Play's default is not available) */
   otherRegionsNewSubscriberAvailability?: boolean;
+  /**
+   * SubscriptionOffer.startTime / endTime (RFC 3339, as Play sent them): when
+   * the offer becomes available and when it stops being available whatever
+   * its state. Read and kept, never set: no op changes them, creates don't
+   * send them and patches leave them out of the updateMask.
+   */
+  startTime?: string;
+  endTime?: string;
+}
+
+const RFC3339 = /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,9})?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/;
+
+/** A google-datetime value: an RFC 3339 timestamp with a real calendar date */
+export function isRfc3339Timestamp(value: unknown): value is string {
+  return typeof value === 'string' && RFC3339.test(value) && isCalendarDate(value.slice(0, 10)) && !Number.isNaN(Date.parse(value));
+}
+
+/** Two optional timestamps naming the same instant (millisecond precision), or both absent */
+function sameInstant(a: string | undefined, b: string | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  return a === b || Date.parse(a) === Date.parse(b);
+}
+
+/** Whether two offer states have the same start and end times */
+export function samePlayOfferWindow(a: PlayOfferState, b: PlayOfferState): boolean {
+  return sameInstant(a.startTime, b.startTime) && sameInstant(a.endTime, b.endTime);
+}
+
+/** True when the offer has an end time and it has passed at `now` */
+export function playOfferEnded(state: Pick<PlayOfferState, 'endTime'>, now: Date = new Date()): boolean {
+  return state.endTime !== undefined && Date.parse(state.endTime) <= now.getTime();
+}
+
+/** The UTC calendar date of an RFC 3339 timestamp */
+function utcDate(timestamp: string): string {
+  return new Date(Date.parse(timestamp)).toISOString().slice(0, 10);
+}
+
+/** "Starts 2027-01-01 · Ends 2027-01-31" (UTC dates; "Started", "Ended" once past `now`), or undefined when the offer has neither */
+export function describePlayOfferWindow(state: Pick<PlayOfferState, 'startTime' | 'endTime'>, now: Date = new Date()): string | undefined {
+  const parts: string[] = [];
+  if (state.startTime) parts.push(`${Date.parse(state.startTime) > now.getTime() ? 'Starts' : 'Started'} ${utcDate(state.startTime)}`);
+  if (state.endTime) parts.push(`${playOfferEnded(state, now) ? 'Ended' : 'Ends'} ${utcDate(state.endTime)}`);
+  return parts.length ? parts.join(' · ') : undefined;
 }
 
 /** What a Play StoreOffer carries besides the generic fields */
@@ -222,6 +266,8 @@ export const playOfferStateSchema = z
     tags: z.array(playOfferTagSchema).max(MAX_PLAY_OFFER_TAGS),
     regions: z.record(territorySchema, z.object({ newSubscriberAvailability: z.boolean() }).strict()),
     otherRegionsNewSubscriberAvailability: z.boolean().optional(),
+    startTime: z.string().refine(isRfc3339Timestamp, { message: 'startTime must be an RFC 3339 timestamp' }).optional(),
+    endTime: z.string().refine(isRfc3339Timestamp, { message: 'endTime must be an RFC 3339 timestamp' }).optional(),
   })
   .strict();
 
@@ -319,13 +365,14 @@ export function samePlayPhaseTerms(a: PlayOfferState, b: PlayOfferState): boolea
   );
 }
 
-/** Everything an offer is (phases, prices, targeting, tags, regions), state aside */
+/** Everything an offer is (phases, prices, targeting, tags, regions, start and end time), state aside */
 export function samePlayOfferContent(a: PlayOfferState, b: PlayOfferState): boolean {
   if (!samePlayPhaseTerms(a, b)) return false;
   if (!a.phases.every((p, i) => sameOtherRegions(p.otherRegions, b.phases[i].otherRegions))) return false;
   if (changedPlayRegions(a, b).length > 0) return false;
   if (!sameTargeting(a.targeting, b.targeting)) return false;
   if (canonicalJson([...a.tags].sort()) !== canonicalJson([...b.tags].sort())) return false;
+  if (!samePlayOfferWindow(a, b)) return false;
   return (a.otherRegionsNewSubscriberAvailability ?? false) === (b.otherRegionsNewSubscriberAvailability ?? false);
 }
 
@@ -491,6 +538,7 @@ export function checkPlayOfferOpRules(op: PlayOfferOp, appPlatform: 'apple' | 'g
   switch (op.kind) {
     case 'createOffer':
       if (op.before !== null || op.after === null) problems.push(`${where}: createOffer goes from no offer (before: null) to an offer`);
+      else if (op.after.startTime !== undefined || op.after.endTime !== undefined) problems.push(`${where}: PricingKit doesn't set a Play offer's start or end time; create it without them`);
       else if (op.after.state === 'INACTIVE') problems.push(`${where}: a new Play offer is DRAFT, or ACTIVE once activated; it can't be created INACTIVE`);
       break;
     case 'updateOffer':
@@ -500,6 +548,7 @@ export function checkPlayOfferOpRules(op: PlayOfferOp, appPlatform: 'apple' | 'g
         break;
       }
       if (op.before.state !== op.after.state) problems.push(`${where}: ${op.kind} doesn't change the offer's state (use activateOffer or deactivateOffer)`);
+      if (!samePlayOfferWindow(op.before, op.after)) problems.push(`${where}: PricingKit doesn't change a Play offer's start or end time`);
       if (samePlayOfferContent(op.before, op.after)) problems.push(`${where}: no changes`);
       if (op.kind === 'updateOfferPrices') {
         if (!samePlayPhaseTerms(op.before, op.after) || !sameTargeting(op.before.targeting, op.after.targeting) || canonicalJson(op.before.tags) !== canonicalJson(op.after.tags)) {

@@ -6,6 +6,10 @@ import {
   computePlayOfferIdempotencyKey,
   createRun,
   derivePlayPhasePrices,
+  describePlayOfferWindow,
+  isRfc3339Timestamp,
+  playOfferEnded,
+  playOfferStateMatches,
   invertPlayOfferOp,
   buildUndoChangeSet,
   planPlayOfferSync,
@@ -100,6 +104,52 @@ describe('Play offer op rules', () => {
     const run = createRun(changeSet, { now: '2030-01-01T00:00:00Z' });
     run.ops[0].observedOffer = state();
     expect(parseRun(serializeRun(run)).ops[0].observedOffer).toEqual(state());
+  });
+});
+
+describe('Play offer start and end times (read and kept, never set)', () => {
+  const ends = state({ endTime: '2027-01-31T00:00:00Z' });
+
+  it('accepts RFC 3339 timestamps only', () => {
+    for (const ok of ['2027-01-31T00:00:00Z', '2027-01-31T23:59:59.123456789Z', '2027-01-31T08:00:00+05:30', '2024-02-29T00:00:00Z']) expect(isRfc3339Timestamp(ok)).toBe(true);
+    for (const bad of ['2027-01-31', '2027-02-30T00:00:00Z', '2027-01-31T24:00:00Z', '2027-01-31 00:00:00Z', '2027-01-31T00:00:00', 1798675200, null]) expect(isRfc3339Timestamp(bad)).toBe(false);
+  });
+
+  it('are part of what an offer is: matching, classifying and the plan file', () => {
+    expect(playOfferStateMatches(ends, state())).toBe(false);
+    expect(playOfferStateMatches(ends, state({ endTime: '2027-01-31T00:00:00.000Z' }))).toBe(true);
+    expect(playOfferStateMatches(ends, state({ endTime: '2027-01-31T01:00:00+01:00' }))).toBe(true);
+    const deactivate = op('deactivateOffer', ends, { ...ends, state: 'INACTIVE' });
+    expect(checkPlayOfferOpRules(deactivate, 'google')).toEqual([]);
+    expect(classifyPlayOfferOp(deactivate, [store(ends)]).kind).toBe('ready');
+    // The same offer without its end time is not the one the plan read
+    expect(classifyPlayOfferOp(deactivate, [store(state())]).kind).toBe('drifted');
+    const changeSet: ChangeSet = { schemaVersion: 1, kind: 'pricingkit.changeset', id: 'p', createdAt: '2030-01-01T00:00:00Z', app, ops: [deactivate] };
+    expect(parseChangeSet(JSON.stringify(changeSet))).toEqual(changeSet);
+    const bad = { ...changeSet, ops: [{ ...deactivate, before: { ...ends, endTime: 'soon' } }] };
+    expect(() => parseChangeSet(JSON.stringify(bad))).toThrow(/RFC 3339/);
+  });
+
+  it('no op sets or changes them', () => {
+    const problems = (o: PlayOfferOp) => checkPlayOfferOpRules(o, 'google').join('\n');
+    expect(problems(op('createOffer', null, state({ startTime: '2027-01-01T00:00:00Z' })))).toMatch(/doesn't set a Play offer's start or end time/);
+    const repriced = (s: PlayOfferState) => ({ ...s, phases: [{ ...s.phases[0], regions: { ...s.phases[0].regions, US: { type: 'relativeDiscount' as const, fraction: '0.4' } } }] });
+    expect(checkPlayOfferOpRules(op('updateOfferPrices', ends, repriced(ends)), 'google')).toEqual([]);
+    expect(problems(op('updateOfferPrices', ends, repriced(state())))).toMatch(/doesn't change a Play offer's start or end time/);
+    expect(problems(op('updateOffer', state(), { ...state({ tags: [] }), endTime: '2027-01-31T00:00:00Z' }))).toMatch(/doesn't change a Play offer's start or end time/);
+    // Undo keeps them: the inverse of a re-price restores the before state, end time included
+    expect(invertPlayOfferOp(op('updateOfferPrices', ends, repriced(ends))).op?.after).toEqual(ends);
+  });
+
+  it('describes the window and whether the offer has ended', () => {
+    const now = new Date('2027-01-15T00:00:00Z');
+    expect(describePlayOfferWindow(state(), now)).toBeUndefined();
+    expect(describePlayOfferWindow(ends, now)).toBe('Ends 2027-01-31');
+    expect(describePlayOfferWindow({ startTime: '2027-02-01T00:00:00Z', endTime: '2027-03-01T00:00:00Z' }, now)).toBe('Starts 2027-02-01 · Ends 2027-03-01');
+    expect(describePlayOfferWindow({ startTime: '2027-01-01T00:00:00Z', endTime: '2027-01-15T01:00:00+02:00' }, now)).toBe('Started 2027-01-01 · Ended 2027-01-14');
+    expect(playOfferEnded(ends, now)).toBe(false);
+    expect(playOfferEnded(ends, new Date('2027-01-31T00:00:00Z'))).toBe(true);
+    expect(playOfferEnded(state(), now)).toBe(false);
   });
 });
 

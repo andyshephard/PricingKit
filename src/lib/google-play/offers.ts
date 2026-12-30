@@ -1,7 +1,7 @@
 // Google Play subscription offers (monetization.subscriptions.basePlans.offers).
 //
 // Endpoints and fields follow the Android Publisher v3 discovery document
-// (revision 20261026):
+// (revision 20261216; startTime / endTime are read and kept, never sent):
 //   list       GET    .../subscriptions/{productId}/basePlans/{basePlanId}/offers   (basePlanId "-" = every base plan)
 //   get        GET    .../offers/{offerId}
 //   create     POST   .../offers?offerId=&regionsVersion.version=      (the offer starts as DRAFT)
@@ -18,6 +18,7 @@ import {
   decimalFromJsonNumber,
   decimalToMoney,
   isPlayDuration,
+  isRfc3339Timestamp,
   moneyToDecimal,
   type Decimal,
   type PlayOfferPhase,
@@ -53,6 +54,8 @@ export interface SubscriptionOfferResource {
   offerTags?: unknown[];
   regionalConfigs?: unknown[];
   otherRegionsConfig?: unknown;
+  startTime?: unknown;
+  endTime?: unknown;
 }
 
 interface ListSubscriptionOffersResponse {
@@ -60,7 +63,7 @@ interface ListSubscriptionOffersResponse {
   nextPageToken?: string;
 }
 
-const OFFER_FIELDS = new Set(['packageName', 'productId', 'basePlanId', 'offerId', 'state', 'phases', 'targeting', 'offerTags', 'regionalConfigs', 'otherRegionsConfig']);
+const OFFER_FIELDS = new Set(['packageName', 'productId', 'basePlanId', 'offerId', 'state', 'phases', 'targeting', 'offerTags', 'regionalConfigs', 'otherRegionsConfig', 'startTime', 'endTime']);
 const PHASE_FIELDS = new Set(['duration', 'recurrenceCount', 'regionalConfigs', 'otherRegionsConfig']);
 const PHASE_REGION_PRICE_FIELDS = ['price', 'relativeDiscount', 'absoluteDiscount', 'free'] as const;
 const OTHER_REGIONS_PRICE_FIELDS = ['otherRegionsPrices', 'absoluteDiscounts', 'relativeDiscount', 'free'] as const;
@@ -509,6 +512,16 @@ export function parsePlayOffer(raw: unknown, expected?: { productId: string; bas
     else otherRegionsNewSubscriberAvailability = o.otherRegionsNewSubscriberAvailability === true;
   }
 
+  // Availability window (revision 20261216): read and kept, never written
+  const window: Pick<PlayOfferState, 'startTime' | 'endTime'> = {};
+  for (const field of ['startTime', 'endTime'] as const) {
+    const value = r[field];
+    if (value === undefined) continue;
+    if (isRfc3339Timestamp(value)) window[field] = value;
+    else problems.push(`${field} is not an RFC 3339 timestamp`);
+  }
+  if (window.startTime && window.endTime && Date.parse(window.endTime) <= Date.parse(window.startTime)) problems.push('endTime is not after startTime');
+
   const offer: PlayOfferState = {
     kind: 'play.offer',
     key: offerId,
@@ -518,6 +531,7 @@ export function parsePlayOffer(raw: unknown, expected?: { productId: string; bas
     tags,
     regions,
     ...(otherRegionsNewSubscriberAvailability !== undefined ? { otherRegionsNewSubscriberAvailability } : {}),
+    ...window,
   };
   return {
     kind: 'play.offer',

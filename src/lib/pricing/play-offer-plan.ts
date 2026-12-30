@@ -550,6 +550,9 @@ export interface PlayOfferPreview {
   phases: string[];
   tags: string[];
   regionsVersion?: string;
+  /** The offer's start and end time as set in Play (RFC 3339); plans keep them and never set them */
+  startTime?: string;
+  endTime?: string;
   /** The offer as it is now (absent for a create): state, eligibility and tags before the plan */
   before?: { state: PlayOfferState['state']; eligibility: string; targeting: PlayTargeting; tags: string[] };
   /** Tags the plan adds and removes */
@@ -642,6 +645,8 @@ function previewOf(state: PlayOfferState, rows: PlayPreviewRow[], regionsVersion
     phases: state.phases.map(describePlayPhase),
     tags: state.tags,
     ...(regionsVersion ? { regionsVersion } : {}),
+    ...(state.startTime ? { startTime: state.startTime } : {}),
+    ...(state.endTime ? { endTime: state.endTime } : {}),
     ...(before ? { before: { state: before.state, eligibility: was!, targeting: before.targeting, tags: before.tags } } : {}),
     tagChanges: {
       added: state.tags.filter((t) => !before?.tags.includes(t)),

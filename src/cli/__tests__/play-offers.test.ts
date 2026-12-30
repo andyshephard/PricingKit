@@ -8,7 +8,7 @@ import { join } from 'node:path';
 const googlePlayFetch = vi.fn();
 vi.mock('@/lib/google-play/client', () => ({ googlePlayFetch: (...args: unknown[]) => googlePlayFetch(...args) }));
 
-import { FakePlayOffers, money, PKG, PRODUCT, retentionOfferResource } from '@/lib/adapters/__tests__/fake-play-offers';
+import { endingOfferResource, FakePlayOffers, money, PKG, PRODUCT, retentionOfferResource } from '@/lib/adapters/__tests__/fake-play-offers';
 import { changeSetHash, parseChangeSet, parseRun, type ChangeSet } from '@/lib/pricing';
 import { run, tempDir, throwawayRsaPem } from './fixtures';
 
@@ -91,6 +91,20 @@ describe('pricingkit offers --package-name', () => {
     const json = JSON.parse((await run(['offers', '--package-name', PKG, '--subscription', PRODUCT, '--json'], { env, cwd: tmp.dir })).stdout);
     expect(json).toMatchObject({ kind: 'pricingkit.offers', app: { packageName: PKG }, product: { basePlanId: '-' }, offers: [{ key: 'annual-half-off' }] });
     expect(store.calls.at(-1)!.path).toMatch(/basePlans\/-\/offers$/);
+  });
+
+  it('shows start and end times, and marks an offer past its end as ended (PRI-248)', async () => {
+    // The CLI's clock in these tests is 2030-01-01
+    store.seed('annual', endingOfferResource('2029-06-30T00:00:00Z', '2029-01-01T00:00:00Z'));
+    store.seed('monthly', { ...endingOfferResource('2030-03-31T00:00:00Z'), offerId: 'spring', basePlanId: 'monthly', regionalConfigs: [{ regionCode: 'US', newSubscriberAvailability: true }], phases: [{ duration: 'P1M', recurrenceCount: 1, regionalConfigs: [{ regionCode: 'US', relativeDiscount: 0.5 }] }] });
+    const r = await run(['offers', '--package-name', PKG, '--subscription', PRODUCT], { env, cwd: tmp.dir });
+    expect(r.code).toBe(0);
+    expect(r.stdout).not.toMatch(/problem/);
+    expect(r.stdout).toMatch(/annual-half-off[\s\S]*starts: 2029-01-01T00:00:00Z\n {2}ends: 2029-06-30T00:00:00Z \(ended\)/);
+    expect(r.stdout).toMatch(/spring[\s\S]*ends: 2030-03-31T00:00:00Z\n/);
+    expect(r.stdout).not.toMatch(/2030-03-31T00:00:00Z \(ended\)/);
+    const json = JSON.parse((await run(['offers', '--package-name', PKG, '--subscription', PRODUCT, '--base-plan', 'annual', '--json'], { env, cwd: tmp.dir })).stdout);
+    expect(json.offers[0].play.offer).toMatchObject({ startTime: '2029-01-01T00:00:00Z', endTime: '2029-06-30T00:00:00Z' });
   });
 
   it('refuses App Store flags on Play', async () => {
@@ -177,6 +191,16 @@ describe('pricingkit plan, diff, apply and undo with Play offers', () => {
     expect(JSON.parse(diff.stdout).playOffers[0]).toMatchObject({ stateBefore: 'DRAFT', stateAfter: 'DRAFT', tagsBefore: ['rc-customer-center', 'rc-ignore-offer'], tagsRemoved: ['rc-ignore-offer'], eligibilityBefore: expect.stringMatching(/^Developer-determined/) });
     const text = await run(['diff', 'change-plan.json'], { env: {}, cwd: tmp.dir });
     expect(text.stdout).toMatch(/Tags: rc-customer-center, rc-ignore-offer -> rc-customer-center \(removes rc-ignore-offer\)/);
+  });
+
+  it("previews an existing offer's end date as kept from Play", async () => {
+    store.seed('annual', endingOfferResource('2030-03-31T00:00:00Z'));
+    const spec = structuredClone(offerSpec);
+    spec.offers = [{ ...spec.offers[0], pricing: { type: 'play.relativeDiscount', fraction: '0.4' } } as never];
+    writeJson('change.json', spec);
+    const r = await run(['plan', '--spec', 'change.json', '--out', 'change-plan.json'], { env, cwd: tmp.dir });
+    expect(r.code).toBe(2);
+    expect(r.stdout).toContain('  Availability: Ends 2030-03-31 (Play; the plan keeps it)');
   });
 
   it('writes a region Play prices further from its target than the threshold, with a warning (exit 2, not 1)', async () => {

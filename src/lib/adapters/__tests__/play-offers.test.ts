@@ -23,7 +23,7 @@ import {
 } from '@/lib/pricing';
 import { RequestBudget } from '@/lib/utils/request-budget';
 import { ApiError } from '@/lib/utils/api-error';
-import { FakePlayOffers, money, PKG, PRODUCT, retentionOfferResource, trialOfferResource } from './fake-play-offers';
+import { endingOfferResource, FakePlayOffers, money, PKG, PRODUCT, retentionOfferResource, trialOfferResource } from './fake-play-offers';
 
 const fetchMock = vi.mocked(googlePlayFetch);
 const tokens = new HeaderTokenSource('google', 'test-access-token', 'test@example.iam.gserviceaccount.com');
@@ -314,6 +314,37 @@ describe('updates, activation and deletion', () => {
     const terms = await adapter().planOffers({ app, offers: [{ ...retentionSpec, duration: 'P6M' }], createdAt: NOW });
     expect(terms.entries[0].refusals).toMatchObject([{ code: 'TERMS_IMMUTABLE' }]);
     expect(terms.changeSet.ops).toEqual([]);
+  });
+
+  it('keeps an end date set in Play through a re-price, its undo and a deactivation (PRI-248)', async () => {
+    store.seed('annual', endingOfferResource('2031-01-31T00:00:00Z'));
+    const spec = { ...retentionSpec, pricing: { type: 'play.relativeDiscount' as const, fraction: '0.4' }, territories: ['US'] };
+    const plan = await adapter().planOffers({ app, offers: [spec], createdAt: NOW });
+    const op = plan.changeSet.ops[0] as PlayOfferOp;
+    expect(op.kind).toBe('updateOfferPrices');
+    expect(op.before!.endTime).toBe('2031-01-31T00:00:00Z');
+    expect(op.after!.endTime).toBe('2031-01-31T00:00:00Z');
+    expect(plan.entries[0].play).toMatchObject({ endTime: '2031-01-31T00:00:00Z' });
+    const run = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash });
+    expect(run.status).toBe('completed');
+    const patch = store.calls.find((c) => c.method === 'PATCH')!;
+    expect(patch.query).toMatchObject({ updateMask: 'phases' });
+    expect(patch.body).not.toHaveProperty('endTime');
+    expect(store.offer('annual', 'annual-half-off')!.endTime).toBe('2031-01-31T00:00:00Z');
+    // Read back, the offer is exactly the plan's after: nothing left to do
+    const again = await adapter().planOffers({ app, offers: [spec], createdAt: NOW });
+    expect(again.changeSet.ops).toEqual([]);
+    expect(again.entries[0].action).toBe('none');
+
+    const undo = buildUndoChangeSet(plan.changeSet, run);
+    expect(undo.ops.map((o) => o.kind)).toEqual(['updateOfferPrices']);
+    const reverted = await applyChangeSet(undo, { adapter: adapter(), confirm: changeSetHash(undo) });
+    expect(reverted.status).toBe('completed');
+    expect(store.offer('annual', 'annual-half-off')!.endTime).toBe('2031-01-31T00:00:00Z');
+
+    const lifecycle = await adapter().planOfferLifecycle({ app, product: annual, key: 'annual-half-off', action: 'deactivate', createdAt: NOW });
+    await applyChangeSet(lifecycle.changeSet, { adapter: adapter(), confirm: lifecycle.hash });
+    expect(store.offer('annual', 'annual-half-off')).toMatchObject({ state: 'INACTIVE', endTime: '2031-01-31T00:00:00Z' });
   });
 
   it('activates a matching draft, and deletes only drafts, with force', async () => {
