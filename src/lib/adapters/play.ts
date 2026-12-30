@@ -39,6 +39,12 @@ import {
   findPlayRuleOffer,
   isPlayOfferOp,
   isInAppOfferOp,
+  planInAppOfferChanges,
+  withInAppOffers,
+  PLAY_ONE_TIME_OFFER_KIND,
+  type InAppOfferPlanInput,
+  type InAppOfferPlanPart,
+  type InAppOfferSpec,
   changedInAppOfferRegions,
   changedPlayOneTimeOfferFields,
   isPlayDuration,
@@ -563,7 +569,7 @@ export class PlayAdapter implements PlatformAdapter {
    * spec or from Play. Then every offer is planned (create, change, activate,
    * leave alone or refuse) into one ChangeSet. Reads only.
    */
-  async planOffers(input: { app: AppRef; offers: OfferSpec[]; deviationThreshold?: string; id?: string; createdAt?: string; description?: string }): Promise<OfferPlan> {
+  async planOffers(input: { app: AppRef; offers: OfferSpec[]; inAppOffers?: InAppOfferSpec[]; deviationThreshold?: string; id?: string; createdAt?: string; description?: string }): Promise<OfferPlan> {
     this.verifyApp(input.app);
     const cache = new Map<string, { billingPeriod: string; base: ProductPriceState; offers: StoreOffer[] }>();
     const inputs: PlayOfferPlanInput[] = [];
@@ -597,13 +603,35 @@ export class PlayAdapter implements PlatformAdapter {
         ...(input.deviationThreshold ? { deviationThreshold: input.deviationThreshold } : {}),
       });
     }
-    return planPlayOfferChanges({
+    const plan = planPlayOfferChanges({
       app: input.app,
       inputs,
       ...(input.id ? { id: input.id } : {}),
       ...(input.createdAt ? { createdAt: input.createdAt } : {}),
       ...(input.description ? { description: input.description } : {}),
     });
+    if (!input.inAppOffers?.length) return plan;
+    return withInAppOffers(plan, await this.planOneTimeOffers(input.inAppOffers, conversionRates, input.createdAt));
+  }
+
+  /** Read what the in-app offers of an offer plan spec need (product prices, offers, regions version) and plan them */
+  private async planOneTimeOffers(specs: InAppOfferSpec[], conversionRates: ConversionRates[], createdAt?: string): Promise<InAppOfferPlanPart> {
+    const cache = new Map<string, { product: ProductRef; base: ProductPriceState; offers: StoreOffer[] }>();
+    const inputs: InAppOfferPlanInput[] = [];
+    const currentRegionsVersion = await this.fetchRegionsVersion();
+    for (const spec of specs) {
+      if (spec.kind !== PLAY_ONE_TIME_OFFER_KIND) throw unsupported(`${spec.kind} offers belong to an App Store app`);
+      let data = cache.get(spec.product);
+      if (!data) {
+        const purchaseOptionId = await this.oneTimePurchaseOption({ platform: 'google', type: 'inapp', productId: spec.product });
+        const product: ProductRef = { platform: 'google', type: 'inapp', productId: spec.product, purchaseOptionId };
+        data = { product, base: await this.fetchState({ platform: 'google', type: 'inapp', productId: spec.product }), offers: await this.fetchOneTimeOffers(product) };
+        cache.set(spec.product, data);
+      }
+      const regionsVersion = spec.play?.regionsVersion ?? currentRegionsVersion;
+      inputs.push({ spec, product: data.product, base: data.base, existing: data.offers, conversionRates, ...(regionsVersion ? { regionsVersion } : {}) });
+    }
+    return planInAppOfferChanges(inputs, createdAt ? { now: createdAt } : {});
   }
 
   /**

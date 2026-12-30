@@ -49,6 +49,11 @@ import {
   type OfferState,
   isAppleOfferOp,
   isInAppOfferOp,
+  planInAppOfferChanges,
+  withInAppOffers,
+  type InAppOfferPlanInput,
+  type InAppOfferPlanPart,
+  type InAppOfferSpec,
   APPLE_IAP_OFFER_CODE_KIND,
   type AppleIapOfferCodeState,
   type InAppOfferOp,
@@ -94,6 +99,7 @@ import {
   getSubscriptionPricePointEqualizations,
   listSubscriptionPriceEntries,
   listSubscriptionPricePointsByTerritory,
+  listInAppPurchasePricePointsByTerritory,
   type SubscriptionPriceEntry,
   type TerritoryPricePoint,
 } from '@/lib/apple-connect/price-points';
@@ -576,6 +582,7 @@ export class AppleAdapter implements PlatformAdapter {
   async planOffers(input: {
     app: AppRef;
     offers: OfferSpec[];
+    inAppOffers?: InAppOfferSpec[];
     deviationThreshold?: Decimal;
     today?: string;
     id?: string;
@@ -610,7 +617,7 @@ export class AppleAdapter implements PlatformAdapter {
         ...(input.deviationThreshold ? { deviationThreshold: input.deviationThreshold } : {}),
       });
     }
-    return planOfferChanges({
+    const plan = planOfferChanges({
       app: input.app,
       inputs,
       today: input.today ?? (this.now?.() ?? new Date()).toISOString().slice(0, 10),
@@ -618,6 +625,41 @@ export class AppleAdapter implements PlatformAdapter {
       ...(input.createdAt ? { createdAt: input.createdAt } : {}),
       ...(input.description ? { description: input.description } : {}),
     });
+    if (!input.inAppOffers?.length) return plan;
+    return withInAppOffers(plan, await this.planInAppOfferCodes(input.inAppOffers, input.createdAt));
+  }
+
+  /**
+   * Read what the in-app purchase offer codes of an offer plan spec need: the
+   * in-app purchase (found by product ID in the app's own list: the
+   * ownership check), its prices, its price points in the territories it is
+   * priced in, and its offer codes; then plan them.
+   */
+  private async planInAppOfferCodes(specs: InAppOfferSpec[], createdAt?: string): Promise<InAppOfferPlanPart> {
+    const cache = new Map<string, { product: ProductRef; base: ProductPriceState; ladders: Record<string, PriceLadder>; offers: StoreOffer[] }>();
+    const inputs: InAppOfferPlanInput[] = [];
+    for (const spec of specs) {
+      if (spec.kind !== APPLE_IAP_OFFER_CODE_KIND) throw unsupported(`${spec.kind} offers belong to a Google Play app`);
+      let data = cache.get(spec.product);
+      if (!data) {
+        const base = await this.fetchInAppPurchaseState(spec.product);
+        const product = base.product;
+        if (product.platform !== 'apple' || product.type !== 'inapp') throw unsupported('Not an App Store in-app purchase');
+        this.verifiedInApp.add(product.id); // found in the app's own list by product ID just now
+        const alpha3 = Object.keys(base.territories).map((t) => alpha2ToAlpha3(t)).filter((t): t is string => Boolean(t));
+        const byTerritory = alpha3.length ? await listInAppPurchasePricePointsByTerritory(this.connection, product.id, alpha3, this.ctx) : new Map();
+        const ladders: Record<string, PriceLadder> = {};
+        for (const [territory, points] of byTerritory) {
+          const alpha2 = toAlpha2(territory);
+          if (!alpha2) continue;
+          ladders[alpha2] = { ...(points[0]?.currency ? { currency: points[0].currency } : {}), points: points.map((p: { id: string; customerPrice: string; proceeds?: string }) => ({ id: p.id, customerPrice: p.customerPrice, ...(p.proceeds ? { proceeds: p.proceeds } : {}) })) };
+        }
+        data = { product, base, ladders, offers: await listInAppPurchaseOfferCodes(this.connection, product.id, this.ctx) };
+        cache.set(spec.product, data);
+      }
+      inputs.push({ spec, product: data.product, base: data.base, existing: data.offers, ladders: data.ladders });
+    }
+    return planInAppOfferChanges(inputs, createdAt ? { now: createdAt } : {});
   }
 
   /** Plan ending, re-activating or deleting one existing offer. Reads only. */

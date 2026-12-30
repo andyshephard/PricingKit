@@ -16,6 +16,7 @@ import {
   changeSetHash,
   computeInAppOfferIdempotencyKey,
   parseChangeSet,
+  parseOfferPlanSpec,
   type ChangeSet,
   type InAppOfferOp,
   type PlayOneTimeOfferState,
@@ -190,5 +191,29 @@ describe('applying one-time product offers', () => {
     const run = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash });
     expect(run.ops[0]).toMatchObject({ status: 'failed', error: { code: 'REGION_CURRENCY_CHANGED' } });
     expect(store.writes()).toEqual([]);
+  });
+});
+
+describe('planning one-time product offers from an offer plan spec', () => {
+  it('prices 25% off each region as an exact amount off at Play\'s current regions version, and the plan applies', async () => {
+    const spec = parseOfferPlanSpec({
+      kind: 'pricingkit.offerPlanSpec',
+      schemaVersion: 1,
+      app: { packageName: OT_PKG },
+      inAppOffers: [{ id: 'spring', kind: 'play.oneTimeOffer', product: OT_PRODUCT, pricing: { type: 'percentOfCurrent', percent: '75', basis: 'perPeriod', snap: 'floor' } }],
+    });
+    const plan = await adapter().planOffers({ app: spec.app, offers: spec.offers, inAppOffers: spec.inAppOffers, createdAt: NOW });
+    expect(plan.inAppEntries?.[0]).toMatchObject({ action: 'create', opId: 'op-0001', refusals: [] });
+    const op = plan.changeSet.ops[0] as InAppOfferOp;
+    expect(op).toMatchObject({ kind: 'createOffer', target: { product }, regionsVersion: '2025/03' });
+    expect((op.after as PlayOneTimeOfferState).regions).toEqual({
+      DE: { availability: 'AVAILABLE', price: { type: 'absoluteDiscount', currency: 'EUR', amount: '1.13' } },
+      GB: { availability: 'AVAILABLE', price: { type: 'absoluteDiscount', currency: 'GBP', amount: '1' } },
+      US: { availability: 'AVAILABLE', price: { type: 'absoluteDiscount', currency: 'USD', amount: '1.25' } },
+    });
+    expect(store.writes()).toEqual([]);
+    const run = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash, verify: true, now: () => NOW });
+    expect(run.status).toBe('completed');
+    expect(store.offers.get('spring')?.state).toBe('ACTIVE');
   });
 });

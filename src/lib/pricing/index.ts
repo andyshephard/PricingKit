@@ -39,3 +39,4 @@ export * from './parity';
 export * from './workspace';
 export * from './convert-fixed';
 export * from './store-rates';
+export * from './inapp-offer-plan';

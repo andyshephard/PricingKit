@@ -256,7 +256,7 @@ export const percentOfCurrentRuleSchema = z
     path: ['percent'],
   });
 
-const pricingSchema = z.discriminatedUnion('type', [
+export const pricingSchema = z.discriminatedUnion('type', [
   percentOfCurrentRuleSchema,
   z.object({ type: z.literal('fixed'), prices: z.record(territorySchema, decimalSchema) }).strict(),
   z.object({ type: z.literal('free') }).strict(),

@@ -29,6 +29,7 @@ import {
   changeSetHash,
   computeInAppOfferIdempotencyKey,
   parseChangeSet,
+  parseOfferPlanSpec,
   type AppleIapOfferCodeState,
   type ChangeSet,
   type InAppOfferOp,
@@ -46,7 +47,7 @@ const fixture = JSON.parse(readFileSync(resolve(__dirname, '../../apple-connect/
 
 let store: FakeIapOfferCodes;
 beforeEach(() => {
-  store = new FakeIapOfferCodes().addInAppPurchase(IAP_ID, IAP_SKU, { USA: ['0.49', '0.99', '1.99'], GBR: ['0.49', '0.89', '1.79'] });
+  store = new FakeIapOfferCodes().addInAppPurchase(IAP_ID, IAP_SKU, { USA: ['0.49', '0.99', '1.99'], GBR: ['0.49', '0.89', '1.79'] }, { USA: '1.99', GBR: '1.79' });
   appleApiRequest.mockReset();
   appleApiRequest.mockImplementation(store.handle);
 });
@@ -194,6 +195,35 @@ describe('applying in-app purchase offer codes', () => {
     const back = planOf(product, { kind: 'activateOffer', before: code({ active: false }), after: code() });
     expect((await applyChangeSet(back.changeSet, { adapter: adapter(), confirm: back.hash })).status).toBe('completed');
     expect(seeded.attributes.active).toBe(true);
+  });
+});
+
+describe('planning offer codes from an offer plan spec', () => {
+  it('finds the in-app purchase by product ID, snaps to its price points, and the plan applies', async () => {
+    const spec = parseOfferPlanSpec({
+      kind: 'pricingkit.offerPlanSpec',
+      schemaVersion: 1,
+      app: { bundleId: 'com.example.app' },
+      inAppOffers: [
+        {
+          id: 'HALFCOINS',
+          kind: 'apple.iapOfferCode',
+          product: IAP_SKU,
+          pricing: { type: 'percentOfCurrent', percent: '50', basis: 'perPeriod', snap: 'floor' },
+          apple: { eligibilities: ['NON_SPENDER', 'CHURNED_SPENDER'] },
+        },
+      ],
+    });
+    const plan = await adapter().planOffers({ app: spec.app, offers: spec.offers, inAppOffers: spec.inAppOffers, createdAt: NOW });
+    expect(plan.inAppEntries?.[0]).toMatchObject({ action: 'create', opId: 'op-0001' });
+    expect(plan.changeSet.ops[0]).toMatchObject({ kind: 'createOffer', target: { product }, after: code() });
+    expect(store.writes()).toEqual([]);
+    // Price points of the priced territories, 10 per request, from the v2 endpoint
+    expect(store.calls.filter((c) => c.endpoint.endsWith('/pricePoints')).map((c) => c.apiVersion)).toEqual(['v2']);
+
+    const run = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash, verify: true });
+    expect(run.status).toBe('completed');
+    expect(store.codes).toHaveLength(1);
   });
 });
 

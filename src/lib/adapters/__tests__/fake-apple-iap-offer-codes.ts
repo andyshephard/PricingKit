@@ -47,15 +47,16 @@ interface Failure {
 export const iapPointId = (iap: string, alpha3: string, price: string) => `iap-pp-${iap}-${alpha3}-${price}`;
 
 export class FakeIapOfferCodes {
-  readonly iaps = new Map<string, { id: string; productId: string }>();
+  readonly iaps = new Map<string, { id: string; productId: string; base: Record<string, string> }>();
   readonly points = new Map<string, Point>();
   readonly codes: OfferCode[] = [];
   readonly calls: Call[] = [];
   readonly failures: Failure[] = [];
   private n = 0;
 
-  addInAppPurchase(id: string, productId: string, ladder: Record<string, string[]>): this {
-    this.iaps.set(id, { id, productId });
+  /** An in-app purchase of the app, its price points and (optional) its current manual prices by alpha-3 territory (base territory USA) */
+  addInAppPurchase(id: string, productId: string, ladder: Record<string, string[]>, base: Record<string, string> = {}): this {
+    this.iaps.set(id, { id, productId, base });
     for (const [alpha3, prices] of Object.entries(ladder)) {
       for (const price of prices) this.points.set(iapPointId(id, alpha3, price), { id: iapPointId(id, alpha3, price), iap: id, alpha3, customerPrice: price });
     }
@@ -108,6 +109,35 @@ export class FakeIapOfferCodes {
       const found = [...this.iaps.values()].filter((i) => i.productId === query['filter[productId]']);
       return {
         data: found.map((i) => ({ type: 'inAppPurchases', id: i.id, attributes: { productId: i.productId, name: i.productId, inAppPurchaseType: 'CONSUMABLE', state: 'APPROVED' } })),
+        links: { self: `${API}/x` },
+      };
+    }
+    if (method === 'GET' && (m = endpoint.match(/^\/inAppPurchasePriceSchedules\/([^/]+)\/(manualPrices|automaticPrices|baseTerritory)$/))) {
+      const iap = this.iaps.get(m[1]);
+      if (!iap) throw new AppleApiError(404, 'NOT_FOUND', 'Not found', 'No schedule');
+      if (m[2] === 'baseTerritory') return { data: { type: 'territories', id: 'USA', attributes: { currency: 'USD' } } };
+      const entries = m[2] === 'manualPrices' ? Object.entries(iap.base) : [];
+      return {
+        data: entries.map(([alpha3, price]) => ({
+          type: 'inAppPurchasePrices',
+          id: `p-${iap.id}-${alpha3}`,
+          attributes: { startDate: null, endDate: null },
+          relationships: { territory: { data: { type: 'territories', id: alpha3 } }, inAppPurchasePricePoint: { data: { type: 'inAppPurchasePricePoints', id: iapPointId(iap.id, alpha3, price) } } },
+        })),
+        included: [
+          ...entries.map(([alpha3, price]) => ({ type: 'inAppPurchasePricePoints', id: iapPointId(iap.id, alpha3, price), attributes: { customerPrice: price, proceeds: '0.7' } })),
+          ...entries.map(([alpha3]) => ({ type: 'territories', id: alpha3, attributes: { currency: CURRENCY[alpha3] } })),
+        ],
+        links: { self: `${API}/x` },
+      };
+    }
+    if (method === 'GET' && (m = endpoint.match(/^\/inAppPurchases\/([^/]+)\/pricePoints$/))) {
+      if (apiVersion !== 'v2') throw new AppleApiError(404, 'NOT_FOUND', 'Not found', 'pricePoints is a v2 endpoint');
+      const wanted = (query['filter[territory]'] ?? '').split(',');
+      const pts = [...this.points.values()].filter((p) => p.iap === m![1] && wanted.includes(p.alpha3));
+      return {
+        data: pts.map((p) => ({ type: 'inAppPurchasePricePoints', id: p.id, attributes: { customerPrice: p.customerPrice, proceeds: '0.7' }, relationships: { territory: { data: { type: 'territories', id: p.alpha3 } } } })),
+        included: wanted.filter((t) => CURRENCY[t]).map((t) => ({ type: 'territories', id: t, attributes: { currency: CURRENCY[t] } })),
         links: { self: `${API}/x` },
       };
     }

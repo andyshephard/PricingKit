@@ -48,6 +48,7 @@ import {
 } from './offers';
 import { appRefSchema } from './refs';
 import type { PlayOfferPreview } from './play-offer-plan';
+import { inAppOfferSpecProblems, inAppOfferSpecSchema, type InAppOfferPlanEntry, type InAppOfferSpec } from './inapp-offer-plan';
 
 // ---------------------------------------------------------------------------
 // The spec file: several offers (e.g. one per product) planned together
@@ -60,7 +61,10 @@ export interface OfferPlanSpec {
   schemaVersion: typeof OFFER_PLAN_SPEC_SCHEMA_VERSION;
   app: AppRef;
   description?: string;
+  /** Subscription offers (may be empty when inAppOffers has entries) */
   offers: OfferSpec[];
+  /** Offers on in-app purchases: Play one-time product offers, App Store in-app purchase offer codes (PRI-253) */
+  inAppOffers?: InAppOfferSpec[];
 }
 
 const offerPlanSpecSchema = z
@@ -69,9 +73,11 @@ const offerPlanSpecSchema = z
     schemaVersion: z.literal(OFFER_PLAN_SPEC_SCHEMA_VERSION),
     app: appRefSchema,
     description: z.string().optional(),
-    offers: z.array(offerSpecSchema).min(1),
+    offers: z.array(offerSpecSchema).default([]),
+    inAppOffers: z.array(inAppOfferSpecSchema).optional(),
   })
-  .strict();
+  .strict()
+  .refine((s) => s.offers.length + (s.inAppOffers?.length ?? 0) > 0, { message: 'list at least one offer under offers or inAppOffers', path: ['offers'] });
 
 export class InvalidOfferPlanSpecError extends Error {
   constructor(readonly problems: string[]) {
@@ -111,6 +117,14 @@ export function parseOfferPlanSpec(input: string | unknown): OfferPlanSpec {
     const play = 'packageName' in spec.app;
     if (play && offer.kind !== 'play.offer') problems.push(`offers.${i}: a Google Play app (packageName) plans play.offer offers only`);
     if (!play && !offer.kind.startsWith('apple.')) problems.push(`offers.${i}: an App Store app (bundleId) plans Apple offers only`);
+  });
+  const inAppKeys = new Map<string, number>();
+  (spec.inAppOffers ?? []).forEach((offer, i) => {
+    problems.push(...inAppOfferSpecProblems(offer, spec.app).map((p) => `inAppOffers.${i}: ${p}`));
+    // A Play offer ID is unique per purchase option, an App Store offer code name per in-app purchase
+    const key = `${offer.kind}|${offer.product}|${offer.id}`;
+    if (inAppKeys.has(key)) problems.push(`inAppOffers.${i}: "${offer.id}" is also used by inAppOffers.${inAppKeys.get(key)} on the same product`);
+    else inAppKeys.set(key, i);
   });
   const seen = new Map<string, number>();
   spec.offers.forEach((offer, i) => {
@@ -190,6 +204,8 @@ export interface OfferPlan {
   /** changeSetHash(changeSet): what an apply must confirm */
   hash: string;
   entries: OfferPlanEntry[];
+  /** Offers on in-app purchases (PRI-253), when the spec lists any */
+  inAppEntries?: InAppOfferPlanEntry[];
 }
 
 export interface PlanOffersInput {
