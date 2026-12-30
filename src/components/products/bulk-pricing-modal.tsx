@@ -146,7 +146,9 @@ export function BulkPricingModal({
     '_appleProduct' in product &&
     (product as ProductWithApple)._appleProduct !== undefined;
   const platform: 'apple' | 'google' = isAppleProduct ? 'apple' : 'google';
-  const { data: appPrice } = useAppleAppPrice();
+  // Apple only: a Google product page must never ask for an App Store token
+  // (without an App Store key that opens the Connect prompt)
+  const { data: appPrice } = useAppleAppPrice(platform === 'apple');
 
   // Initial base region: the product's own price schedule base territory
   // (Apple) → the app's → 'USA' / 'US'. The base territory is per product.

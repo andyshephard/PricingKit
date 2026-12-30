@@ -23,7 +23,8 @@ vi.mock('@/hooks/use-region-currencies', () => ({ useRegionCurrencies: regionCur
 const appleStoreRates = vi.hoisted(() => vi.fn((..._args: unknown[]): { data: unknown } => ({ data: undefined })));
 vi.mock('@/hooks/use-apple-store-rates', () => ({ useAppleInAppPurchaseStoreRates: appleStoreRates }));
 
-vi.mock('@/hooks/use-apple-app-price', () => ({ useAppleAppPrice: () => ({ data: undefined }) }));
+const appleAppPrice = vi.hoisted(() => vi.fn((_enabled?: boolean) => ({ data: undefined })));
+vi.mock('@/hooks/use-apple-app-price', () => ({ useAppleAppPrice: appleAppPrice }));
 vi.mock('@/hooks/use-products', () => ({ useUpdateProductPrices: () => ({ mutateAsync: vi.fn() }) }));
 
 const { BulkPricingModal } = await import('../bulk-pricing-modal');
@@ -217,5 +218,14 @@ describe('BulkPricingModal (App Store in-app purchase): no live rate -> the App 
     await openApple();
     expect(appleStoreRates).toHaveBeenLastCalledWith('coins_100', false);
     expect(appleStoreRates.mock.calls.every((c) => c[1] === false)).toBe(true);
+  });
+});
+
+describe('BulkPricingModal (Google Play): no App Store request', () => {
+  it('never enables the App Store app-price query for a Google product', async () => {
+    appleAppPrice.mockClear();
+    await openModal();
+    expect(appleAppPrice).toHaveBeenCalled();
+    expect(appleAppPrice.mock.calls.every(([enabled]) => enabled === false)).toBe(true);
   });
 });

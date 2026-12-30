@@ -8,9 +8,14 @@ interface AppPriceData {
   hasSchedule: boolean;
 }
 
-export function useAppleAppPrice() {
+/**
+ * `enabled: false` on Google pages: an App Store request without an App Store
+ * key opens the Connect prompt, so only Apple callers may run it.
+ */
+export function useAppleAppPrice(enabled = true) {
   return useQuery<AppPriceData>({
     queryKey: ['apple', 'app-price'],
+    enabled,
     queryFn: async () => {
       const response = await apiFetch('/api/apple/app-price');
       if (!response.ok) {
