@@ -292,7 +292,7 @@ export function offerStrategyFreshness(rules: StrategyOfferRule[], previews: Arr
 }
 
 /** A plan with the strategy offers' freshness entries merged in (by id, existing first) and a "-" warning per stale one */
-function withOfferFreshness(changeSet: ChangeSet, extra: FreshnessEntry[]): ChangeSet {
+export function withOfferFreshness(changeSet: ChangeSet, extra: FreshnessEntry[]): ChangeSet {
   if (extra.length === 0) return changeSet;
   const existing = changeSet.dataFreshness ?? [];
   const added = extra.filter((e) => !existing.some((x) => x.id === e.id));
@@ -301,7 +301,7 @@ function withOfferFreshness(changeSet: ChangeSet, extra: FreshnessEntry[]): Chan
   return { ...changeSet, dataFreshness: [...existing, ...added], ...(warnings.length > 0 ? { warnings } : {}) };
 }
 
-const strategyRulesOf = (pricings: Array<{ type: string }>): StrategyOfferRule[] => pricings.filter((p): p is StrategyOfferRule => p.type === 'strategy');
+export const strategyRulesOf = (pricings: Array<{ type: string }>): StrategyOfferRule[] => pricings.filter((p): p is StrategyOfferRule => p.type === 'strategy');
 
 /**
  * Territories priced with PPP data older than the spec's staleness policy allows (never skipped, board

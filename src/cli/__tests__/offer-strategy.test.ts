@@ -3,13 +3,13 @@
 // multipliersFile, the plan's dataFreshness, and diff showing how it was
 // priced. The Play client is mocked: nothing leaves the process.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const googlePlayFetch = vi.fn();
 vi.mock('@/lib/google-play/client', () => ({ googlePlayFetch: (...args: unknown[]) => googlePlayFetch(...args) }));
 
-import { FakePlayOffers, PKG, PRODUCT } from '@/lib/adapters/__tests__/fake-play-offers';
+import { FakePlayOffers, PKG, PRODUCT, retentionOfferResource } from '@/lib/adapters/__tests__/fake-play-offers';
 import { parseChangeSet, type PlayOfferOp } from '@/lib/pricing';
 import { run, tempDir, throwawayRsaPem } from './fixtures';
 
@@ -82,5 +82,61 @@ describe('pricingkit plan and diff with a strategy-priced offer', () => {
     const r = await run(['plan', '--spec', 'offers.json', '--out', 'plan.json', '--json'], { env, cwd: tmp.dir });
     expect(r.code).toBe(1);
     expect(r.stdout).toMatch(/offers\.0\.pricing\.multipliersFile: a relative \.csv path/);
+  });
+});
+
+describe('pricingkit plan --workspace with strategy-priced offers', () => {
+  it('inlines multipliersFile relative to each offers and rules file and records the strategy reference data in both plans', async () => {
+    // An existing priced offer for the rule to sync
+    store.seed('annual', {
+      ...retentionOfferResource(),
+      offerId: 'annual-strategy',
+      offerTags: [],
+      phases: [
+        {
+          duration: 'P1Y',
+          recurrenceCount: 1,
+          regionalConfigs: [
+            { regionCode: 'GB', price: { currencyCode: 'GBP', units: '19', nanos: 990000000 } },
+            { regionCode: 'JP', price: { currencyCode: 'JPY', units: '3000' } },
+            { regionCode: 'US', price: { currencyCode: 'USD', units: '19', nanos: 990000000 } },
+          ],
+        },
+      ],
+    });
+    mkdirSync(join(tmp.dir, 'android'));
+    // The CSV sits next to the offers / rules files, not next to the workspace file
+    writeFileSync(join(tmp.dir, 'android', 'm.csv'), 'territory,multiplier\nUS,1\nGB,0.8\n');
+    const custom = { type: 'strategy', strategy: 'custom', base: { territory: 'US', amount: '29.99' }, multipliersFile: 'm.csv' };
+    const offers = spec(custom);
+    offers.offers[0].id = 'annual-new';
+    writeFileSync(join(tmp.dir, 'android', 'offers.json'), JSON.stringify(offers));
+    writeFileSync(
+      join(tmp.dir, 'android', 'rules.json'),
+      JSON.stringify({
+        kind: 'pricingkit.offerRules',
+        schemaVersion: 1,
+        app: { packageName: PKG },
+        offers: [{ product: annual, kind: 'play.offer', key: 'annual-strategy', pricing: custom, syncWithBase: true }],
+      })
+    );
+    writeFileSync(
+      join(tmp.dir, 'workspace.json'),
+      JSON.stringify({
+        kind: 'pricingkit.workspace',
+        schemaVersion: 1,
+        apps: [{ id: 'android', app: { packageName: PKG }, rules: 'android/rules.json', offers: 'android/offers.json' }],
+      })
+    );
+    const r = await run(['plan', '--workspace', 'workspace.json'], { env, cwd: tmp.dir });
+    expect(r.stderr).not.toMatch(/multipliersFile/);
+    expect(r.code).toBe(2);
+    for (const file of ['android.json', 'android.offers.json']) {
+      const plan = parseChangeSet(readFileSync(join(tmp.dir, 'pricingkit-plans', file), 'utf8'));
+      expect(plan.ops.length).toBeGreaterThan(0);
+      // JP isn't in the table: priced with its PPP multiplier, so PPP joins the reference data
+      expect((plan.dataFreshness ?? []).map((f) => f.id)).toEqual(expect.arrayContaining(['ppp']));
+      expect((plan.warnings ?? []).map((w) => w.message).join('\n')).toMatch(/Priced by the custom strategy from US 29\.99/);
+    }
   });
 });
