@@ -562,11 +562,20 @@ export class PlayAdapter implements PlatformAdapter {
   }
 
   /** Plan activating, deactivating or deleting one existing Play offer. Reads only. */
-  async planOfferLifecycle(input: { app: AppRef; product: ProductRef; key: string; action: 'activate' | 'deactivate' | 'delete'; createdAt?: string; id?: string }): Promise<OfferPlan> {
+  async planOfferLifecycle(input: {
+    app: AppRef;
+    product: ProductRef;
+    key: string;
+    action: 'activate' | 'deactivate' | 'delete' | 'schedule';
+    startTime?: string | null;
+    endTime?: string | null;
+    createdAt?: string;
+    id?: string;
+  }): Promise<OfferPlan> {
     this.verifyApp(input.app);
     await this.verifyProduct(input.product);
     const existing = await this.fetchOffers(input.product);
-    const regionsVersion = input.action === 'delete' ? await this.fetchRegionsVersion() : undefined;
+    const regionsVersion = input.action === 'delete' || input.action === 'schedule' ? await this.fetchRegionsVersion() : undefined;
     return planPlayOfferLifecycle({ ...input, existing, ...(regionsVersion ? { regionsVersion } : {}) });
   }
 
@@ -648,7 +657,10 @@ export class PlayAdapter implements PlatformAdapter {
 
   async applyOffer(op: AnyOfferOp, context: OfferApplyContext): Promise<OpResponse> {
     if (!isPlayOfferOp(op)) throw unsupported('The Play adapter applies Google Play offer ops only');
-    const sendsRegions = op.kind === 'updateOffer' || op.kind === 'updateOfferPrices' || (op.kind === 'createOffer' && !context.pending?.includes('activate'));
+    // A patch of the start or end time alone sends no phases or regions (updateMask names only the times)
+    const sendsRegions =
+      ((op.kind === 'updateOffer' || op.kind === 'updateOfferPrices') && changedPlayOfferFields(op.before!, op.after!).some((f) => f !== 'startTime' && f !== 'endTime')) ||
+      (op.kind === 'createOffer' && !context.pending?.includes('activate'));
     const oldCurrencyRegions = sendsRegions ? await this.assertOfferCurrencies(op) : undefined;
     // Recorded for undo: an update's regions whose earlier price Play would refuse now (old currency)
     const currencyRecord = oldCurrencyRegions && (op.kind === 'updateOffer' || op.kind === 'updateOfferPrices') ? { oldCurrencyRegions } : undefined;

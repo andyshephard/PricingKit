@@ -7,7 +7,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { PanelCard } from '@/components/pricing/strategy-panel';
 import { cn } from '@/lib/utils';
-import { describePlayPhase, describePlayRegionPrice, describePlayTargeting, type StoreOffer } from '@/lib/pricing';
+import { describePlayOfferWindow, describePlayPhase, describePlayRegionPrice, describePlayTargeting, playOfferEnded, type StoreOffer } from '@/lib/pricing';
 import { usePlaySubscriptionOffers } from '@/hooks/use-play-subscription-offers';
 import { offerOutline } from './apple-subscription-offers';
 
@@ -56,12 +56,15 @@ function OfferRegions({ offer }: { offer: StoreOffer }) {
   );
 }
 
-function OfferItem({ offer }: { offer: StoreOffer }) {
+export function OfferItem({ offer }: { offer: StoreOffer }) {
   const [open, setOpen] = useState(false);
   const play = offer.play;
   if (!play) return null;
   const o = play.offer;
   const regionCount = Object.keys(o.regions).length;
+  const now = new Date();
+  const ended = playOfferEnded(o, now);
+  const window = describePlayOfferWindow(o, now);
   const regionsId = `play-offer-regions-${play.basePlanId}-${offer.key}`.replace(/[^A-Za-z0-9_-]/g, '-');
   return (
     <li className="rounded-xl border border-line p-3.5">
@@ -72,8 +75,12 @@ function OfferItem({ offer }: { offer: StoreOffer }) {
             Base plan {play.basePlanId} · {regionCount} {regionCount === 1 ? 'region' : 'regions'}
           </p>
         </div>
-        <Badge variant={STATE_VARIANTS[o.state] ?? 'outline'}>{STATE_LABELS[o.state] ?? o.state}</Badge>
+        <div className="flex gap-1.5">
+          <Badge variant={STATE_VARIANTS[o.state] ?? 'outline'}>{STATE_LABELS[o.state] ?? o.state}</Badge>
+          {ended && <Badge variant="secondary">Ended</Badge>}
+        </div>
       </div>
+      {window && <p className="mt-2 text-[13px] text-soft">{window} (UTC){ended ? ': no longer available to new subscribers' : ''}</p>}
       <p className="mt-2 text-[13px] text-soft">{describePlayTargeting(o.targeting)}</p>
       <p className="mt-1 text-[13px] text-soft">{o.phases.map((p, i) => `Phase ${i + 1}: ${describePlayPhase(p)}`).join(' · ')}</p>
       {o.tags.length > 0 && (
@@ -111,7 +118,7 @@ function OfferItem({ offer }: { offer: StoreOffer }) {
 
 /**
  * Read-only: a subscription's Google Play offers with their state,
- * eligibility, tags, phases and prices per region, in the Atlas Offers card.
+ * eligibility, start and end dates (an offer past its end is marked Ended), tags, phases and prices per region, in the Atlas Offers card.
  * Create and change them with `pricingkit plan` and `pricingkit apply`.
  */
 export function PlaySubscriptionOffers({ productId }: { productId: string }) {

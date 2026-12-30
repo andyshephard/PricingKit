@@ -3,6 +3,7 @@ import {
   describePlayPhase,
   describePlayRegionPrice,
   describePlayTargeting,
+  playOfferEnded,
   type AppleOfferKind,
   type ProductRef,
   type StoreOffer,
@@ -63,13 +64,15 @@ export function formatOffer(offer: StoreOffer): string {
 }
 
 /** A Play offer: state, eligibility, tags, then each phase's price per region */
-export function formatPlayOffer(offer: StoreOffer): string {
+export function formatPlayOffer(offer: StoreOffer, now: Date = new Date()): string {
   const play = offer.play;
   const lines = [`play.offer  ${offer.key}  ${play?.offer.state ?? 'unknown state'}  (base plan ${play?.basePlanId ?? '?'})`];
   if (play) {
     const o = play.offer;
     lines.push(`  eligibility: ${describePlayTargeting(o.targeting)}`);
     lines.push(`  tags: ${o.tags.length ? o.tags.join(', ') : 'none'}`);
+    if (o.startTime) lines.push(`  starts: ${o.startTime}`);
+    if (o.endTime) lines.push(`  ends: ${o.endTime}${playOfferEnded(o, now) ? ' (ended)' : ''}`);
     lines.push(`  phases: ${o.phases.map((p, i) => `${i + 1}) ${describePlayPhase(p)}`).join('  ')}`);
     const closed = Object.keys(o.regions).filter((r) => !o.regions[r].newSubscriberAvailability);
     if (closed.length) lines.push(`  not open to new subscribers in: ${closed.sort().join(', ')}`);
@@ -108,7 +111,7 @@ async function playOffersCommand(ctx: CommandContext, app: Extract<AppSelection,
     product,
     offers,
   };
-  const text = offers.length === 0 ? 'No offers.' : [`${offers.length} offers`, ...offers.map(formatPlayOffer)].join('\n\n');
+  const text = offers.length === 0 ? 'No offers.' : [`${offers.length} offers`, ...offers.map((o) => formatPlayOffer(o, ctx.now()))].join('\n\n');
   return { exitCode: EXIT_OK, json: result, text };
 }
 

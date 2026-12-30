@@ -6,6 +6,12 @@ import {
   computePlayOfferIdempotencyKey,
   createRun,
   derivePlayPhasePrices,
+  changedPlayOfferFields,
+  describePlayOfferWindow,
+  playOfferWindowChanges,
+  isRfc3339Timestamp,
+  playOfferEnded,
+  playOfferStateMatches,
   invertPlayOfferOp,
   buildUndoChangeSet,
   planPlayOfferSync,
@@ -100,6 +106,79 @@ describe('Play offer op rules', () => {
     const run = createRun(changeSet, { now: '2030-01-01T00:00:00Z' });
     run.ops[0].observedOffer = state();
     expect(parseRun(serializeRun(run)).ops[0].observedOffer).toEqual(state());
+  });
+});
+
+describe('Play offer start and end times', () => {
+  const ends = state({ endTime: '2027-01-31T00:00:00Z' });
+
+  it('accepts RFC 3339 timestamps only', () => {
+    for (const ok of ['2027-01-31T00:00:00Z', '2027-01-31T23:59:59.123456789Z', '2027-01-31T08:00:00+05:30', '2024-02-29T00:00:00Z']) expect(isRfc3339Timestamp(ok)).toBe(true);
+    for (const bad of ['2027-01-31', '2027-02-30T00:00:00Z', '2027-01-31T24:00:00Z', '2027-01-31 00:00:00Z', '2027-01-31T00:00:00', 1798675200, null]) expect(isRfc3339Timestamp(bad)).toBe(false);
+  });
+
+  it('are part of what an offer is: matching, classifying and the plan file', () => {
+    expect(playOfferStateMatches(ends, state())).toBe(false);
+    expect(playOfferStateMatches(ends, state({ endTime: '2027-01-31T00:00:00.000Z' }))).toBe(true);
+    expect(playOfferStateMatches(ends, state({ endTime: '2027-01-31T01:00:00+01:00' }))).toBe(true);
+    const deactivate = op('deactivateOffer', ends, { ...ends, state: 'INACTIVE' });
+    expect(checkPlayOfferOpRules(deactivate, 'google')).toEqual([]);
+    expect(classifyPlayOfferOp(deactivate, [store(ends)]).kind).toBe('ready');
+    // The same offer without its end time is not the one the plan read
+    expect(classifyPlayOfferOp(deactivate, [store(state())]).kind).toBe('drifted');
+    const changeSet: ChangeSet = { schemaVersion: 1, kind: 'pricingkit.changeset', id: 'p', createdAt: '2030-01-01T00:00:00Z', app, ops: [deactivate] };
+    expect(parseChangeSet(JSON.stringify(changeSet))).toEqual(changeSet);
+    const bad = { ...changeSet, ops: [{ ...deactivate, before: { ...ends, endTime: 'soon' } }] };
+    expect(() => parseChangeSet(JSON.stringify(bad))).toThrow(/RFC 3339/);
+  });
+
+  it('creates may set them; updateOffer changes them (updateMask names them); updateOfferPrices never does', () => {
+    const problems = (o: PlayOfferOp) => checkPlayOfferOpRules(o, 'google').join('\n');
+    expect(checkPlayOfferOpRules(op('createOffer', null, state({ startTime: '2027-01-01T00:00:00Z', endTime: '2027-01-31T00:00:00Z' })), 'google')).toEqual([]);
+    expect(problems(op('createOffer', null, state({ startTime: '2027-02-01T00:00:00Z', endTime: '2027-01-31T00:00:00Z' })))).toMatch(/endTime must be after startTime/);
+    const repriced = (s: PlayOfferState) => ({ ...s, phases: [{ ...s.phases[0], regions: { ...s.phases[0].regions, US: { type: 'relativeDiscount' as const, fraction: '0.4' } } }] });
+    expect(checkPlayOfferOpRules(op('updateOfferPrices', ends, repriced(ends)), 'google')).toEqual([]);
+    expect(problems(op('updateOfferPrices', ends, repriced(state())))).toMatch(/use updateOffer for the start or end time/);
+    // Time only, time and prices, and clearing
+    const later = { ...ends, endTime: '2027-02-28T00:00:00Z' };
+    expect(checkPlayOfferOpRules(op('updateOffer', ends, later), 'google')).toEqual([]);
+    expect(changedPlayOfferFields(ends, later)).toEqual(['endTime']);
+    expect(changedPlayOfferFields(state(), repriced(state({ startTime: '2027-01-01T00:00:00Z' })))).toEqual(['phases', 'startTime']);
+    expect(changedPlayOfferFields(ends, state())).toEqual(['endTime']);
+    expect(changedPlayOfferFields(ends, state({ endTime: '2027-01-31T01:00:00+01:00' }))).toEqual([]);
+    expect(playOfferWindowChanges(state(), ends)).toEqual(['endTime: none -> 2027-01-31T00:00:00Z']);
+    expect(playOfferWindowChanges(ends, state({ startTime: '2026-12-01T00:00:00Z' }))).toEqual(['startTime: none -> 2026-12-01T00:00:00Z', 'endTime: 2027-01-31T00:00:00Z -> none']);
+    // Undo restores the earlier times, or clears one the op added
+    expect(invertPlayOfferOp(op('updateOffer', ends, later)).op).toMatchObject({ kind: 'updateOffer', before: later, after: ends });
+    const inverseOfAdd = invertPlayOfferOp(op('updateOffer', state(), ends)).op!;
+    expect(inverseOfAdd.after).toEqual(state());
+    expect(changedPlayOfferFields(inverseOfAdd.before!, inverseOfAdd.after!)).toEqual(['endTime']);
+    expect(invertPlayOfferOp(op('updateOfferPrices', ends, repriced(ends))).op?.after).toEqual(ends);
+  });
+
+  it('undo of deleting a draft with a start or end time re-creates it with its times (PRI-249 review)', () => {
+    const draft = state({ state: 'DRAFT', endTime: '2031-01-31T00:00:00Z' });
+    const del = op('deleteOffer', draft, null);
+    expect(checkPlayOfferOpRules(del, 'google')).toEqual([]);
+    expect(checkPlayOfferOpRules({ id: 'op-0001', ...invertPlayOfferOp(del).op! }, 'google')).toEqual([]);
+    const changeSet: ChangeSet = { schemaVersion: 3, kind: 'pricingkit.changeset', id: 'p', createdAt: '2030-01-01T00:00:00Z', app, ops: [del] };
+    const run = createRun(changeSet, { now: '2030-01-01T00:00:00Z' });
+    run.ops[0].status = 'ok';
+    run.ops[0].attempts = 1;
+    const undo = buildUndoChangeSet(changeSet, run);
+    expect(undo.ops).toMatchObject([{ kind: 'createOffer', after: { state: 'DRAFT', endTime: '2031-01-31T00:00:00Z' } }]);
+    expect(undo.notReversible?.map((n) => n.reason).join()).toMatch(/with its start and end time/);
+  });
+
+  it('describes the window and whether the offer has ended', () => {
+    const now = new Date('2027-01-15T00:00:00Z');
+    expect(describePlayOfferWindow(state(), now)).toBeUndefined();
+    expect(describePlayOfferWindow(ends, now)).toBe('Ends 2027-01-31');
+    expect(describePlayOfferWindow({ startTime: '2027-02-01T00:00:00Z', endTime: '2027-03-01T00:00:00Z' }, now)).toBe('Starts 2027-02-01 · Ends 2027-03-01');
+    expect(describePlayOfferWindow({ startTime: '2027-01-01T00:00:00Z', endTime: '2027-01-15T01:00:00+02:00' }, now)).toBe('Started 2027-01-01 · Ended 2027-01-14');
+    expect(playOfferEnded(ends, now)).toBe(false);
+    expect(playOfferEnded(ends, new Date('2027-01-31T00:00:00Z'))).toBe(true);
+    expect(playOfferEnded(state(), now)).toBe(false);
   });
 });
 

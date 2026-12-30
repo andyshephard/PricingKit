@@ -395,8 +395,8 @@ describe('prices CSV in the CLI', () => {
     expect(apple.code).toBe(0);
     expect(read('apple.csv').split('\r\n').slice(0, 3)).toEqual([
       '# pricingkit.prices v1',
-      'app,platform,product_type,product,base_plan,offer_kind,offer_key,territory,currency,price,proceeds',
-      `${MAIN},apple,subscription,${A},,,,GB,GBP,44.99,38.24`,
+      'app,platform,product_type,product,base_plan,offer_kind,offer_key,territory,currency,price,proceeds,offer_start_time,offer_end_time',
+      `${MAIN},apple,subscription,${A},,,,GB,GBP,44.99,38.24,,`,
     ]);
     expect(read('apple.csv')).toContain(`${MAIN},apple,subscription,${A},,apple.promo,retention,US,USD,24.99,`);
     const google = await run(['export', '--package-name', PKG, '--subscription', PRODUCT, '--base-plan', 'annual', '--format', 'csv'], { env, cwd: tmp.dir });

@@ -10,6 +10,7 @@ import type { ProductRef } from './model';
 import { productRefSchema } from './refs';
 import type { SnapMode } from './snap';
 import {
+  isRfc3339Timestamp,
   MAX_PLAY_OFFER_TAGS,
   PLAY_OFFER_ID_PATTERN,
   PLAY_OFFER_TAG_PATTERN,
@@ -206,6 +207,13 @@ export interface OfferSpec {
   tags?: string[];
   /** YYYY-MM-DD */
   schedule?: { start?: string; end?: string };
+  /**
+   * Play only: when the offer becomes available / stops being available
+   * (RFC 3339, e.g. "2027-01-31T00:00:00Z"). Absent = keep what Play has
+   * (none on a create); null = clear it.
+   */
+  startTime?: string | null;
+  endTime?: string | null;
   territories: 'all' | string[];
   /** Re-derive the offer when base prices change (sync engine, Phase 4) */
   syncWithBase: boolean;
@@ -269,6 +277,15 @@ export const eligibilitySchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('play.targeting'), rule: playTargetingSchema }).strict(),
 ]);
 
+/** A Play offer time in a spec: an RFC 3339 timestamp (UTC "Z" or an offset), null (clear it) or absent (keep it) */
+export function offerTimeSchema(field: 'startTime' | 'endTime') {
+  return z
+    .string()
+    .refine(isRfc3339Timestamp, { message: `${field} must be an RFC 3339 timestamp such as "2027-01-31T00:00:00Z"` })
+    .nullable()
+    .optional();
+}
+
 export const offerSpecSchema = z
   .object({
     id: z.string().min(1).max(200),
@@ -282,6 +299,8 @@ export const offerSpecSchema = z
     eligibility: eligibilitySchema.optional(),
     tags: z.array(z.string().min(1)).optional(),
     schedule: z.object({ start: dateSchema.optional(), end: dateSchema.optional() }).strict().optional(),
+    startTime: offerTimeSchema('startTime'),
+    endTime: offerTimeSchema('endTime'),
     territories: z.union([z.literal('all'), z.array(territorySchema).min(1)]),
     syncWithBase: z.boolean(),
     apple: z
@@ -337,6 +356,7 @@ function crossCheck(spec: OfferSpec): string[] {
   if (spec.tags?.length && apple) problems.push('tags are Play-only (offerTags)');
   if (spec.apple && !apple) problems.push('apple settings need an Apple offer kind');
   if (spec.play && apple) problems.push('play settings need a play.offer kind');
+  if (apple && (spec.startTime !== undefined || spec.endTime !== undefined)) problems.push('startTime / endTime are Play-only (use schedule for App Store offers)');
   if (!apple) problems.push(...playCrossCheck(spec));
   if ((spec.apple?.priority || spec.apple?.promotionIntent) && spec.kind !== 'apple.winBack') problems.push('priority and promotionIntent are win-back settings');
   if (spec.apple?.autoRenewEnabled !== undefined && spec.kind !== 'apple.offerCode') problems.push('autoRenewEnabled is an offer code setting');
@@ -358,7 +378,8 @@ function playCrossCheck(spec: OfferSpec): string[] {
   if (tags.length > MAX_PLAY_OFFER_TAGS) problems.push(`Play allows at most ${MAX_PLAY_OFFER_TAGS} offer tags`);
   for (const tag of tags) if (!PLAY_OFFER_TAG_PATTERN.test(tag)) problems.push(`tag "${tag}": starts with a lower-case letter; lower-case letters, digits and hyphens only, at most 20 characters`);
   if (new Set(tags).size !== tags.length) problems.push('tags must be unique');
-  if (spec.schedule) problems.push('Play offers have no start or end date; leave schedule out (activate and deactivate them instead)');
+  if (spec.schedule) problems.push('Play offers take startTime / endTime (RFC 3339 timestamps), not schedule');
+  if (spec.startTime && spec.endTime && Date.parse(spec.endTime) <= Date.parse(spec.startTime)) problems.push('endTime must be after startTime');
   if (spec.pricing.type === 'play.relativeDiscount') {
     const f = spec.pricing.fraction;
     if (isDecimalString(f) && (compareDecimal(f, '0') <= 0 || compareDecimal(f, '1') >= 0)) problems.push('play.relativeDiscount fraction is the share taken off, above 0 and below 1 ("0.5" = 50% off)');

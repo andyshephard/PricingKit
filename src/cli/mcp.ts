@@ -2,7 +2,7 @@
 // read offers, make plans and summarise them with the same
 // commands a person runs. Agents can plan; humans apply.
 //
-// - Tools: offers, plan, diff (each runs the CLI command in-process
+// - Tools: offers, plan, diff, offer_schedule (each runs the CLI command in-process
 //   with --json) and apply_command, which only reads a plan file and returns
 //   the start of the `pricingkit apply` command, without --confirm or the
 //   opt-in flags: the person gets the hash from their own diff and adds the
@@ -30,7 +30,12 @@ import { Redactor } from './redact';
 
 const PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 
-type JsonSchema = { type: 'object'; properties: Record<string, { type: string; description: string; enum?: string[] }>; required?: string[]; additionalProperties: false };
+type JsonSchema = {
+  type: 'object';
+  properties: Record<string, { type: string; description: string; enum?: string[]; pattern?: string }>;
+  required?: string[];
+  additionalProperties: false;
+};
 type Args = Record<string, unknown>;
 
 interface Tool {
@@ -54,7 +59,9 @@ const SPEC_EXT = ['.json', '.yaml', '.yml'];
 const read = (key: string, extensions = ['.json']): PathArg => ({ key, mode: 'read', extensions });
 const write = (key: string, kind: 'changeset' | 'state'): PathArg => ({ key, mode: 'write', extensions: ['.json'], kind });
 
-const str = (description: string, extra: { enum?: string[] } = {}) => ({ type: 'string', description, ...extra });
+const str = (description: string, extra: { enum?: string[]; pattern?: string } = {}) => ({ type: 'string', description, ...extra });
+/** An RFC 3339 timestamp (as isRfc3339Timestamp, which the CLI also applies) or "none" */
+export const OFFER_TIME_PATTERN = '^(none|\\d{4}-\\d{2}-\\d{2}T([01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(\\.\\d{1,9})?(Z|[+-]([01]\\d|2[0-3]):[0-5]\\d))$';
 const APP_PROPS = {
   bundleId: str('App Store app bundle ID (give this or packageName)'),
   packageName: str('Google Play package name (give this or bundleId)'),
@@ -105,6 +112,42 @@ export const TOOLS: Tool[] = [
     inputSchema: { type: 'object', properties: { plan: str('Path of the plan file') }, required: ['plan'], additionalProperties: false },
     paths: [read('plan')],
     argv: (a) => ['diff', String(a.plan)],
+  },
+  {
+    name: 'offer_schedule',
+    description:
+      "Plan setting, changing or clearing a Google Play offer's start and/or end time (dry run: only reads from the store) and write the one-op plan to `out`. A time left out is kept; \"none\" clears it. Returns the plan, without its confirm hash. Applying it is for a person: use apply_command.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        packageName: str('Google Play package name'),
+        subscription: str('Subscription product ID'),
+        basePlan: str('Base plan ID'),
+        offer: str('Offer ID'),
+        startTime: str('New start time, RFC 3339 (e.g. 2027-01-01T00:00:00Z), or none to clear it', { pattern: OFFER_TIME_PATTERN }),
+        endTime: str('New end time, RFC 3339 (e.g. 2027-01-31T00:00:00Z), or none to clear it; must be after the start and not already past', { pattern: OFFER_TIME_PATTERN }),
+        out: str('Path to write the plan file to (replaced if it exists)'),
+      },
+      required: ['packageName', 'subscription', 'basePlan', 'offer', 'out'],
+      additionalProperties: false,
+    },
+    paths: [write('out', 'changeset')],
+    argv: (a) => [
+      'offer',
+      'schedule',
+      '--package-name',
+      String(a.packageName),
+      '--subscription',
+      String(a.subscription),
+      '--base-plan',
+      String(a.basePlan),
+      '--offer',
+      String(a.offer),
+      ...opt('--start-time', a.startTime),
+      ...opt('--end-time', a.endTime),
+      '--out',
+      String(a.out),
+    ],
   },
   {
     name: 'apply_command',
@@ -205,6 +248,7 @@ async function checkArgs(tool: Tool, args: Args, cwd: string): Promise<void> {
     if (typeof value === 'string') {
       if (value.trim() === '' || value.startsWith('-')) throw new ToolInputError(`${key} can't be empty or start with "-"`);
       if (spec.enum && !spec.enum.includes(value)) throw new ToolInputError(`${key} must be one of ${spec.enum.join(', ')}`);
+      if (spec.pattern && !new RegExp(spec.pattern).test(value)) throw new ToolInputError(`${key} has the wrong format (${spec.description})`);
     }
   }
   for (const key of tool.inputSchema.required ?? []) {

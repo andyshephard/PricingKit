@@ -53,9 +53,9 @@ describe('prices CSV: writing', () => {
     const text = serializePricesCsv(rows);
     expect(text.split('\r\n')).toEqual([
       '# pricingkit.prices v1',
-      'app,platform,product_type,product,base_plan,offer_kind,offer_key,territory,currency,price,proceeds',
-      'com.example.app,apple,subscription,9700000001,,,,GB,GBP,44.99,',
-      'com.example.app,apple,subscription,9700000001,,,,US,USD,49.99,42.49',
+      'app,platform,product_type,product,base_plan,offer_kind,offer_key,territory,currency,price,proceeds,offer_start_time,offer_end_time',
+      'com.example.app,apple,subscription,9700000001,,,,GB,GBP,44.99,,,',
+      'com.example.app,apple,subscription,9700000001,,,,US,USD,49.99,42.49,,',
       '',
     ]);
   });
@@ -83,7 +83,7 @@ describe('prices CSV: writing', () => {
   it('names the product type; in-app purchase rows are recognisable and refused on import', () => {
     const iap: ProductPriceState = { ...appleState, product: { platform: 'apple', type: 'inapp', id: '9800000001' } };
     const text = serializePricesCsv(pricesCsvRowsFromState(APP, iap).rows);
-    expect(text.split('\r\n')[2]).toBe('com.example.app,apple,inAppPurchase,9800000001,,,,GB,GBP,44.99,');
+    expect(text.split('\r\n')[2]).toBe('com.example.app,apple,inAppPurchase,9800000001,,,,GB,GBP,44.99,,,');
     expect(issuesOf(text)).toEqual([
       "line 3, column \"product_type\": App Store in-app purchase prices can't be planned yet (plans cover subscriptions); leave these rows out",
       "line 4, column \"product_type\": App Store in-app purchase prices can't be planned yet (plans cover subscriptions); leave these rows out",
@@ -132,6 +132,29 @@ describe('prices CSV: writing', () => {
     expect(twoPhases.skipped[0].reason).toMatch(/2 phases/);
   });
 
+  it("writes a Play offer's start and end time in offer_start_time / offer_end_time, read back and not used on import", () => {
+    const offer: StoreOffer = {
+      kind: 'play.offer',
+      storeId: 'o',
+      key: 'half',
+      mode: null,
+      duration: null,
+      prices: {},
+      play: {
+        productId: 'com.example.pro',
+        basePlanId: 'annual',
+        offer: { phases: [{ duration: 'P1Y', recurrenceCount: 1, regions: { US: { type: 'price', currency: 'USD', amount: '29.99' } } }], startTime: '2030-02-01T00:00:00Z', endTime: '2030-03-01T00:00:00+01:00' } as never,
+      },
+    };
+    const text = serializePricesCsv(pricesCsvRowsFromOffers(PLAY, playPlan, [offer]).rows);
+    expect(text.split('\r\n')[2]).toBe('com.example.app,google,basePlan,com.example.pro,annual,play.offer,half,US,USD,29.99,,2030-02-01T00:00:00Z,2030-03-01T00:00:00+01:00');
+    const rows = parsePricesCsv(text);
+    expect(rows[0]).toMatchObject({ offerStartTime: '2030-02-01T00:00:00Z', offerEndTime: '2030-03-01T00:00:00+01:00' });
+    expect(offerPricesFromCsv(rows, PLAY, playPlan, { kind: 'play.offer', key: 'half' }).prices).toEqual({ US: { amount: '29.99', currency: 'USD' } });
+    const bad = text.replace('2030-02-01T00:00:00Z', 'soon');
+    expect(issuesOf(bad)).toEqual(['line 3, column "offer_start_time": must be empty or an RFC 3339 timestamp']);
+  });
+
   it('turns a web export (Phase 0 PriceExport) into the same CSV', () => {
     const text = priceExportToPricesCsv({
       schemaVersion: 1,
@@ -141,7 +164,7 @@ describe('prices CSV: writing', () => {
       product: { type: 'subscription', id: 'com.example.app.annual', storeId: '9700000001' },
       prices: [{ territory: 'GB', currency: 'GBP', amount: '44.99' }],
     });
-    expect(text.split('\r\n')[2]).toBe('com.example.app,apple,subscription,9700000001,,,,GB,GBP,44.99,');
+    expect(text.split('\r\n')[2]).toBe('com.example.app,apple,subscription,9700000001,,,,GB,GBP,44.99,,,');
   });
 });
 
@@ -177,7 +200,7 @@ describe('prices CSV: reading', () => {
 
   it('checks the header: required columns, no unknown or repeated ones (named by position, never by their text)', () => {
     const issues = issuesOf(`${PRICES_CSV_HEADER_LINE}\napp,platform,product,territory,currency,price,price,SECRET-COLUMN-NAME\n`);
-    expect(issues).toEqual(['line 2: column "price" appears twice', 'line 2: column 8 is not a pricingkit.prices v1 column (app, platform, product_type, product, base_plan, offer_kind, offer_key, territory, currency, price, proceeds)']);
+    expect(issues).toEqual(['line 2: column "price" appears twice', 'line 2: column 8 is not a pricingkit.prices v1 column (app, platform, product_type, product, base_plan, offer_kind, offer_key, territory, currency, price, proceeds, offer_start_time, offer_end_time)']);
     expect(issuesOf(`${PRICES_CSV_HEADER_LINE}\napp,platform,territory,currency\n`)).toEqual(['line 2: the column "product" is missing', 'line 2: the column "price" is missing']);
   });
 

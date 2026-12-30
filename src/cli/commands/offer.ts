@@ -1,4 +1,4 @@
-// pricingkit offer deactivate|activate|delete: plan one lifecycle change of
+// pricingkit offer deactivate|activate|delete|schedule: plan one lifecycle change of
 // an existing offer (App Store or Google Play). Reads only and writes a plan
 // file; applying it is the usual `pricingkit apply <plan> --confirm <hash>`
 // (with --force-delete for a delete).
@@ -7,6 +7,7 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   changeSetHash,
+  isRfc3339Timestamp,
   OfferLifecycleError,
   PlayOfferLifecycleError,
   serializeChangeSet,
@@ -21,12 +22,29 @@ import { parseOfferKind } from './offers';
 import { productFromFlags } from './export';
 import { formatOfferPlan, DEFAULT_PLAN_FILE } from './plan';
 
-export const OFFER_ACTIONS = ['deactivate', 'activate', 'delete'] as const;
+export const OFFER_ACTIONS = ['deactivate', 'activate', 'delete', 'schedule'] as const;
 export type OfferAction = (typeof OFFER_ACTIONS)[number];
 
 /** The read side of lifecycle planning only: no way to reach applyOffer */
 export interface OfferLifecyclePlanner {
-  planOfferLifecycle(input: { app: AppRef; product: ProductRef; key: string; action: OfferAction; endDate?: string; createdAt?: string }): Promise<OfferPlan>;
+  planOfferLifecycle(input: {
+    app: AppRef;
+    product: ProductRef;
+    key: string;
+    action: OfferAction;
+    endDate?: string;
+    startTime?: string | null;
+    endTime?: string | null;
+    createdAt?: string;
+  }): Promise<OfferPlan>;
+}
+
+/** --start-time / --end-time: an RFC 3339 timestamp, or "none" to clear it (null); absent = keep */
+export function offerTimeFlag(value: string | undefined, flag: string): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === 'none') return null;
+  if (!isRfc3339Timestamp(value)) throw new UsageError(`--${flag} must be an RFC 3339 timestamp such as 2027-01-31T00:00:00Z, or none`);
+  return value;
 }
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -41,6 +59,11 @@ export async function offerCommand(ctx: CommandContext): Promise<CommandResult> 
   const key = stringFlag(ctx.flags, 'offer', true);
   const endDate = stringFlag(ctx.flags, 'end-date');
   if (endDate !== undefined && !DATE.test(endDate)) throw new UsageError('--end-date must be a date, YYYY-MM-DD');
+  const startTime = offerTimeFlag(stringFlag(ctx.flags, 'start-time'), 'start-time');
+  const endTime = offerTimeFlag(stringFlag(ctx.flags, 'end-time'), 'end-time');
+  const times = { ...(startTime !== undefined ? { startTime } : {}), ...(endTime !== undefined ? { endTime } : {}) };
+  if (action === 'schedule' && Object.keys(times).length === 0) throw new UsageError('offer schedule needs --start-time and/or --end-time (a timestamp, or none to clear it)');
+  if (action !== 'schedule' && Object.keys(times).length > 0) throw new UsageError('--start-time and --end-time go with offer schedule');
 
   const explicitOut = stringFlag(ctx.flags, 'out');
   const out = explicitOut ?? DEFAULT_PLAN_FILE;
@@ -52,6 +75,7 @@ export async function offerCommand(ctx: CommandContext): Promise<CommandResult> 
   let product: ProductRef;
   let input: Parameters<OfferLifecyclePlanner['planOfferLifecycle']>[0];
   if (app.platform === 'apple') {
+    if (action === 'schedule') throw new UsageError('offer schedule is for Google Play offers; App Store offers use --end-date with deactivate');
     product = productFromFlags(app, ctx.flags);
     const kind = parseOfferKind(stringFlag(ctx.flags, 'kind', true));
     if (action === 'deactivate' && endDate === undefined && (kind === 'apple.intro' || kind === 'apple.winBack')) {
@@ -61,7 +85,12 @@ export async function offerCommand(ctx: CommandContext): Promise<CommandResult> 
       throw new UsageError('--end-date goes with deactivate, for introductory and win-back offers');
     }
     const adapter = await appleAdapter(ctx, app.bundleId);
-    planner = { planOfferLifecycle: (i) => adapter.planOfferLifecycle({ ...i, kind }) };
+    planner = {
+      planOfferLifecycle: ({ startTime: _start, endTime: _end, ...i }) => {
+        if (i.action === 'schedule') throw new UsageError('offer schedule is for Google Play offers');
+        return adapter.planOfferLifecycle({ ...i, action: i.action, kind });
+      },
+    };
     input = { app: { bundleId: app.bundleId }, product, key, action: action as OfferAction, ...(endDate ? { endDate } : {}), createdAt: ctx.now().toISOString() };
   } else {
     if (ctx.flags.kind !== undefined && ctx.flags.kind !== 'play.offer') throw new UsageError('On Google Play, --kind can only be play.offer');
@@ -69,7 +98,7 @@ export async function offerCommand(ctx: CommandContext): Promise<CommandResult> 
     product = productFromFlags(app, ctx.flags);
     const adapter = await playAdapter(ctx, app.packageName);
     planner = { planOfferLifecycle: (i) => adapter.planOfferLifecycle(i) };
-    input = { app: { packageName: app.packageName }, product, key, action: action as OfferAction, createdAt: ctx.now().toISOString() };
+    input = { app: { packageName: app.packageName }, product, key, action: action as OfferAction, ...times, createdAt: ctx.now().toISOString() };
   }
 
   let plan: OfferPlan;

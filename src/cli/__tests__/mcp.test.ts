@@ -63,7 +63,7 @@ describe('MCP protocol', () => {
     expect((await call('nope')).error).toMatchObject({ code: -32601 });
 
     const list = (await call('tools/list')).result as { tools: Array<{ name: string; inputSchema: { type: string; additionalProperties: boolean; properties: Record<string, unknown>; required?: string[] } }> };
-    expect(list.tools.map((t) => t.name)).toEqual(['offers', 'plan', 'diff', 'apply_command']);
+    expect(list.tools.map((t) => t.name)).toEqual(['offers', 'plan', 'diff', 'offer_schedule', 'apply_command']);
     for (const t of list.tools) {
       expect(t.inputSchema).toMatchObject({ type: 'object', additionalProperties: false });
       for (const key of t.inputSchema.required ?? []) expect(t.inputSchema.properties).toHaveProperty(key);

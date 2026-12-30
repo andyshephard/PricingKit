@@ -156,7 +156,8 @@ export const cliCommands: DocPage = {
               <code key="k">offers</code>,
               <>
                 An App Store subscription&apos;s offers with each territory&apos;s price (<code>--kind</code> filters), or a Google Play subscription&apos;s
-                offers (<code>--package-name</code>, <code>--base-plan</code>).
+                offers (<code>--package-name</code>, <code>--base-plan</code>) with their start and end times, marked &quot;ended&quot; once the end time
+                has passed.
               </>,
             ],
             [
@@ -164,6 +165,15 @@ export const cliCommands: DocPage = {
               <>
                 Plans one lifecycle change of an existing offer and writes it as a plan file. What the store doesn&apos;t allow (deactivating a
                 promotional offer, deleting an offer code or an active Play offer) is refused with the reason. Reads only.
+              </>,
+            ],
+            [
+              <code key="k">offer schedule</code>,
+              <>
+                Google Play: plans setting, changing or clearing an offer&apos;s start and end time (<code>--base-plan</code>, <code>--offer</code>,{' '}
+                <code>--start-time &lt;ts&gt;|none</code>, <code>--end-time &lt;ts&gt;|none</code>; RFC 3339 timestamps such as{' '}
+                <code>2027-01-31T00:00:00Z</code>; a time left out is kept). The end must be after the start and not already past. Written as a one-op
+                plan like <code>offer deactivate</code>, applied with <code>apply --confirm</code>; no force flag, since undo restores the earlier times.
               </>,
             ],
             [
@@ -541,10 +551,11 @@ parity:
             example
             lang="csv"
             code={`# pricingkit.prices v1
-app,platform,product_type,product,base_plan,offer_kind,offer_key,territory,currency,price,proceeds
-com.example.app,apple,subscription,1234567890,,,,GB,GBP,44.99,36.62
-com.example.app,apple,subscription,1234567890,,apple.promo,retention_half,GB,GBP,22.99,18.71
-com.example.app,google,basePlan,pro,annual,,,GB,GBP,49.99,`}
+app,platform,product_type,product,base_plan,offer_kind,offer_key,territory,currency,price,proceeds,offer_start_time,offer_end_time
+com.example.app,apple,subscription,1234567890,,,,GB,GBP,44.99,36.62,,
+com.example.app,apple,subscription,1234567890,,apple.promo,retention_half,GB,GBP,22.99,18.71,,
+com.example.app,google,basePlan,pro,annual,,,GB,GBP,49.99,,,
+com.example.app,google,basePlan,pro,annual,play.offer,spring-sale,GB,GBP,24.99,,,2027-01-31T00:00:00Z`}
           />
           <DocTable
             caption="Prices CSV columns"
@@ -564,6 +575,10 @@ com.example.app,google,basePlan,pro,annual,,,GB,GBP,49.99,`}
               [<><code>offer_kind</code>, <code>offer_key</code></>, 'Empty for a base price; otherwise the offer’s kind and key'],
               [<><code>territory</code>, <code>currency</code>, <code>price</code></>, 'ISO alpha-2, ISO 4217 and the customer price as a plain decimal'],
               [<code key="k">proceeds</code>, 'Information only (App Store proceeds); ignored on import'],
+              [
+                <><code>offer_start_time</code>, <code>offer_end_time</code></>,
+                'Information only: a Google Play offer’s start and end time (RFC 3339), empty when unset. Checked on import but not used: the offer keeps its times unless the offer spec sets startTime / endTime.',
+              ],
             ]}
           />
           <p>
@@ -632,6 +647,15 @@ export const agents: DocPage = {
               [<code key="k">plan</code>, <>Makes a plan from a spec and/or rules file and writes it to <code>out</code> (a dry run).</>],
               [<code key="k">diff</code>, 'Summarises a plan file, without its confirm hash. Offline.'],
               [
+                <code key="k">offer_schedule</code>,
+                <>
+                  Google Play: plans setting, changing or clearing an offer&apos;s start and end time (as <code>pricingkit offer schedule</code>) and
+                  writes the one-op plan to <code>out</code>. <code>startTime</code> / <code>endTime</code> must be RFC 3339 timestamps or{' '}
+                  <code>none</code>. Like <code>plan</code>, it must be sent as a request with an id. The <code>offers</code>, <code>plan</code> and{' '}
+                  <code>diff</code> tools return offers&apos; times in their JSON.
+                </>,
+              ],
+              [
                 <code key="k">apply_command</code>,
                 <>
                   Returns the start of the <code>pricingkit apply &lt;plan&gt;</code> command for a person to finish: without <code>--confirm</code> and
@@ -645,7 +669,7 @@ export const agents: DocPage = {
             There is no apply tool. Arguments are typed and can&apos;t start with <code>-</code>. File paths are relative, use only letters, digits,{' '}
             <code>.</code>, <code>_</code>, <code>-</code> and <code>/</code>, have no <code>..</code> segments, nothing under <code>.git/</code>, and
             must resolve (following links) inside the server&apos;s working directory. Files read must be regular files of at most 16 MB.{' '}
-            <code>plan</code> writes only <code>.json</code> files, never into a folder or file whose name starts with <code>.</code>, and never
+            <code>plan</code> and <code>offer_schedule</code> write only <code>.json</code> files, never into a folder or file whose name starts with <code>.</code>, and never
             replaces a file that isn&apos;t already a plan or state file.
           </p>
         </>

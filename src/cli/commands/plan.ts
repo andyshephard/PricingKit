@@ -25,6 +25,7 @@ import {
   type OfferRules,
   type OfferSyncPlan,
   type ScheduledBasePolicy,
+  describePlayOfferWindow,
   describePlayRegionPrice,
   type OfferPlanEntry,
   type ProductRef,
@@ -393,7 +394,7 @@ const ACTIONS: Record<OfferPlanEntry['action'], string> = {
 };
 
 /** A Play offer's preview: what it will be (eligibility, phases, tags) and, per region, base price, offer price and discount */
-export function formatPlayOfferPreview(entry: OfferPlanEntry): string[] {
+export function formatPlayOfferPreview(entry: OfferPlanEntry, now: Date = new Date()): string[] {
   const p = entry.play;
   if (!p) return [];
   const tags = (list: string[]) => (list.length ? list.join(', ') : 'none');
@@ -408,6 +409,10 @@ export function formatPlayOfferPreview(entry: OfferPlanEntry): string[] {
     `  Tags: ${change(p.before ? tags(p.before.tags) : undefined, tags(p.tags))}${tagNotes.length ? ` (${tagNotes.join(', ')})` : ''}`,
     ...(p.regionsVersion ? [`  Regions version: ${p.regionsVersion}`] : []),
   ];
+  // Plans from before PRI-248's scheduling have no timeChanges
+  for (const line of p.timeChanges ?? []) lines.push(`  ${line}`);
+  const window = describePlayOfferWindow(p, now);
+  if (window) lines.push(`  Availability: ${window}${(p.timeChanges ?? []).length === 0 && p.before ? ' (unchanged)' : ''}`);
   if (p.rows.length > 0) {
     lines.push(
       table([
@@ -432,7 +437,7 @@ export function formatPlayOfferPreview(entry: OfferPlanEntry): string[] {
 export function formatOfferPlan(plan: OfferPlan): string {
   const lines = [formatPlanSummary(summarizeChangeSet(plan.changeSet))];
   for (const entry of plan.entries) {
-    lines.push(...formatPlayOfferPreview(entry));
+    lines.push(...formatPlayOfferPreview(entry, new Date(plan.changeSet.createdAt)));
     const where = `${productLabel(entry.product)} ${entry.kind} ${entry.key}`;
     if (entry.action === 'none') lines.push('', `${where}: already matches its spec`);
     for (const r of entry.refusals) lines.push('', `${where}: refused (${r.code}): ${r.message}`);

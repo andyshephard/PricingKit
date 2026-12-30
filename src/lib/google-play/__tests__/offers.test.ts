@@ -6,7 +6,7 @@ import { googlePlayFetch } from '@/lib/google-play/client';
 import { listSubscriptionOffers, parsePlayOffer, playOfferResource } from '../offers';
 import { HeaderTokenSource } from '../../token-source';
 import { RequestBudget } from '@/lib/utils/request-budget';
-import { FakePlayOffers, PKG, PRODUCT, retentionOfferResource, trialOfferResource, twoPhaseOfferResource } from '@/lib/adapters/__tests__/fake-play-offers';
+import { endingOfferResource, FakePlayOffers, PKG, PRODUCT, retentionOfferResource, trialOfferResource, twoPhaseOfferResource } from '@/lib/adapters/__tests__/fake-play-offers';
 
 const fetchMock = vi.mocked(googlePlayFetch);
 const tokens = new HeaderTokenSource('google', 'test-access-token', 'test@example.iam.gserviceaccount.com');
@@ -66,6 +66,25 @@ describe('parsePlayOffer', () => {
     expect(parsePlayOffer(retentionOfferResource('INACTIVE')).play!.offer.state).toBe('INACTIVE');
   });
 
+  it('reads startTime and endTime (Android Publisher revision 20261216) as they are, and leaves them out when absent', () => {
+    const offer = parsePlayOffer(endingOfferResource('2027-01-31T00:00:00Z', '2026-12-01T08:00:00.5+01:00'), { productId: PRODUCT, basePlanId: 'annual' });
+    expect(offer.problems).toBeUndefined();
+    expect(offer.play!.offer).toMatchObject({ startTime: '2026-12-01T08:00:00.5+01:00', endTime: '2027-01-31T00:00:00Z' });
+    const plain = parsePlayOffer(retentionOfferResource()).play!.offer;
+    expect(plain).not.toHaveProperty('startTime');
+    expect(plain).not.toHaveProperty('endTime');
+  });
+
+  it('reports a start or end time that is not an RFC 3339 timestamp, or an end before the start', () => {
+    for (const endTime of ['2027-01-31', '2027-02-30T00:00:00Z', 1798675200, null, { seconds: 1 }]) {
+      const offer = parsePlayOffer({ ...retentionOfferResource(), endTime });
+      expect(offer.problems).toEqual(['endTime is not an RFC 3339 timestamp']);
+      expect(offer.play!.offer).not.toHaveProperty('endTime');
+    }
+    expect(parsePlayOffer({ ...retentionOfferResource(), startTime: 'tomorrow' }).problems).toEqual(['startTime is not an RFC 3339 timestamp']);
+    expect(parsePlayOffer(endingOfferResource('2027-01-01T00:00:00Z', '2027-01-31T00:00:00Z')).problems).toEqual(['endTime is not after startTime']);
+  });
+
   it('reports what it cannot read instead of guessing', () => {
     const base = retentionOfferResource();
     type Phases = Array<{ regionalConfigs: Array<Record<string, unknown>> }>;
@@ -111,6 +130,12 @@ describe('parsePlayOffer', () => {
     expect(dev).not.toHaveProperty('targeting');
     expect(dev.offerTags).toEqual([{ tag: 'rc-customer-center' }, { tag: 'rc-ignore-offer' }]);
     expect((dev.phases as Array<{ regionalConfigs: unknown[] }>)[0].regionalConfigs[0]).toEqual({ regionCode: 'GB', relativeDiscount: 0.5 });
+    // Start and end times are sent when set (a patch changes them only when its updateMask names them), and read back unchanged
+    const endingOffer = parsePlayOffer(endingOfferResource('2027-01-31T00:00:00Z', '2026-12-01T00:00:00Z')).play!.offer;
+    const ending = playOfferResource(id, endingOffer);
+    expect(ending).toMatchObject({ startTime: '2026-12-01T00:00:00Z', endTime: '2027-01-31T00:00:00Z' });
+    expect(parsePlayOffer({ ...ending, state: endingOffer.state }).play!.offer).toEqual(endingOffer);
+    expect(playOfferResource(id, parsePlayOffer(retentionOfferResource()).play!.offer)).not.toHaveProperty('endTime');
     const trial = playOfferResource(id, parsePlayOffer(trialOfferResource()).play!.offer);
     expect(trial.targeting).toEqual({ acquisitionRule: { scope: { anySubscriptionInApp: {} } } });
   });

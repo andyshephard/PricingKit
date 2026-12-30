@@ -105,8 +105,16 @@ describe('parseOfferSpec', () => {
     expect(problems({ ...play, tags: ['Bad_Tag'] }).join()).toMatch(/lower-case letters, digits and hyphens/);
     expect(problems({ ...play, tags: ['9-lives'] }).join()).toMatch(/starts with a lower-case letter/);
     expect(problems({ ...play, pricing: { type: 'play.relativeDiscount', fraction: '1.5' } }).join()).toMatch(/above 0 and below 1/);
-    expect(problems({ ...play, schedule: { start: '2030-01-01' } }).join()).toMatch(/no start or end date/);
+    expect(problems({ ...play, schedule: { start: '2030-01-01' } }).join()).toMatch(/take startTime \/ endTime/);
     expect(problems({ ...play, eligibility: { type: 'play.targeting', rule: {} } }).join()).toMatch(/eligibility\.rule/);
+    // Start and end time (Play only): RFC 3339, null clears, the end after the start
+    expect(problems({ ...play, startTime: '2030-01-01T00:00:00Z', endTime: '2030-02-01T00:00:00+02:00' })).toEqual([]);
+    expect(problems({ ...play, startTime: null, endTime: null })).toEqual([]);
+    expect(parseOfferSpec({ ...play, endTime: '2030-02-01T00:00:00Z' }).endTime).toBe('2030-02-01T00:00:00Z');
+    expect(problems({ ...play, endTime: '2030-02-01' }).join()).toMatch(/endTime must be an RFC 3339 timestamp/);
+    expect(problems({ ...play, startTime: '2030-02-30T00:00:00Z' }).join()).toMatch(/startTime must be an RFC 3339 timestamp/);
+    expect(problems({ ...promo, endTime: '2030-02-01T00:00:00Z' }).join()).toMatch(/startTime \/ endTime are Play-only/);
+    expect(problems({ ...play, startTime: '2030-02-01T00:00:00Z', endTime: '2030-02-01T00:00:00Z' }).join()).toMatch(/endTime must be after startTime/);
   });
 
   // The /docs offers page says so: in a spec, percentOfCurrent needs both (only a rules file may leave basis out)
