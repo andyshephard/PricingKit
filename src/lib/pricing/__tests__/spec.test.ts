@@ -120,6 +120,19 @@ describe('specTargets', () => {
       expect(up.targets.US.amount).toBe(String(Number(calculateRegionalPrice(4.99, 'US', 'ppp', 'none', undefined, undefined, { US: 'USD' }, undefined, 'GBP', 'GB').rawPrice.toFixed(2))));
     });
 
+    it('takes the x9 roundings (GitHub PR #12): a last minor-unit digit of 9', () => {
+      for (const rounding of ['nearest-x9', 'round-up-x9'] as const) {
+        const result = specTargets({ product: playPlan, targets: ppp({ rounding }) }, state(playPlan));
+        const expected = calculateRegionalPrice(4.99, 'US', 'ppp', rounding, undefined, undefined, { US: 'USD' }, undefined, 'GBP', 'GB').rawPrice;
+        expect(result.targets.US.amount, rounding).toBe(String(expected));
+        expect(result.targets.US.amount, rounding).toMatch(/\.\d9$/);
+        expect(result.targets.JP.amount, rounding).toMatch(/^\d+$/);
+      }
+      expect(parsePricingSpec(spec([{ product: appleSub, targets: ppp({ rounding: 'round-up-x9' }) }])).products[0].targets).toMatchObject({ rounding: 'round-up-x9' });
+      expect(parsePricingSpec(spec([{ product: appleSub, targets: ppp({ rounding: 'nearest-x9' }) }])).products[0].targets).toMatchObject({ rounding: 'nearest-x9' });
+      expect(problems(spec([{ product: appleSub, targets: ppp({ rounding: 'nearest-9' }) }]))).toEqual([expect.stringMatching(/^products\.0\.targets\.rounding/)]);
+    });
+
     it('uses the spec exchange rates over the built-in ones, and only the listed territories', () => {
       const direct = (rates?: Record<string, string>) =>
         specTargets({ product: appleSub, targets: ppp({ strategy: 'direct', territories: ['US', 'FR'], ...(rates ? { exchangeRates: rates } : {}) }) }, state(appleSub));

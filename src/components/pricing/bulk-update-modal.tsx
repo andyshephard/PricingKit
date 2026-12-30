@@ -603,6 +603,8 @@ export function BulkUpdateModal({
                         <SelectContent>
                           <SelectItem value="nearest-99">Nearest price ending (.99)</SelectItem>
                           <SelectItem value="round-up">Up to a price ending (.99)</SelectItem>
+                          <SelectItem value="nearest-x9">Nearest price ending in 9 (.x9)</SelectItem>
+                          <SelectItem value="round-up-x9">Up to a price ending in 9 (.x9)</SelectItem>
                           <SelectItem value="none">None (currency&apos;s decimals only)</SelectItem>
                         </SelectContent>
                       </Select>

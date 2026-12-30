@@ -431,6 +431,13 @@ describe('POST /api/bulk', () => {
       expect(await newPrices('round-up')).toEqual(['EUR 8.99', 'JPY 1590']);
       expect(await newPrices('none')).toEqual(['EUR 8.99', 'JPY 1499']);
       expect(await newPrices('nearest-99')).toEqual(['EUR 8.99', 'JPY 1490']);
+      // x9 endings (GitHub PR #12); JPY as nearest-99 / round-up
+      expect(await newPrices('nearest-x9')).toEqual(['EUR 8.99', 'JPY 1490']);
+      expect(await newPrices('round-up-x9')).toEqual(['EUR 9.09', 'JPY 1590']);
+      for (const rounding of ['nearest-x9', 'round-up-x9']) {
+        const res = await POST(bulkRequest({ items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'fixed', value: 9.99, currency: 'USD', rounding }, targetRegions: ['JP'], dryRun: true }));
+        expect((await res.json()).results[0].warnings[0].message).toContain(rounding === 'nearest-x9' ? 'rounded to the nearest price ending in 9' : 'rounded up to a price ending in 9');
+      }
       const bad = await POST(bulkRequest({ items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'fixed', value: 9.99, currency: 'USD', rounding: 'nearest-tier' }, targetRegions: ['JP'], dryRun: true }));
       expect(bad.status).toBe(400);
     });
@@ -595,6 +602,16 @@ describe('POST /api/bulk', () => {
       expect(body.results[0].warnings.map((w: { code: string }) => w.code)).toEqual(['CONVERTED_FIXED_PRICE', 'RAISED_TO_STORE_MINIMUM']);
     });
 
+    it('rounded to an x9 ending are still raised to Google Play\'s minimum (PRI-184)', async () => {
+      getInAppProduct.mockResolvedValue(product);
+      for (const rounding of ['nearest-x9', 'round-up-x9']) {
+        const body = await (
+          await POST(bulkRequest({ items: [{ type: 'product', id: 'coins_100' }], operation: { type: 'fixed', value: 0.01, currency: 'USD', rounding }, targetRegions: ['JP'], dryRun: true }))
+        ).json();
+        expect(body.results[0].warnings.map((w: { code: string }) => w.code), rounding).toEqual(['CONVERTED_FIXED_PRICE', 'RAISED_TO_STORE_MINIMUM']);
+      }
+    });
+
     it('converted from a tiny amount never become 0 or jump to a price ending far above it, with a warning (PRI-203)', async () => {
       // XX billed in EUR: not in Play's range table, so nothing raises a 0
       getInAppProduct.mockResolvedValue({ ...product, prices: { XX: { currencyCode: 'EUR', units: '5' } } });
@@ -614,6 +631,11 @@ describe('POST /api/bulk', () => {
       expect(charm.changes).toEqual([{ regionCode: 'XX', oldPrice: 'EUR 5', newPrice: 'EUR 0.3' }]);
       expect(charm.warnings[1]).toMatchObject({ regionCode: 'XX', code: 'CONVERTED_PRICE_ADJUSTED' });
       expect(charm.warnings[1].message).toBe('XX: JPY 50 converted to EUR is below the smallest price ending (EUR 0.99), so it is rounded up to the decimals instead: EUR 0.3');
+      // x9 endings start at 0.09: JPY 50 = EUR 0.30 -> 0.29; JPY 10 = EUR 0.06 is below it
+      expect((await preview(50, 'JPY', 'nearest-x9')).changes).toEqual([{ regionCode: 'XX', oldPrice: 'EUR 5', newPrice: 'EUR 0.29' }]);
+      const x9 = await preview(10, 'JPY', 'round-up-x9');
+      expect(x9.changes).toEqual([{ regionCode: 'XX', oldPrice: 'EUR 5', newPrice: 'EUR 0.06' }]);
+      expect(x9.warnings[1].message).toBe('XX: JPY 10 converted to EUR is below the smallest price ending (EUR 0.09), so it is rounded up to the decimals instead: EUR 0.06');
     });
 
     it('need a currency and a value of 0 or more', async () => {

@@ -1111,11 +1111,35 @@ export function AppleSubscriptionBulkPricingModal({
                   />
                   <span className="text-sm font-medium truncate">Round up</span>
                 </label>
+                <label className="flex items-center gap-2 p-3 rounded-lg border cursor-pointer hover:bg-muted/50 transition-colors has-[:checked]:border-primary has-[:checked]:bg-primary/5">
+                  <input
+                    type="radio"
+                    name="rounding"
+                    value="nearest-x9"
+                    checked={rounding === 'nearest-x9'}
+                    onChange={() => setRounding('nearest-x9')}
+                    className="sr-only"
+                  />
+                  <span className="text-sm font-medium truncate">Nearest .x9</span>
+                </label>
+                <label className="flex items-center gap-2 p-3 rounded-lg border cursor-pointer hover:bg-muted/50 transition-colors has-[:checked]:border-primary has-[:checked]:bg-primary/5">
+                  <input
+                    type="radio"
+                    name="rounding"
+                    value="round-up-x9"
+                    checked={rounding === 'round-up-x9'}
+                    onChange={() => setRounding('round-up-x9')}
+                    className="sr-only"
+                  />
+                  <span className="text-sm font-medium truncate">Round up to .x9</span>
+                </label>
               </div>
               <p className="text-xs text-muted-foreground">
                 {rounding === 'nearest-tier' && 'Snaps to the closest Apple tier price.'}
                 {rounding === 'nearest-99' && 'Closest .99 ending by absolute distance.'}
                 {rounding === 'round-up' && 'Always rounds up to the next .99 ending.'}
+                {rounding === 'nearest-x9' && 'Closest price ending in 9 (4.23 to 4.19, 4.26 to 4.29).'}
+                {rounding === 'round-up-x9' && 'Always rounds up to the next price ending in 9 (4.23 to 4.29).'}
               </p>
             </div>
 

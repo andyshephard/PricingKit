@@ -4,9 +4,9 @@
 import { applyRounding, currencyScale } from './rounding';
 import { decimalFromNumber, decimalToNumber, isZeroDecimal, type Decimal } from './decimal';
 
-/** How a converted amount is rounded: charm endings (nearest / up) or only to the currency's decimals */
-export type FixedConversionRounding = 'nearest-99' | 'round-up' | 'none';
-export const FIXED_CONVERSION_ROUNDINGS = ['nearest-99', 'round-up', 'none'] as const satisfies readonly FixedConversionRounding[];
+/** How a converted amount is rounded: charm endings (.99 or x9, nearest / up) or only to the currency's decimals */
+export type FixedConversionRounding = 'nearest-99' | 'round-up' | 'nearest-x9' | 'round-up-x9' | 'none';
+export const FIXED_CONVERSION_ROUNDINGS = ['nearest-99', 'round-up', 'nearest-x9', 'round-up-x9', 'none'] as const satisfies readonly FixedConversionRounding[];
 
 export const CONVERTED_FIXED_PRICE = 'CONVERTED_FIXED_PRICE';
 /** A region the store moved to a new billing currency: its old-currency price was converted into the new one before the change applied */
@@ -34,10 +34,14 @@ function unitsPerUsd(rates: Readonly<Record<string, number>>, currency: string):
   return typeof rate === 'number' && Number.isFinite(rate) && rate > 0 ? rate : undefined;
 }
 
-/** The smallest non-zero price ending in `currency` (USD 0.99, JPY 1, XOF 100), for both charm roundings */
-export function smallestPriceEnding(currency: string): Decimal {
+/**
+ * The smallest non-zero price ending in `currency` for a charm rounding: USD
+ * 0.99 (.99 endings) or 0.09 (x9 endings); JPY 1 and XOF 100 for both
+ */
+export function smallestPriceEnding(currency: string, rounding: FixedConversionRounding = 'round-up'): Decimal {
   const scale = currencyScale(currency);
-  return decimalFromNumber(applyRounding(10 ** -scale, 'round-up', currency), scale);
+  const up = rounding === 'nearest-x9' || rounding === 'round-up-x9' ? 'round-up-x9' : 'round-up';
+  return decimalFromNumber(applyRounding(10 ** -scale, up, currency), scale);
 }
 
 /** `value` (> 0) rounded up to `scale` decimals; float noise (0.1 x 0.9) is not rounded up */
@@ -55,7 +59,7 @@ function ceilToScale(value: number, scale: number): number {
  * currency's smallest unit (`adjustment: 'SMALLEST_UNIT'`). A price ending is
  * used only when the conversion reaches the smallest one; below it the amount
  * is rounded up to the currency's decimals (`adjustment: 'BELOW_PRICE_ENDING'`),
- * so USD 0.10 is EUR 0.09, not EUR 0.99. `rate` is `to` per `from`.
+ * so USD 0.10 is EUR 0.09, not EUR 0.99 (with x9 endings the smallest is 0.09). `rate` is `to` per `from`.
  */
 export function convertFixedAmount(
   amount: Decimal,
@@ -79,7 +83,7 @@ export function convertFixedAmount(
   };
   // 'none': only to the currency's decimals (half away from zero, in decimalFromNumber)
   if (rounding === 'none') return result(converted);
-  if (converted < decimalToNumber(smallestPriceEnding(to))) return result(Math.max(ceilToScale(converted, scale), smallestUnit), 'BELOW_PRICE_ENDING');
+  if (converted < decimalToNumber(smallestPriceEnding(to, rounding))) return result(Math.max(ceilToScale(converted, scale), smallestUnit), 'BELOW_PRICE_ENDING');
   return result(applyRounding(converted, rounding, to));
 }
 

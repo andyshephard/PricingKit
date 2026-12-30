@@ -54,6 +54,28 @@ describe('convertFixedAmount', () => {
     expect(convertFixedAmount('0.17', 'USD', 'XOF', rates, 'round-up')).toEqual({ amount: '200', currency: 'XOF', rate: 600 });
     expect(convertFixedAmount('999.5', 'JPY', 'JPY', { JPY: 150 }, 'round-up')).toMatchObject({ amount: '1009' });
   });
+
+  it('rounds to an x9 ending with nearest-x9 / round-up-x9 (GitHub PR #12)', () => {
+    // 9.99 x 0.9 = EUR 8.991
+    expect(convertFixedAmount('9.99', 'USD', 'EUR', rates, 'nearest-x9')).toEqual({ amount: '8.99', currency: 'EUR', rate: 0.9 });
+    // 4.70 x 0.9 = EUR 4.23
+    expect(convertFixedAmount('4.70', 'USD', 'EUR', rates, 'nearest-x9')).toMatchObject({ amount: '4.19' });
+    expect(convertFixedAmount('4.70', 'USD', 'EUR', rates, 'round-up-x9')).toMatchObject({ amount: '4.29' });
+    // zero-decimal and CFA currencies: as nearest-99 / round-up
+    expect(convertFixedAmount('9.99', 'USD', 'JPY', rates, 'nearest-x9')).toMatchObject({ amount: '1490' });
+    expect(convertFixedAmount('9.99', 'USD', 'JPY', rates, 'round-up-x9')).toMatchObject({ amount: '1590' });
+    expect(convertFixedAmount('4.99', 'USD', 'XOF', rates, 'nearest-x9')).toMatchObject({ amount: '3000' });
+  });
+
+  it('x9 endings start at 0.09: below that the amount is rounded up to the decimals', () => {
+    // USD 0.10 -> EUR 0.09: the smallest x9 ending itself
+    expect(convertFixedAmount('0.10', 'USD', 'EUR', rates, 'nearest-x9')).toEqual({ amount: '0.09', currency: 'EUR', rate: 0.9 });
+    // USD 0.05 -> EUR 0.045: below 0.09, so 0.05, flagged
+    expect(convertFixedAmount('0.05', 'USD', 'EUR', rates, 'round-up-x9')).toEqual({ amount: '0.05', currency: 'EUR', rate: 0.9, adjustment: 'BELOW_PRICE_ENDING' });
+    // USD 0.30 -> EUR 0.27: an x9 ending, not jumped to 0.99
+    expect(convertFixedAmount('0.30', 'USD', 'EUR', rates, 'nearest-x9')).toMatchObject({ amount: '0.29' });
+    expect(convertFixedAmount('0.30', 'USD', 'EUR', rates, 'round-up-x9')).toMatchObject({ amount: '0.29' });
+  });
 });
 
 describe('formatRate', () => {

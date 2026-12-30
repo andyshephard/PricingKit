@@ -10,5 +10,5 @@
 export const SPEC_STRATEGIES = ['ppp', 'ppp-household', 'bigmac', 'netflix', 'direct', 'custom'] as const;
 export type SpecStrategy = (typeof SPEC_STRATEGIES)[number];
 /** Rounding before snapping (rounding.ts); "nearest-tier" needs a tier ladder, which snapping to store prices replaces */
-export const SPEC_ROUNDINGS = ['none', 'nearest-99', 'round-up'] as const;
+export const SPEC_ROUNDINGS = ['none', 'nearest-99', 'round-up', 'nearest-x9', 'round-up-x9'] as const;
 export type SpecRounding = (typeof SPEC_ROUNDINGS)[number];

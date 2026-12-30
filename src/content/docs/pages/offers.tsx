@@ -155,7 +155,8 @@ pricingkit apply offers-plan.json --confirm <hash from diff>`}
               action.
             </li>
             <li>
-              <code>rounding</code> (<code>none</code>, <code>nearest-99</code>, <code>round-up</code>) defaults to <code>none</code> on the App Store
+              <code>rounding</code> (<code>none</code>, <code>nearest-99</code>, <code>round-up</code>, <code>nearest-x9</code>, <code>round-up-x9</code>;
+              see <DocLink to="pricing-strategies#rounding">Rounding</DocLink>) defaults to <code>none</code> on the App Store
               and <code>nearest-99</code> on Google Play, as in a spec. <code>percentOfCurrent</code> and <code>fixed</code> pricing take{' '}
               <code>rounding</code> too; without it they snap only, as before.
             </li>
