@@ -11,6 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Header } from '@/components/layout';
 import { PricingEditor } from '@/components/products/pricing-editor';
+import { InAppOffersCard } from '@/components/products/inapp-offers-card';
 import { ExportPricesButton } from '@/components/pricing/export-prices-button';
 import { formatMoney } from '@/lib/google-play/types';
 import type { ProductResponse } from '@/types/api';
@@ -143,6 +144,8 @@ export default function GoogleProductDetailPage({
             </Card>
 
             <PricingEditor product={product} />
+
+            <InAppOffersCard store="google" productId={product.sku || decodedSku} />
           </>
         ) : (
           <Card>

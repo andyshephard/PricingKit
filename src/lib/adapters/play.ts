@@ -36,8 +36,19 @@ import {
   type TerritoryPriceState,
   changedPlayRegions,
   changedPlayOfferFields,
+  classifyInAppOfferOp,
   findPlayRuleOffer,
   isPlayOfferOp,
+  isInAppOfferOp,
+  planInAppOfferChanges,
+  planInAppOfferLifecycle,
+  withInAppOffers,
+  PLAY_ONE_TIME_OFFER_KIND,
+  type InAppOfferPlanInput,
+  type InAppOfferPlanPart,
+  type InAppOfferSpec,
+  changedInAppOfferRegions,
+  changedPlayOneTimeOfferFields,
   isPlayDuration,
   planPlayOfferChanges,
   planPlayOfferLifecycle,
@@ -61,6 +72,8 @@ import {
   type OfferSpec,
   type OfferSyncPlan,
   type PlayOfferOp,
+  type InAppOfferOp,
+  type PlayOneTimeOfferState,
   type PlayOfferPlanInput,
   type PlayOfferEdit,
   type PlayOfferState,
@@ -82,6 +95,15 @@ import {
   setSubscriptionOfferActive,
   type PlayOfferIdentity,
 } from '@/lib/google-play/offers';
+import {
+  deleteOneTimeProductOffer,
+  listOneTimeProductOffers,
+  oneTimeOfferResource,
+  parseOneTimeProductOffer,
+  setOneTimeProductOfferActive,
+  upsertOneTimeProductOffer,
+  type OneTimeOfferIdentity,
+} from '@/lib/google-play/one-time-offers';
 import { deleteBasePlanRegionPrice, getSubscription, updateBasePlanPrices } from '@/lib/google-play/subscriptions';
 import { deleteRegionPrice, getInAppProductRaw, updateInAppProductPrices } from '@/lib/google-play/products';
 import { convertRegionPrices, type ConvertRegionPricesResponse } from '@/lib/google-play/pricing';
@@ -140,6 +162,8 @@ export class PlayAdapter implements PlatformAdapter {
   private readonly verified = new Map<string, Set<string>>();
   /** Play's current regions version and region billing currencies: one price conversion per adapter */
   private liveRegionsRead?: Promise<LiveRegions>;
+  /** One-time products read for their offers (productId -> first purchase option ID) */
+  private readonly purchaseOptions = new Map<string, string>();
 
   constructor(options: PlayAdapterOptions) {
     assertTokenPlatform(options.tokens, 'google');
@@ -435,9 +459,45 @@ export class PlayAdapter implements PlatformAdapter {
 
   /** Every offer of a base plan, each read strictly (problems instead of guesses) */
   async fetchOffers(product: ProductRef): Promise<StoreOffer[]> {
+    if (product.platform === 'google' && product.type === 'inapp') return this.fetchOneTimeOffers(product);
     const { productId, basePlanId } = basePlanRef(product);
     const raw = await listSubscriptionOffers(this.tokens, this.packageName, productId, basePlanId, this.ctx);
     return raw.map((r) => parsePlayOffer(r, { productId, basePlanId }));
+  }
+
+  /**
+   * The purchase option a one-time product's offers extend: the product's
+   * first one, as for price edits (another purchase option is refused). The
+   * read also proves the product is in this package (a 404 otherwise).
+   * Read once per product.
+   */
+  async oneTimePurchaseOption(product: ProductRef): Promise<string> {
+    if (product.platform !== 'google' || product.type !== 'inapp') throw unsupported('Not a Google Play one-time product');
+    let option = this.purchaseOptions.get(product.productId);
+    if (!option) {
+      const raw = await getInAppProductRaw(this.tokens, this.packageName, product.productId, this.ctx);
+      if (raw.packageName && raw.packageName !== this.packageName) throw appMismatch(`One-time product ${product.productId} belongs to ${raw.packageName}, not ${this.packageName}`);
+      option = raw.purchaseOptions?.[0]?.purchaseOptionId;
+      if (!option) throw notFound(`One-time product ${product.productId} has no purchase option`);
+      this.purchaseOptions.set(product.productId, option);
+    }
+    if (product.purchaseOptionId && product.purchaseOptionId !== option) {
+      throw unsupported(`Only the first purchase option (${option}) of ${product.productId} is supported; ${product.purchaseOptionId} isn't`);
+    }
+    return option;
+  }
+
+  private oneTimeIdentity(product: ProductRef, purchaseOptionId: string): OneTimeOfferIdentity {
+    if (product.platform !== 'google' || product.type !== 'inapp') throw unsupported('Not a Google Play one-time product');
+    return { packageName: this.packageName, productId: product.productId, purchaseOptionId };
+  }
+
+  /** Every offer of a one-time product's (first) purchase option, each read strictly */
+  async fetchOneTimeOffers(product: ProductRef): Promise<StoreOffer[]> {
+    const purchaseOptionId = await this.oneTimePurchaseOption(product);
+    const { productId } = this.oneTimeIdentity(product, purchaseOptionId);
+    const raw = await listOneTimeProductOffers(this.tokens, this.packageName, productId, purchaseOptionId, this.ctx);
+    return raw.map((r) => parseOneTimeProductOffer(r, { productId, purchaseOptionId }));
   }
 
   /** Every offer of a subscription, across its base plans (offers list with basePlanId "-") */
@@ -511,7 +571,7 @@ export class PlayAdapter implements PlatformAdapter {
    * spec or from Play. Then every offer is planned (create, change, activate,
    * leave alone or refuse) into one ChangeSet. Reads only.
    */
-  async planOffers(input: { app: AppRef; offers: OfferSpec[]; deviationThreshold?: string; id?: string; createdAt?: string; description?: string }): Promise<OfferPlan> {
+  async planOffers(input: { app: AppRef; offers: OfferSpec[]; inAppOffers?: InAppOfferSpec[]; deviationThreshold?: string; id?: string; createdAt?: string; description?: string }): Promise<OfferPlan> {
     this.verifyApp(input.app);
     const cache = new Map<string, { billingPeriod: string; base: ProductPriceState; offers: StoreOffer[] }>();
     const inputs: PlayOfferPlanInput[] = [];
@@ -545,13 +605,48 @@ export class PlayAdapter implements PlatformAdapter {
         ...(input.deviationThreshold ? { deviationThreshold: input.deviationThreshold } : {}),
       });
     }
-    return planPlayOfferChanges({
+    const plan = planPlayOfferChanges({
       app: input.app,
       inputs,
       ...(input.id ? { id: input.id } : {}),
       ...(input.createdAt ? { createdAt: input.createdAt } : {}),
       ...(input.description ? { description: input.description } : {}),
     });
+    if (!input.inAppOffers?.length) return plan;
+    return withInAppOffers(plan, await this.planOneTimeOffers(input.inAppOffers, conversionRates, input.createdAt));
+  }
+
+  /** Plan activating, deactivating or deleting one offer of a one-time product (reads only) */
+  async planInAppOfferLifecycle(input: { app: AppRef; productId: string; key: string; action: 'activate' | 'deactivate' | 'delete'; createdAt?: string }): Promise<OfferPlan> {
+    this.verifyApp(input.app);
+    const purchaseOptionId = await this.oneTimePurchaseOption({ platform: 'google', type: 'inapp', productId: input.productId });
+    const product: ProductRef = { platform: 'google', type: 'inapp', productId: input.productId, purchaseOptionId };
+    const existing = await this.fetchOneTimeOffers(product);
+    const regionsVersion = input.action === 'delete' ? await this.fetchRegionsVersion() : undefined;
+    return planInAppOfferLifecycle(
+      { app: input.app, product, kind: PLAY_ONE_TIME_OFFER_KIND, key: input.key, action: input.action, existing, ...(regionsVersion ? { regionsVersion } : {}), ...(input.createdAt ? { createdAt: input.createdAt } : {}) },
+      (createdAt) => planPlayOfferChanges({ app: input.app, inputs: [], ...(createdAt ? { createdAt } : {}) })
+    );
+  }
+
+  /** Read what the in-app offers of an offer plan spec need (product prices, offers, regions version) and plan them */
+  private async planOneTimeOffers(specs: InAppOfferSpec[], conversionRates: ConversionRates[], createdAt?: string): Promise<InAppOfferPlanPart> {
+    const cache = new Map<string, { product: ProductRef; base: ProductPriceState; offers: StoreOffer[] }>();
+    const inputs: InAppOfferPlanInput[] = [];
+    const currentRegionsVersion = await this.fetchRegionsVersion();
+    for (const spec of specs) {
+      if (spec.kind !== PLAY_ONE_TIME_OFFER_KIND) throw unsupported(`${spec.kind} offers belong to an App Store app`);
+      let data = cache.get(spec.product);
+      if (!data) {
+        const purchaseOptionId = await this.oneTimePurchaseOption({ platform: 'google', type: 'inapp', productId: spec.product });
+        const product: ProductRef = { platform: 'google', type: 'inapp', productId: spec.product, purchaseOptionId };
+        data = { product, base: await this.fetchState({ platform: 'google', type: 'inapp', productId: spec.product }), offers: await this.fetchOneTimeOffers(product) };
+        cache.set(spec.product, data);
+      }
+      const regionsVersion = spec.play?.regionsVersion ?? currentRegionsVersion;
+      inputs.push({ spec, product: data.product, base: data.base, existing: data.offers, conversionRates, ...(regionsVersion ? { regionsVersion } : {}) });
+    }
+    return planInAppOfferChanges(inputs, createdAt ? { now: createdAt } : {});
   }
 
   /**
@@ -684,6 +779,14 @@ export class PlayAdapter implements PlatformAdapter {
    * Play answers 409 (it may already exist), and the activation.
    */
   offerRequestsNeeded(op: AnyOfferOp, context: OfferApplyContext): number {
+    if (isInAppOfferOp(op)) {
+      const live = this.liveRegionsRead ? 0 : 1;
+      if (op.kind === 'updateOffer') return 1 + live;
+      if (op.kind !== 'createOffer') return 1;
+      if (context.pending?.includes('activate')) return 1;
+      // the read just before the create, the create, the activation
+      return (op.after && 'state' in op.after && op.after.state === 'ACTIVE' ? 3 : 2) + live;
+    }
     if (!isPlayOfferOp(op)) return 1;
     // Creates and patches check region currencies against Play's live ones first (one read, once per adapter)
     const live = this.liveRegionsRead ? 0 : 1;
@@ -694,6 +797,10 @@ export class PlayAdapter implements PlatformAdapter {
   }
 
   async applyOffer(op: AnyOfferOp, context: OfferApplyContext): Promise<OpResponse> {
+    if (isInAppOfferOp(op)) {
+      if (op.target.offer.kind !== 'play.oneTimeOffer') throw unsupported('The Play adapter applies Google Play offer ops only');
+      return this.applyOneTimeOfferChecked(op, context);
+    }
     if (!isPlayOfferOp(op)) throw unsupported('The Play adapter applies Google Play offer ops only');
     // A patch of the start or end time alone sends no phases or regions (updateMask names only the times)
     const sendsRegions =
@@ -761,6 +868,133 @@ export class PlayAdapter implements PlatformAdapter {
       });
     }
     return op.before ? [...new Set(regionCurrencyMismatches(pricedRegions(op.before), live).map((m) => m.region))].sort() : [];
+  }
+
+  /**
+   * A one-time product offer write: the region currency check (creates and
+   * updates that send regions, at Play's current regions version), then the
+   * write, with Google's refusals explained.
+   */
+  private async applyOneTimeOfferChecked(op: InAppOfferOp, context: OfferApplyContext): Promise<OpResponse> {
+    const sendsRegions =
+      (op.kind === 'updateOffer' && changedPlayOneTimeOfferFields(op.before as PlayOneTimeOfferState, op.after as PlayOneTimeOfferState).includes('regionalPricingAndAvailabilityConfigs')) ||
+      (op.kind === 'createOffer' && !context.pending?.includes('activate'));
+    const oldCurrencyRegions = sendsRegions ? await this.assertOneTimeOfferCurrencies(op) : undefined;
+    const record = oldCurrencyRegions && op.kind === 'updateOffer' ? { oldCurrencyRegions } : undefined;
+    try {
+      const response = await this.applyOneTimeOffer(op, context);
+      return record ? { ...response, ...record } : response;
+    } catch (error) {
+      if (record && error && typeof error === 'object') {
+        const partial = (error as { partialResponse?: Record<string, unknown> }).partialResponse;
+        Object.assign(error, { partialResponse: { ...partial, ...record } });
+      }
+      const explained = explainPlayPriceRefusal(error);
+      if (explained !== error) {
+        const { partialResponse, attempts } = (error ?? {}) as { partialResponse?: unknown; attempts?: unknown };
+        if (partialResponse) Object.assign(explained as object, { partialResponse });
+        if (typeof attempts === 'number') Object.assign(explained as object, { attempts });
+      }
+      throw explainPlayOfferRefusal(explained, op);
+    }
+  }
+
+  /**
+   * Refuse, before sending, a one-time product offer that would send an
+   * amount off in a currency Play no longer bills the region in (checked
+   * only at Play's current regions version). Returns the regions whose
+   * `before` amount off is in an old currency, or undefined when not checked.
+   */
+  private async assertOneTimeOfferCurrencies(op: InAppOfferOp): Promise<string[] | undefined> {
+    const after = op.after as PlayOneTimeOfferState | null;
+    if (!after) return undefined;
+    const live = await this.liveRegions();
+    if (!live.version || op.regionsVersion !== live.version) return undefined;
+    const priced = (state: PlayOneTimeOfferState) =>
+      Object.entries(state.regions).flatMap(([regionCode, config]) => (config.price.type === 'absoluteDiscount' ? [{ regionCode, price: toMoney(config.price.currency, config.price.amount) }] : []));
+    const before = op.before as PlayOneTimeOfferState | null;
+    const changed = new Set(before ? changedInAppOfferRegions(before, after) : Object.keys(after.regions));
+    try {
+      assertRegionCurrencies(priced(after), live, changed);
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+      throw new ApiError(`The Play offer "${op.target.offer.key}" was not sent. ${error.message}`, {
+        status: error.status,
+        ...(error.code !== undefined ? { code: error.code } : {}),
+        platform: 'google',
+        retryable: false,
+        details: error.details,
+      });
+    }
+    return before ? [...new Set(regionCurrencyMismatches(priced(before), live).map((m) => m.region))].sort() : [];
+  }
+
+  private async applyOneTimeOffer(op: InAppOfferOp, context: OfferApplyContext): Promise<OpResponse> {
+    const product = op.target.product;
+    const purchaseOptionId = product.platform === 'google' && product.type === 'inapp' ? product.purchaseOptionId : undefined;
+    if (!purchaseOptionId) throw unsupported('A Play one-time product offer op names its purchase option (product.purchaseOptionId)');
+    // The op's own purchase option must be the product's first one (refused before sending otherwise)
+    await this.oneTimePurchaseOption(product);
+    const id = this.oneTimeIdentity(product, purchaseOptionId);
+    const offerId = op.target.offer.key;
+    switch (op.kind) {
+      case 'createOffer': {
+        // Run log fields as for subscription offers: createSent, created, activationSent, activated
+        const after = op.after as PlayOneTimeOfferState;
+        let record: Record<string, unknown> = context.pending?.includes('activate') ? { created: true } : {};
+        if (!context.pending?.includes('activate')) {
+          // batchUpdate with allowMissing is an upsert: it would overwrite an offer with this ID made since the
+          // executor's read. Read again just before sending: only an absent offer is created; a matching DRAFT
+          // (an earlier attempt took effect) goes on to activation; anything else is refused, nothing sent.
+          const raw = await listOneTimeProductOffers(this.tokens, this.packageName, id.productId, purchaseOptionId, this.ctx);
+          const now = classifyInAppOfferOp(op, raw.map((r) => parseOneTimeProductOffer(r, { productId: id.productId, purchaseOptionId })));
+          if (now.kind === 'drifted') throw new ApiError(now.message, { status: 409, code: 'STATE_CHANGED', platform: 'google', retryable: false });
+          if (now.kind === 'atTarget') return { created: true, alreadyThere: true, regions: Object.keys(after.regions).length };
+          if (now.observed) record = { created: true };
+        }
+        if (!context.pending?.includes('activate') && !record.created) {
+          try {
+            await upsertOneTimeProductOffer(this.tokens, id, oneTimeOfferResource(id, after), op.regionsVersion!, { create: true }, this.ctx);
+            record = { createSent: true, created: true };
+          } catch (error) {
+            // Whatever the status, the create may have applied: the next read (or a resume) decides
+            Object.assign(error as object, { partialResponse: { createSent: true, activationSent: false } });
+            throw error;
+          }
+        }
+        if (after.state === 'ACTIVE') {
+          try {
+            await setOneTimeProductOfferActive(this.tokens, id, offerId, true, this.ctx);
+          } catch (error) {
+            const status = getErrorStatus(error);
+            const activated = status !== undefined && status < 500 ? false : 'unknown';
+            Object.assign(error as object, { partialResponse: { ...record, activationSent: true, activated } });
+            throw error;
+          }
+          return { ...record, activationSent: true, activated: true, regions: Object.keys(after.regions).length };
+        }
+        return { ...record, regions: Object.keys(after.regions).length };
+      }
+      case 'updateOffer': {
+        const before = op.before as PlayOneTimeOfferState;
+        const after = op.after as PlayOneTimeOfferState;
+        const fields = changedPlayOneTimeOfferFields(before, after);
+        await upsertOneTimeProductOffer(this.tokens, id, oneTimeOfferResource(id, after), op.regionsVersion!, { create: false, updateMask: fields }, this.ctx);
+        return { updateMask: fields.join(','), regions: changedInAppOfferRegions(before, after).length };
+      }
+      case 'activateOffer':
+      case 'deactivateOffer':
+        await setOneTimeProductOfferActive(this.tokens, id, offerId, op.kind === 'activateOffer', this.ctx);
+        return { state: (op.after as PlayOneTimeOfferState).state };
+      case 'deleteOffer':
+        try {
+          await deleteOneTimeProductOffer(this.tokens, id, offerId, this.ctx);
+        } catch (error) {
+          if (getErrorStatus(error) === 404) return { deleted: offerId, alreadyGone: true };
+          throw error;
+        }
+        return { deleted: offerId };
+    }
   }
 
   private async applyPlayOffer(op: PlayOfferOp, context: OfferApplyContext): Promise<OpResponse> {
@@ -884,13 +1118,16 @@ const PLAY_VERBS: Record<PlayOfferOp['kind'], string> = {
   deleteOffer: 'delete',
 };
 
-function playRefusalHint(op: PlayOfferOp, status: number | undefined, code?: string): string | undefined {
+/** What explainPlayOfferRefusal needs of an op: subscription offer ops and one-time product offer ops alike */
+type RefusedPlayOffer = { kind: PlayOfferOp['kind']; target: { offer: { key: string } } };
+
+function playRefusalHint(op: RefusedPlayOffer, status: number | undefined, code?: string): string | undefined {
   // The message already names the regions and what to do
   if (code === REGION_CURRENCY_CHANGED || code === PRICE_OUT_OF_RANGE) return undefined;
   if (status !== 400 && status !== 409 && status !== 412 && status !== 422) return undefined;
   switch (op.kind) {
     case 'createOffer':
-      return 'Check the offer ID is unused on this base plan (Play never reuses one), every region has a price, prices are at or above the region minimum, and the regions version is current';
+      return 'Check the offer ID is unused here (Play never reuses one), every region has a price, prices are at or above the region minimum, and the regions version is current';
     case 'updateOffer':
     case 'updateOfferPrices':
       return 'Play may not allow changing this field on an existing offer; check prices are at or above the region minimum and the regions version is current';
@@ -906,7 +1143,7 @@ function playRefusalHint(op: PlayOfferOp, status: number | undefined, code?: str
  * and why, keeping the status and code (a spent budget stays
  * BUDGET_EXCEEDED, so the run stops) and anything written before it.
  */
-export function explainPlayOfferRefusal(error: unknown, op: PlayOfferOp): unknown {
+export function explainPlayOfferRefusal(error: unknown, op: RefusedPlayOffer): unknown {
   if (isBudgetExceeded(error) || !(error instanceof ApiError) || error.code === 'UNSUPPORTED_OPERATION') return error;
   const hint = playRefusalHint(op, error.status, typeof error.code === 'string' ? error.code : undefined);
   const explained = new ApiError(`Google Play refused to ${PLAY_VERBS[op.kind]} the Play offer "${op.target.offer.key}": ${error.message}${hint ? `. ${hint}.` : ''}`, {

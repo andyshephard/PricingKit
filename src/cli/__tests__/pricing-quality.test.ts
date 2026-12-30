@@ -175,7 +175,7 @@ describe('plan schema versions', () => {
     writeSpec([{ product, targets: { type: 'fixed', prices: { US: '29.99' } } }]);
     expect((await plan()).code).toBe(2);
     const v3 = readPlan();
-    expect(v3.schemaVersion).toBe(3);
+    expect(v3.schemaVersion).toBe(4);
     const sha = JSON.parse((await run(['diff', 'plan.json', '--json'], { cwd: tmp.dir })).stdout).changeSetHash;
     expect(sha).toMatch(/^[0-9a-f]{32}$/);
     const fnv = fnv1a64(canonicalJson({ app: v3.app, ops: v3.ops }));

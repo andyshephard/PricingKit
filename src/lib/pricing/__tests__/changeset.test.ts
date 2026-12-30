@@ -239,15 +239,15 @@ describe('invertOp', () => {
 });
 
 describe('ChangeSet schema versions', () => {
-  it('writes version 3; every version is confirmed with the SHA-256 hash (a relabelled version never picks FNV); refuses newer ones', () => {
+  it('writes version 4; every version is confirmed with the SHA-256 hash (a relabelled version never picks FNV); refuses newer ones', () => {
     const plan = applePlan();
-    expect(plan.schemaVersion).toBe(3);
+    expect(plan.schemaVersion).toBe(4);
     const content = canonicalJson({ app: plan.app, ops: plan.ops });
     // SHA-256 of app + ops, first 32 hex digits; unchanged by re-serialising
     expect(changeSetHash(plan)).toBe(sha256Hex(content).slice(0, 32));
     expect(changeSetHash(parseChangeSet(serializeChangeSet(plan)))).toBe(changeSetHash(plan));
 
-    for (const version of [1, 2]) {
+    for (const version of [1, 2, 3]) {
       const old = parseChangeSet(JSON.stringify({ ...JSON.parse(serializeChangeSet(plan)), schemaVersion: version }));
       expect(old.schemaVersion).toBe(version);
       expect(changeSetHash(old)).toBe(changeSetHash(plan));
@@ -255,7 +255,7 @@ describe('ChangeSet schema versions', () => {
     }
     const v1 = { ...JSON.parse(serializeChangeSet(plan)), schemaVersion: 1 };
 
-    expect(() => parseChangeSet(JSON.stringify({ ...v1, schemaVersion: 4 }))).toThrow(/written by a newer PricingKit .*; upgrade PricingKit/);
+    expect(() => parseChangeSet(JSON.stringify({ ...v1, schemaVersion: 5 }))).toThrow(/written by a newer PricingKit .*; upgrade PricingKit/);
     expect(() => parseChangeSet(JSON.stringify({ ...v1, schemaVersion: 0 }))).toThrow(ChangeSetValidationError);
     expect(() => parseChangeSet(JSON.stringify({ ...v1, schemaVersion: '2' }))).toThrow(ChangeSetValidationError);
   });

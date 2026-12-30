@@ -48,6 +48,20 @@ import {
   type PlayOfferState,
 } from './play-offers';
 import { canonicalJson, currencySchema, decimalSchema, fnv1a64, productRefSchema, territorySchema } from './refs';
+import {
+  checkInAppOfferOpRules,
+  classifyInAppOfferOp,
+  computeInAppOfferIdempotencyKey,
+  describeInAppOfferOp,
+  IN_APP_OFFER_OP_KINDS,
+  inAppOfferKindLabel,
+  inAppOfferOpSchema,
+  inAppOfferStateSchema,
+  invertInAppOfferOp,
+  isInAppOfferKind,
+  type InAppOfferOp,
+  type InAppOfferState,
+} from './inapp-offers';
 
 /**
  * createOffer        - create the offer with `after`'s terms and prices
@@ -124,10 +138,14 @@ export interface OfferOp {
 
 /** An App Store offer op (the name predates Google Play offers) */
 export type AppleOfferOp = OfferOp;
-/** An offer op of either store: App Store (OfferOp) or Google Play (PlayOfferOp, play-offers.ts) */
-export type AnyOfferOp = OfferOp | PlayOfferOp;
+/**
+ * An offer op of either store: App Store subscription offers (OfferOp),
+ * Google Play subscription offers (PlayOfferOp, play-offers.ts), and offers
+ * on in-app purchases of both stores (InAppOfferOp, inapp-offers.ts)
+ */
+export type AnyOfferOp = OfferOp | PlayOfferOp | InAppOfferOp;
 /** The offer state of either store */
-export type AnyOfferState = OfferState | PlayOfferState;
+export type AnyOfferState = OfferState | PlayOfferState | InAppOfferState;
 
 const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'must be a date, YYYY-MM-DD');
 
@@ -179,10 +197,17 @@ export const appleOfferOpSchema = z
   })
   .strict();
 
-/** An offer op of either store, told apart by `platform` */
+/** The offer kind an op names (target.offer.kind), if any */
+function targetOfferKind(value: unknown): unknown {
+  const target = value && typeof value === 'object' ? (value as { target?: unknown }).target : undefined;
+  const offer = target && typeof target === 'object' ? (target as { offer?: unknown }).offer : undefined;
+  return offer && typeof offer === 'object' ? (offer as { kind?: unknown }).kind : undefined;
+}
+
+/** An offer op of either store, told apart by the offer kind (in-app purchase offers) and `platform` */
 export const offerOpSchema = z.unknown().transform((value, ctx) => {
   const platform = value && typeof value === 'object' ? (value as { platform?: unknown }).platform : undefined;
-  const schema = platform === 'google' ? playOfferOpSchema : appleOfferOpSchema;
+  const schema = isInAppOfferKind(targetOfferKind(value)) ? inAppOfferOpSchema : platform === 'google' ? playOfferOpSchema : appleOfferOpSchema;
   const result = schema.safeParse(value);
   if (result.success) return result.data as AnyOfferOp;
   for (const issue of result.error.issues) ctx.addIssue({ code: 'custom', message: issue.message, path: issue.path as Array<string | number> });
@@ -190,18 +215,29 @@ export const offerOpSchema = z.unknown().transform((value, ctx) => {
 });
 
 /** An offer state of either store (run logs) */
-export const anyOfferStateSchema = z.union([offerStateSchema, playOfferStateSchema]);
+export const anyOfferStateSchema = z.union([offerStateSchema, playOfferStateSchema, inAppOfferStateSchema]);
 
-export function isPlayOfferOp(op: AnyOfferOp): op is PlayOfferOp {
-  return op.platform === 'google';
+/** An offer on an in-app purchase (Play one-time product offer, App Store IAP offer code) */
+export function isInAppOfferOp(op: AnyOfferOp): op is InAppOfferOp {
+  return isInAppOfferKind(op.target.offer.kind);
 }
 
+/** A Google Play subscription offer op */
+export function isPlayOfferOp(op: AnyOfferOp): op is PlayOfferOp {
+  return op.platform === 'google' && !isInAppOfferOp(op);
+}
+
+/** An App Store subscription offer op */
 export function isAppleOfferOp(op: AnyOfferOp): op is OfferOp {
-  return op.platform !== 'google';
+  return op.platform !== 'google' && !isInAppOfferOp(op);
 }
 
 export function isOfferOpKind(kind: string): kind is OfferOpKind {
-  return (OFFER_OP_KINDS as readonly string[]).includes(kind) || (PLAY_OFFER_OP_KINDS as readonly string[]).includes(kind);
+  return (
+    (OFFER_OP_KINDS as readonly string[]).includes(kind) ||
+    (PLAY_OFFER_OP_KINDS as readonly string[]).includes(kind) ||
+    (IN_APP_OFFER_OP_KINDS as readonly string[]).includes(kind)
+  );
 }
 
 export function isOfferOp(op: { kind: string }): op is AnyOfferOp {
@@ -217,7 +253,10 @@ export function offerTargetKey(op: Pick<AnyOfferOp, 'target'>): string {
  * Deterministic key for "this change": op kind, product, offer and a hash of
  * the end state (the deleted state for deleteOffer).
  */
-export function computeOfferIdempotencyKey(op: Pick<OfferOp, 'kind' | 'target' | 'before' | 'after'> | Pick<PlayOfferOp, 'kind' | 'target' | 'before' | 'after'>): string {
+export function computeOfferIdempotencyKey(
+  op: Pick<OfferOp, 'kind' | 'target' | 'before' | 'after'> | Pick<PlayOfferOp, 'kind' | 'target' | 'before' | 'after'> | Pick<InAppOfferOp, 'kind' | 'target' | 'before' | 'after'>
+): string {
+  if (isInAppOfferKind(op.target.offer.kind)) return computeInAppOfferIdempotencyKey(op as Pick<InAppOfferOp, 'kind' | 'target' | 'before' | 'after'>);
   const subject = op.kind === 'deleteOffer' ? op.before : op.after;
   return [op.kind, offerTargetKey(op), fnv1a64(canonicalJson(subject ?? null))].join('|');
 }
@@ -238,10 +277,12 @@ const KIND_LABEL: Record<AppleOfferKind, string> = {
 };
 
 export function offerKindLabel(kind: OfferKind): string {
+  if (isInAppOfferKind(kind)) return inAppOfferKindLabel(kind);
   return kind === 'play.offer' ? 'Play offer' : KIND_LABEL[kind];
 }
 
 export function describeOfferOp(op: AnyOfferOp): string {
+  if (isInAppOfferOp(op)) return describeInAppOfferOp(op);
   if (isPlayOfferOp(op)) return describePlayOfferOp(op);
   const what = `${KIND_LABEL[op.target.offer.kind]} "${op.target.offer.key}" on ${productKey(op.target.product)}`;
   const territories = Object.keys((op.after ?? op.before)?.prices ?? {}).length;
@@ -505,6 +546,7 @@ function classifyIntro(op: OfferOp, offers: StoreOffer[], today: string, history
 
 /** Compare an offer op with the product's offers as read now. `today` is YYYY-MM-DD. */
 export function classifyOfferOp(op: AnyOfferOp, offers: StoreOffer[], today: string, history: OfferOpHistory = {}): OfferClassification {
+  if (isInAppOfferOp(op)) return classifyInAppOfferOp(op, offers);
   if (isPlayOfferOp(op)) return classifyPlayOfferOp(op, offers);
   return op.target.offer.kind === 'apple.intro' ? classifyIntro(op, offers, today, history) : classifyKeyed(op, offers);
 }
@@ -543,6 +585,7 @@ function checkState(where: string, state: OfferState, op: OfferOp, problems: str
 
 /** Problems with one offer op; empty means valid */
 export function checkOfferOpRules(op: AnyOfferOp, appPlatform: Platform): string[] {
+  if (isInAppOfferOp(op)) return checkInAppOfferOpRules(op, appPlatform);
   if (isPlayOfferOp(op)) return checkPlayOfferOpRules(op, appPlatform);
   const where = `op ${op.id}`;
   const problems: string[] = [];
@@ -620,7 +663,7 @@ export function checkOfferOpRules(op: AnyOfferOp, appPlatform: Platform): string
 // Undo
 
 export type OfferInverse = {
-  op?: Omit<OfferOp, 'id'> | Omit<PlayOfferOp, 'id'>;
+  op?: Omit<OfferOp, 'id'> | Omit<PlayOfferOp, 'id'> | Omit<InAppOfferOp, 'id'>;
   /** What the inverse can't restore (e.g. codes already redeemed) */
   caveat?: string;
   /** Nothing can be done at all */
@@ -638,6 +681,7 @@ function makeInverse(op: OfferOp, kind: AppleOfferOpKind, before: OfferState | n
  * the resources the run created; without it no intro territory is deleted.
  */
 export function invertOfferOp(op: AnyOfferOp, history: OfferOpHistory = {}): OfferInverse {
+  if (isInAppOfferOp(op)) return invertInAppOfferOp(op, history);
   if (isPlayOfferOp(op)) return invertPlayOfferOp(op, history);
   const kind = op.target.offer.kind;
   switch (op.kind) {

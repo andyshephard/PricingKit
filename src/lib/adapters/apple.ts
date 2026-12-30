@@ -47,7 +47,17 @@ import {
   type OfferOp,
   type AnyOfferOp,
   type OfferState,
-  isPlayOfferOp,
+  isAppleOfferOp,
+  isInAppOfferOp,
+  planInAppOfferChanges,
+  planInAppOfferLifecycle,
+  withInAppOffers,
+  type InAppOfferPlanInput,
+  type InAppOfferPlanPart,
+  type InAppOfferSpec,
+  APPLE_IAP_OFFER_CODE_KIND,
+  type AppleIapOfferCodeState,
+  type InAppOfferOp,
   type OfferPlan,
   type OfferPlanInput,
   type OfferSpec,
@@ -90,12 +100,15 @@ import {
   getSubscriptionPricePointEqualizations,
   listSubscriptionPriceEntries,
   listSubscriptionPricePointsByTerritory,
+  listInAppPurchasePricePointsByTerritory,
   type SubscriptionPriceEntry,
   type TerritoryPricePoint,
 } from '@/lib/apple-connect/price-points';
 import { alpha2ToAlpha3, alpha3ToAlpha2 } from '@/lib/apple-connect/territories';
 import { getBaseTerritoryForProduct, getInAppPurchase, listInAppPurchasePriceEntries } from '@/lib/apple-connect/products';
 import { inAppPurchaseTerritoryStates } from '@/lib/apple-connect/iap-price-state';
+import { createInAppPurchaseOfferCode, listInAppPurchaseOfferCodes, setInAppPurchaseOfferCodeActive } from '@/lib/apple-connect/iap-offer-codes';
+import { APP_MISMATCH } from '@/lib/apple-connect/ownership';
 import { ApiError, getErrorStatus, toApiError } from '@/lib/utils/api-error';
 import { isBudgetExceeded, type RequestBudget } from '@/lib/utils/request-budget';
 
@@ -147,7 +160,39 @@ export class AppleAdapter implements PlatformAdapter {
    * Checked once per subscription per adapter.
    */
   async verifyProduct(product: ProductRef): Promise<void> {
+    if (product.platform === 'apple' && product.type === 'inapp') return this.verifyInAppPurchase(product);
     await this.ownership.assert(subscriptionId(product));
+  }
+
+  private readonly verifiedInApp = new Set<string>();
+
+  /** The ref of one of this app's in-app purchases, by product ID (SKU), found in the app's own list */
+  async findInAppPurchase(productId: string): Promise<ProductRef> {
+    const iap = await getInAppPurchase(this.connection, productId, this.ctx);
+    if (!iap) throw new ApiError(`In-app purchase ${productId} not found in ${this.connection.bundleId}`, { status: 404, code: 'NOT_FOUND', platform: 'apple', retryable: false });
+    this.verifiedInApp.add(iap.id);
+    return { platform: 'apple', type: 'inapp', id: iap.id, productId: iap.productId };
+  }
+
+  /**
+   * An in-app purchase belongs to the app when the app's own list finds it
+   * by product ID (SKU) with the same resource ID. Checked once per product
+   * per adapter.
+   */
+  private async verifyInAppPurchase(product: { id: string; productId?: string }): Promise<void> {
+    if (this.verifiedInApp.has(product.id)) return;
+    if (!product.productId) throw unsupported(`In-app purchase ${product.id} needs its product ID to be checked against ${this.connection.bundleId}`);
+    const iap = await getInAppPurchase(this.connection, product.productId, this.ctx);
+    if (!iap) throw new ApiError(`In-app purchase ${product.productId} not found in ${this.connection.bundleId}`, { status: 404, code: 'NOT_FOUND', platform: 'apple', retryable: false });
+    if (iap.id !== product.id) {
+      throw new ApiError(`In-app purchase ${product.productId} of ${this.connection.bundleId} is ${iap.id}, not ${product.id}`, {
+        status: 409,
+        code: APP_MISMATCH,
+        platform: 'apple',
+        retryable: false,
+      });
+    }
+    this.verifiedInApp.add(product.id);
   }
 
   private get ctx() {
@@ -459,6 +504,8 @@ export class AppleAdapter implements PlatformAdapter {
 
   /** Every offer of the subscription (intro, promotional, offer codes, win-back), with prices per territory */
   async fetchOffers(product: ProductRef): Promise<StoreOffer[]> {
+    // In-app purchases: their offer codes (the only offer kind App Store Connect has for them)
+    if (product.platform === 'apple' && product.type === 'inapp') return listInAppPurchaseOfferCodes(this.connection, product.id, this.ctx);
     return listSubscriptionOffers(this.connection, subscriptionId(product), this.ctx);
   }
 
@@ -544,6 +591,7 @@ export class AppleAdapter implements PlatformAdapter {
   async planOffers(input: {
     app: AppRef;
     offers: OfferSpec[];
+    inAppOffers?: InAppOfferSpec[];
     deviationThreshold?: Decimal;
     today?: string;
     id?: string;
@@ -578,7 +626,7 @@ export class AppleAdapter implements PlatformAdapter {
         ...(input.deviationThreshold ? { deviationThreshold: input.deviationThreshold } : {}),
       });
     }
-    return planOfferChanges({
+    const plan = planOfferChanges({
       app: input.app,
       inputs,
       today: input.today ?? (this.now?.() ?? new Date()).toISOString().slice(0, 10),
@@ -586,6 +634,51 @@ export class AppleAdapter implements PlatformAdapter {
       ...(input.createdAt ? { createdAt: input.createdAt } : {}),
       ...(input.description ? { description: input.description } : {}),
     });
+    if (!input.inAppOffers?.length) return plan;
+    return withInAppOffers(plan, await this.planInAppOfferCodes(input.inAppOffers, input.createdAt));
+  }
+
+  /** Plan activating or deactivating one of an in-app purchase's offer codes (reads only) */
+  async planInAppOfferLifecycle(input: { app: AppRef; productId: string; key: string; action: 'activate' | 'deactivate' | 'delete'; createdAt?: string }): Promise<OfferPlan> {
+    this.assertApp(input.app);
+    const product = await this.findInAppPurchase(input.productId);
+    const existing = await listInAppPurchaseOfferCodes(this.connection, (product as { id: string }).id, this.ctx);
+    return planInAppOfferLifecycle({ app: input.app, product, kind: APPLE_IAP_OFFER_CODE_KIND, key: input.key, action: input.action, existing, ...(input.createdAt ? { createdAt: input.createdAt } : {}) }, (createdAt) =>
+      planOfferChanges({ app: input.app, inputs: [], ...(createdAt ? { createdAt } : {}) })
+    );
+  }
+
+  /**
+   * Read what the in-app purchase offer codes of an offer plan spec need: the
+   * in-app purchase (found by product ID in the app's own list: the
+   * ownership check), its prices, its price points in the territories it is
+   * priced in, and its offer codes; then plan them.
+   */
+  private async planInAppOfferCodes(specs: InAppOfferSpec[], createdAt?: string): Promise<InAppOfferPlanPart> {
+    const cache = new Map<string, { product: ProductRef; base: ProductPriceState; ladders: Record<string, PriceLadder>; offers: StoreOffer[] }>();
+    const inputs: InAppOfferPlanInput[] = [];
+    for (const spec of specs) {
+      if (spec.kind !== APPLE_IAP_OFFER_CODE_KIND) throw unsupported(`${spec.kind} offers belong to a Google Play app`);
+      let data = cache.get(spec.product);
+      if (!data) {
+        const base = await this.fetchInAppPurchaseState(spec.product);
+        const product = base.product;
+        if (product.platform !== 'apple' || product.type !== 'inapp') throw unsupported('Not an App Store in-app purchase');
+        this.verifiedInApp.add(product.id); // found in the app's own list by product ID just now
+        const alpha3 = Object.keys(base.territories).map((t) => alpha2ToAlpha3(t)).filter((t): t is string => Boolean(t));
+        const byTerritory = alpha3.length ? await listInAppPurchasePricePointsByTerritory(this.connection, product.id, alpha3, this.ctx) : new Map();
+        const ladders: Record<string, PriceLadder> = {};
+        for (const [territory, points] of byTerritory) {
+          const alpha2 = toAlpha2(territory);
+          if (!alpha2) continue;
+          ladders[alpha2] = { ...(points[0]?.currency ? { currency: points[0].currency } : {}), points: points.map((p: { id: string; customerPrice: string; proceeds?: string }) => ({ id: p.id, customerPrice: p.customerPrice, ...(p.proceeds ? { proceeds: p.proceeds } : {}) })) };
+        }
+        data = { product, base, ladders, offers: await listInAppPurchaseOfferCodes(this.connection, product.id, this.ctx) };
+        cache.set(spec.product, data);
+      }
+      inputs.push({ spec, product: data.product, base: data.base, existing: data.offers, ladders: data.ladders });
+    }
+    return planInAppOfferChanges(inputs, createdAt ? { now: createdAt } : {});
   }
 
   /** Plan ending, re-activating or deleting one existing offer. Reads only. */
@@ -693,13 +786,20 @@ export class AppleAdapter implements PlatformAdapter {
 
   /** An intro offer op sends one request per pending territory; every other offer op one */
   offerRequestsNeeded(op: AnyOfferOp, context: OfferApplyContext): number {
-    if (isPlayOfferOp(op)) return 1;
+    if (!isAppleOfferOp(op)) return 1;
     if (op.target.offer.kind === 'apple.intro') return Math.max(1, context.pending?.length ?? Object.keys((op.after ?? op.before)!.prices).length);
     return 1;
   }
 
   async applyOffer(op: AnyOfferOp, context: OfferApplyContext): Promise<OpResponse> {
-    if (isPlayOfferOp(op)) throw unsupported('The Apple adapter applies App Store offer ops only');
+    if (isInAppOfferOp(op) && op.target.offer.kind === APPLE_IAP_OFFER_CODE_KIND) {
+      try {
+        return await this.applyIapOfferCode(op, context);
+      } catch (error) {
+        throw explainOfferRefusal(error, op);
+      }
+    }
+    if (!isAppleOfferOp(op)) throw unsupported('The Apple adapter applies App Store offer ops only');
     const id = subscriptionId(op.target.product);
     try {
       switch (op.target.offer.kind) {
@@ -889,6 +989,40 @@ export class AppleAdapter implements PlatformAdapter {
     }
   }
 
+  /** In-app purchase offer codes: create with prices, activate, deactivate. Never delete or re-price (the API has neither). */
+  private async applyIapOfferCode(op: InAppOfferOp, context: OfferApplyContext): Promise<OpResponse> {
+    const product = op.target.product;
+    if (product.platform !== 'apple' || product.type !== 'inapp') throw unsupported('An App Store in-app purchase offer code belongs to an App Store in-app purchase');
+    switch (op.kind) {
+      case 'createOffer': {
+        const after = op.after as AppleIapOfferCodeState;
+        const prices = Object.entries(after.prices).map(([territory, price]) => {
+          if (!price.pricePointId) throw unsupported(`The offer code price in ${territory} names no price point`);
+          return { territory, pricePointId: price.pricePointId };
+        });
+        const created = await createInAppPurchaseOfferCode(
+          this.connection,
+          { inAppPurchaseId: product.id, name: after.key, customerEligibilities: after.eligibilities, prices },
+          this.ctx
+        );
+        return { createdOfferId: created.id, territories: prices.length };
+      }
+      case 'activateOffer':
+      case 'deactivateOffer': {
+        const offerId = context.offer?.storeId;
+        if (!offerId) throw unsupported(`The in-app purchase offer code "${op.target.offer.key}" has no store ID to act on`);
+        await setInAppPurchaseOfferCodeActive(this.connection, offerId, op.kind === 'activateOffer', this.ctx);
+        return { offerId, active: op.kind === 'activateOffer' };
+      }
+      default:
+        throw unsupported(
+          op.kind === 'deleteOffer'
+            ? "App Store Connect's API can't delete an in-app purchase offer code; deactivate it instead"
+            : "Apple can't change an offer code's prices; create a new offer code and deactivate this one"
+        );
+    }
+  }
+
   private async applyWinBack(subscription: string, op: OfferOp, context: OfferApplyContext): Promise<OpResponse> {
     switch (op.kind) {
       case 'createOffer': {
@@ -939,8 +1073,9 @@ function offerPrices(prices: Record<string, OfferTerritoryPrice>): OfferPriceInp
     .map((territory) => ({ territory, ...(prices[territory].free ? {} : { pricePointId: prices[territory].pricePointId }) }));
 }
 
-const VERBS: Record<OfferOp['kind'], string> = {
+const VERBS: Record<OfferOp['kind'] | InAppOfferOp['kind'], string> = {
   createOffer: 'create',
+  updateOffer: 'change',
   updateOfferPrices: 'change the prices of',
   deactivateOffer: 'deactivate',
   activateOffer: 'reactivate',
@@ -948,7 +1083,7 @@ const VERBS: Record<OfferOp['kind'], string> = {
 };
 
 /** What Apple's refusal most likely means for this kind of write */
-function refusalHint(op: OfferOp, status: number | undefined): string | undefined {
+function refusalHint(op: OfferOp | InAppOfferOp, status: number | undefined): string | undefined {
   if (status !== 409 && status !== 422 && status !== 400) return undefined;
   const kind = op.target.offer.kind;
   if (kind === 'apple.promo' && op.kind === 'createOffer') {
@@ -958,6 +1093,9 @@ function refusalHint(op: OfferOp, status: number | undefined): string | undefine
     return "Only a promotional offer's prices can change; its duration, mode and number of periods can't be edited, and every price must be one of this subscription's price points";
   }
   if (kind === 'apple.intro' && op.kind === 'createOffer') return 'Apple allows one introductory offer per territory at a time; check for an overlapping offer';
+  if (kind === APPLE_IAP_OFFER_CODE_KIND && op.kind === 'createOffer') {
+    return "Check the offer code name is unique for this in-app purchase and every price is one of its price points";
+  }
   if (kind === 'apple.offerCode' && op.kind === 'createOffer') return 'Check the offer code name is unique and the eligibility fits the offer mode';
   if (kind === 'apple.winBack' && op.kind === 'createOffer') {
     return 'Check the offer ID is unique, the start date is not in the past, and the eligibility months are within Apple\'s limits';
@@ -970,7 +1108,7 @@ function refusalHint(op: OfferOp, status: number | undefined): string | undefine
  * was refused and why, keeping the status and code (a spent budget stays
  * BUDGET_EXCEEDED so the run stops).
  */
-export function explainOfferRefusal(error: unknown, op: OfferOp): unknown {
+export function explainOfferRefusal(error: unknown, op: OfferOp | InAppOfferOp): unknown {
   if (isBudgetExceeded(error) || !(error instanceof ApiError)) return error;
   if (error.code === 'UNSUPPORTED_OPERATION') return error;
   const detail = error instanceof AppleApiError ? error.detail || error.title : error.message;

@@ -11,6 +11,7 @@ import { canonicalJson, confirmHash, priceValueSchema, productRefSchema, appRefS
 import { checkOfferOpRules, describeOfferOp, isOfferOp, isOfferOpKind, offerOpSchema, offerTargetKey, type OfferOp, type OfferOpKind } from './offer-ops';
 import { OFFER_KINDS, type OfferKind } from './offers';
 import type { PlayOfferOp } from './play-offers';
+import type { InAppOfferOp } from './inapp-offers';
 import type { PriceChangeNote } from './price-notes';
 import { PLAY_MIGRATION_CLASSES, PRICE_CHANGE_CLASSES } from './price-increase';
 import { REFERENCE_DATA_IDS, type FreshnessEntry } from './freshness';
@@ -29,11 +30,13 @@ import {
  * dataFreshness (Phase 8); 3 marks plans confirmed with the SHA-256 hash, so
  * older builds (which computed another hash) refuse them instead of asking
  * for a hash nobody has; everything else is as in 1. Every version this
- * build reads is hashed the same way (`changeSetHash`).
+ * build reads is hashed the same way (`changeSetHash`). 4 adds offers on
+ * in-app purchases (Play one-time product offers, App Store IAP offer codes:
+ * inapp-offers.ts), which older builds can't read.
  */
-export const CHANGESET_SCHEMA_VERSION = 3 as const;
+export const CHANGESET_SCHEMA_VERSION = 4 as const;
 /** Versions this build reads */
-export const CHANGESET_SCHEMA_VERSIONS_READ = [1, 2, 3] as const;
+export const CHANGESET_SCHEMA_VERSIONS_READ = [1, 2, 3, 4] as const;
 export type ChangeSetSchemaVersion = (typeof CHANGESET_SCHEMA_VERSIONS_READ)[number];
 export const CHANGESET_KIND = 'pricingkit.changeset' as const;
 
@@ -100,7 +103,7 @@ export interface ReservedOp {
 }
 
 /** An op a ChangeSet can hold: a base-price op or an offer op */
-export type ChangeOp = BasePriceOp | OfferOp | PlayOfferOp;
+export type ChangeOp = BasePriceOp | OfferOp | PlayOfferOp | InAppOfferOp;
 
 /** An op before it is numbered (Omit that keeps each member of a union) */
 export type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never;
@@ -267,7 +270,7 @@ const skipSchema = z
 
 export const changeSetSchema = z
   .object({
-    schemaVersion: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+    schemaVersion: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
     kind: z.literal(CHANGESET_KIND),
     id: z.string().min(1),
     createdAt: z.string().min(1),

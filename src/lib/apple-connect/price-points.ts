@@ -163,26 +163,54 @@ export async function listInAppPurchasePricePointsForTerritory(
   territory: string,
   ctx: RequestContext = {}
 ): Promise<TerritoryPricePoint[]> {
+  const byTerritory = await listInAppPurchasePricePointsByTerritory(connection, inAppPurchaseId, [territory], ctx);
+  return byTerritory.get(territory) ?? [];
+}
+
+/**
+ * Every price point of an in-app purchase in each of `territories` (alpha-3),
+ * with each territory's currency, TERRITORIES_PER_LADDER_REQUEST territories
+ * per request (filter[territory] takes a list). Territories come only from
+ * the relationship.
+ */
+export async function listInAppPurchasePricePointsByTerritory(
+  connection: AppleConnection,
+  inAppPurchaseId: string,
+  territories: string[],
+  ctx: RequestContext = {},
+  options: { territoriesPerRequest?: number } = {}
+): Promise<Map<string, TerritoryPricePoint[]>> {
+  const perRequest = Math.max(1, options.territoriesPerRequest ?? TERRITORIES_PER_LADDER_REQUEST);
   const byTerritory = new Map<string, TerritoryPricePoint[]>();
   const currencies = new Map<string, string>();
+  const unique = [...new Set(territories)];
   try {
-    for await (const page of appleListPages<AppleInAppPurchasePricePoint>(connection, `/inAppPurchases/${encodeURIComponent(inAppPurchaseId)}/pricePoints`, {
-      apiVersion: 'v2',
-      queryParams: {
-        'filter[territory]': territory,
-        include: 'territory',
-        'fields[inAppPurchasePricePoints]': 'customerPrice,proceeds,territory',
-        'fields[territories]': 'currency',
-        limit: String(APPLE_PRICE_POINT_PAGE_LIMIT),
-      },
-      budget: ctx.budget,
-    })) {
-      collect(page, byTerritory, currencies);
+    for (let i = 0; i < unique.length; i += perRequest) {
+      const chunk = unique.slice(i, i + perRequest);
+      for await (const page of appleListPages<AppleInAppPurchasePricePoint>(connection, `/inAppPurchases/${encodeURIComponent(inAppPurchaseId)}/pricePoints`, {
+        apiVersion: 'v2',
+        queryParams: {
+          'filter[territory]': chunk.join(','),
+          include: 'territory',
+          'fields[inAppPurchasePricePoints]': 'customerPrice,proceeds,territory',
+          'fields[territories]': 'currency',
+          limit: String(APPLE_PRICE_POINT_PAGE_LIMIT),
+        },
+        budget: ctx.budget,
+      })) {
+        collect(page, byTerritory, currencies);
+      }
     }
   } catch (error) {
     throw toApiError(error, 'apple');
   }
-  return (byTerritory.get(territory) ?? []).map((p) => ({ ...p, currency: currencies.get(territory) }));
+  const wanted = new Set(unique);
+  const out = new Map<string, TerritoryPricePoint[]>();
+  for (const [territory, points] of byTerritory) {
+    if (!wanted.has(territory)) continue;
+    out.set(territory, points.map((p) => ({ ...p, currency: currencies.get(territory) })));
+  }
+  return out;
 }
 
 /**

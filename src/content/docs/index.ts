@@ -1,6 +1,6 @@
 import { introduction, connectAppStore, connectGooglePlay, runItYourself } from './pages/get-started';
 import { pricingStrategies, plans, existingSubscribers, pricingByProceeds, referenceData } from './pages/pricing';
-import { appleOffers, googlePlayOffers, offersInStep } from './pages/offers';
+import { appleOffers, googlePlayOffers, inAppPurchaseOffers, offersInStep } from './pages/offers';
 import { cliInstall, cliCommands, specFiles, workspaces, agents } from './pages/cli';
 import { security, changelog } from './pages/reference';
 import type { DocGroup, DocPage, DocSearchEntry } from './types';
@@ -9,7 +9,7 @@ import type { DocGroup, DocPage, DocSearchEntry } from './types';
 export const DOC_GROUPS: DocGroup[] = [
   { title: 'Get started', pages: [introduction, connectAppStore, connectGooglePlay, runItYourself] },
   { title: 'Pricing', pages: [pricingStrategies, plans, existingSubscribers, pricingByProceeds, referenceData] },
-  { title: 'Offers', pages: [appleOffers, googlePlayOffers, offersInStep] },
+  { title: 'Offers', pages: [appleOffers, googlePlayOffers, offersInStep, inAppPurchaseOffers] },
   { title: 'Command line', pages: [cliInstall, cliCommands, specFiles, workspaces, agents] },
   { title: 'Reference', pages: [security, changelog] },
 ];

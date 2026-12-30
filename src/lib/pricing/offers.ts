@@ -18,12 +18,18 @@ import {
   type PlayStoreOfferDetails,
   type PlayTargeting,
 } from './play-offers';
+import { IN_APP_OFFER_KINDS, isInAppOfferKind, type InAppStoreOfferDetails } from './inapp-offers';
 
 export const OFFER_SPEC_SCHEMA_VERSION = 1 as const;
 
 export const APPLE_OFFER_KINDS = ['apple.intro', 'apple.promo', 'apple.offerCode', 'apple.winBack'] as const;
-/** play.offer: a Google Play subscription offer on one base plan (play-offers.ts) */
-export const OFFER_KINDS = [...APPLE_OFFER_KINDS, 'play.offer'] as const;
+/**
+ * play.offer: a Google Play subscription offer on one base plan (play-offers.ts).
+ * apple.iapOfferCode / play.oneTimeOffer: offers on in-app purchases
+ * (inapp-offers.ts); they have no mode or duration, so OfferSpec refuses them
+ * and offer plan specs list them under `inAppOffers`.
+ */
+export const OFFER_KINDS = [...APPLE_OFFER_KINDS, 'play.offer', ...IN_APP_OFFER_KINDS] as const;
 export type AppleOfferKind = (typeof APPLE_OFFER_KINDS)[number];
 export type OfferKind = (typeof OFFER_KINDS)[number];
 
@@ -154,6 +160,8 @@ const ELIGIBILITY_FOR_KIND: Record<OfferKind, OfferEligibility['type'][]> = {
   'apple.offerCode': ['apple.offerCode'],
   'apple.winBack': ['apple.winBack'],
   'play.offer': ['play.targeting'],
+  'apple.iapOfferCode': [],
+  'play.oneTimeOffer': [],
 };
 
 // ---------------------------------------------------------------------------
@@ -248,7 +256,7 @@ export const percentOfCurrentRuleSchema = z
     path: ['percent'],
   });
 
-const pricingSchema = z.discriminatedUnion('type', [
+export const pricingSchema = z.discriminatedUnion('type', [
   percentOfCurrentRuleSchema,
   z.object({ type: z.literal('fixed'), prices: z.record(territorySchema, decimalSchema) }).strict(),
   z.object({ type: z.literal('free') }).strict(),
@@ -333,6 +341,7 @@ export class InvalidOfferSpecError extends Error {
 /** Rules a well-formed spec must also meet (kind, mode, pricing and eligibility must fit together) */
 function crossCheck(spec: OfferSpec): string[] {
   const problems: string[] = [];
+  if (isInAppOfferKind(spec.kind)) return [`${spec.kind} is an offer on an in-app purchase: list it under inAppOffers in a pricingkit.offerPlanSpec`];
   const apple = spec.kind.startsWith('apple.');
   const ref = spec.productRef;
   if (apple && !(ref.platform === 'apple' && ref.type === 'subscription')) problems.push(`${spec.kind} needs an Apple subscription productRef`);
@@ -463,4 +472,10 @@ export interface StoreOffer {
    * `prices` empty: their prices live per phase in here.
    */
   play?: PlayStoreOfferDetails;
+  /**
+   * Offers on in-app purchases (Play one-time product offers, App Store IAP
+   * offer codes): the offer as read. They keep `mode`/`duration` null; App
+   * Store offer code prices are also in `prices`.
+   */
+  inApp?: InAppStoreOfferDetails;
 }

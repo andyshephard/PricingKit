@@ -45,11 +45,12 @@ const OPTIONS: Record<CommandName, OptionSpec> = {
     'out-dir': { type: 'string' },
   },
   diff: { ...COMMON, plan: { type: 'string' }, 'workspace-plan': { type: 'string' } },
-  offers: { ...COMMON, ...APP, subscription: { type: 'string' }, 'base-plan': { type: 'string' }, kind: { type: 'string' } },
+  offers: { ...COMMON, ...APP, subscription: { type: 'string' }, 'in-app': { type: 'string' }, 'base-plan': { type: 'string' }, kind: { type: 'string' } },
   offer: {
     ...COMMON,
     ...APP,
     subscription: { type: 'string' },
+    'in-app': { type: 'string' },
     'base-plan': { type: 'string' },
     kind: { type: 'string' },
     offer: { type: 'string' },
@@ -273,7 +274,10 @@ PPP, the Big Mac or Netflix index, or plain conversion) or a pricingkit.offerPla
 spec, each offer with its own key; or, for a Google Play app, play.offer
 offers to create, change or activate on base plans, previewed per region with
 base price, offer price and discount, plus each offer's state, eligibility
-and tags before and after, and its phases). For an offer plan the output also
+and tags before and after, and its phases; and, under inAppOffers, offers on
+in-app purchases: App Store in-app purchase offer codes snapped to the
+product's price points, and Google Play one-time product offers sent as an
+exact amount off per region). For an offer plan the output also
 lists refused offers and the plan hash to pass to "pricingkit apply
 --confirm"; exit code 1 when an offer was refused (e.g. a Play spec that
 leaves out a tag the offer has, without play.allowTagRemoval). A Play region
@@ -316,7 +320,8 @@ Exit code 2 when the plan has ops or manual actions.
 Fixed prices can come from a pricingkit.prices CSV (see "pricingkit help
 export"): targets { "type": "fixed", "pricesFile": "prices.csv" } in a spec,
 or pricing { "type": "fixed", "pricesFile": "offers.csv" } in an offer plan
-spec. The rows naming that product (and offer) are used. The file is read like
+spec's offers (not its inAppOffers: give in-app offer prices inline). The rows
+naming that product (and offer) are used. The file is read like
 multipliersFile: relative to the spec, inside the working directory, a regular
 file, at most 5 MB; errors name the line and column, never a cell. The plan
 lists every row that wasn't planned exactly as written (snapped to another
@@ -355,6 +360,7 @@ ${SHARED_HELP}`,
   offers: `Usage:
   pricingkit offers --bundle-id <id> --subscription <subscription id> [--kind <kind>]
   pricingkit offers --package-name <name> --subscription <product id> [--base-plan <id>]
+  pricingkit offers --bundle-id <id> | --package-name <name> --in-app <product id>
 
 App Store: lists the subscription's introductory, promotional, offer code and
 win-back offers with each territory's price. --kind filters: apple.intro,
@@ -363,6 +369,11 @@ Google Play: lists the offers of one base plan (or, without --base-plan, of
 every base plan of the subscription) with their state, eligibility, tags and
 each phase's price per region. Anything Play returns that PricingKit can't
 read exactly is listed as a problem.
+--in-app lists the offers of an in-app purchase: an App Store in-app
+purchase's offer codes (looked up by product ID in this app; prices per
+territory, active or not; code values are never read), or a Google Play
+one-time product's offers (its first purchase option: state, tags, times and
+each region's discount).
 
 ${SHARED_HELP}`,
   offer: `Usage:
@@ -374,6 +385,8 @@ ${SHARED_HELP}`,
   pricingkit offer schedule --package-name <name> --subscription <product id> --base-plan <id>
                    --offer <offer id> [--start-time <ts>|none] [--end-time <ts>|none]
                    [--out <plan.json>] [--force]
+  pricingkit offer deactivate|activate|delete --bundle-id <id> | --package-name <name>
+                   --in-app <product id> --offer <offer key> [--out <plan.json>] [--force]
 
 Plans one lifecycle change of an existing offer and writes it as a plan file
 (default pricingkit-plan.json, never replaced without --force or --out). A dry
@@ -401,6 +414,13 @@ Google Play (--offer is the offer ID):
               past. Reversible (undo restores the earlier times), so no force
               flag. Whether Play accepts this on an active offer is not yet
               confirmed.
+In-app purchases (--in-app <product id>, --offer is the offer code name or the
+one-time product offer ID):
+  App Store in-app purchase offer codes: deactivate and activate only (the
+  API can't delete one).
+  Google Play one-time product offers: deactivate an active offer, activate a
+  draft or inactive one, delete a draft (--force-delete to apply); no
+  schedule (set times in an offer plan spec).
 
 Anything the store doesn't allow (e.g. deleting an active Play offer) is
 refused with the reason and no plan is written (OFFER_LIFECYCLE_REFUSED).

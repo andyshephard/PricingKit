@@ -3,6 +3,7 @@ import {
   describePlayPhase,
   describePlayRegionPrice,
   describePlayTargeting,
+  describePlayOneTimeRegionPrice,
   playOfferEnded,
   type AppleOfferKind,
   type ProductRef,
@@ -115,8 +116,79 @@ async function playOffersCommand(ctx: CommandContext, app: Extract<AppSelection,
   return { exitCode: EXIT_OK, json: result, text };
 }
 
+/** An offer on an in-app purchase: Play one-time product offer or App Store in-app purchase offer code */
+export function formatInAppOffer(offer: StoreOffer): string {
+  const o = offer.inApp?.offer;
+  const lines: string[] = [];
+  if (o?.kind === 'play.oneTimeOffer') {
+    lines.push(`${offer.kind}  ${offer.key}  ${o.state}  (purchase option ${offer.inApp?.purchaseOptionId ?? '?'})`);
+    lines.push(`  tags: ${o.tags.length ? o.tags.join(', ') : 'none'}`);
+    if (o.startTime) lines.push(`  starts: ${o.startTime}`);
+    if (o.endTime) lines.push(`  ends: ${o.endTime}`);
+    if (o.redemptionLimit !== undefined) lines.push(`  redemptions per customer: ${o.redemptionLimit}`);
+    const regions = [...new Set([...Object.keys(o.regions), ...Object.keys(offer.territoryProblems ?? {})])].sort();
+    if (regions.length > 0) {
+      lines.push(
+        table(
+          regions.map((r) => [
+            r,
+            o.regions[r] ? describePlayOneTimeRegionPrice(o.regions[r]) : '-',
+            offer.territoryProblems?.[r] ? `problem: ${offer.territoryProblems[r]}` : '',
+          ]),
+          '    '
+        )
+      );
+    }
+  } else {
+    lines.push(`${offer.kind}  ${offer.key}  ${o?.kind === 'apple.iapOfferCode' ? (o.active ? 'active' : 'inactive') : 'unknown state'}  (id ${offer.storeId})`);
+    if (o?.kind === 'apple.iapOfferCode') lines.push(`  customers: ${o.eligibilities.join(', ') || 'unknown'}`);
+    const territories = [...new Set([...Object.keys(offer.prices), ...Object.keys(offer.territoryProblems ?? {})])].sort();
+    if (territories.length > 0) {
+      lines.push(
+        table(
+          territories.map((t) => [t, offer.prices[t] ? money(offer.prices[t]) : '-', offer.territoryProblems?.[t] ? `problem: ${offer.territoryProblems[t]}` : '']),
+          '    '
+        )
+      );
+    }
+  }
+  for (const problem of offer.problems ?? []) lines.push(`  problem: ${problem}`);
+  return lines.join('\n');
+}
+
+/** pricingkit offers --in-app <product id>: the offers of a Play one-time product or App Store in-app purchase. Reads only. */
+async function inAppOffersCommand(ctx: CommandContext, app: AppSelection, productId: string): Promise<CommandResult> {
+  for (const flag of ['subscription', 'base-plan', 'kind']) {
+    if (ctx.flags[flag] !== undefined) throw new UsageError(`--${flag} doesn't go with --in-app`);
+  }
+  let product: ProductRef;
+  let offers: StoreOffer[];
+  if (app.platform === 'google') {
+    const adapter = await playAdapter(ctx, app.packageName);
+    const purchaseOptionId = await adapter.oneTimePurchaseOption({ platform: 'google', type: 'inapp', productId });
+    product = { platform: 'google', type: 'inapp', productId, purchaseOptionId };
+    offers = await adapter.fetchOffers(product);
+  } else {
+    const adapter = await appleAdapter(ctx, app.bundleId);
+    product = await adapter.findInAppPurchase(productId);
+    offers = await adapter.fetchOffers(product);
+  }
+  const result: OfferList = {
+    kind: OFFER_LIST_KIND,
+    schemaVersion: OFFER_LIST_SCHEMA_VERSION,
+    fetchedAt: ctx.now().toISOString(),
+    app: app.platform === 'google' ? { packageName: app.packageName } : { bundleId: app.bundleId },
+    product,
+    offers,
+  };
+  const text = offers.length === 0 ? 'No offers.' : [`${offers.length} offers`, ...offers.map(formatInAppOffer)].join('\n\n');
+  return { exitCode: EXIT_OK, json: result, text };
+}
+
 export async function offersCommand(ctx: CommandContext): Promise<CommandResult> {
   const app = appSelection(ctx.flags)!;
+  const inApp = stringFlag(ctx.flags, 'in-app');
+  if (inApp !== undefined) return inAppOffersCommand(ctx, app, inApp);
   if (app.platform === 'google') return playOffersCommand(ctx, app);
   if (ctx.flags['base-plan'] !== undefined) throw new UsageError('--base-plan is for Google Play only');
   const product = productFromFlags(app, ctx.flags);

@@ -146,7 +146,7 @@ async function planApp(loaded: LoadedWorkspaceApp, adapter: WorkspacePlanningVie
     out.prices = { changeSet, text, manual };
   }
   if (loaded.offers) {
-    const plan = await adapter.planOffers({ app: loaded.offers.app, offers: loaded.offers.offers, createdAt, ...(loaded.offers.description ? { description: loaded.offers.description } : {}) });
+    const plan = await adapter.planOffers({ app: loaded.offers.app, offers: loaded.offers.offers, ...(loaded.offers.inAppOffers ? { inAppOffers: loaded.offers.inAppOffers } : {}), createdAt, ...(loaded.offers.description ? { description: loaded.offers.description } : {}) });
     if (plan.hash !== changeSetHash(plan.changeSet)) throw new CliError('Internal error: plan hash mismatch');
     const csv = csvImportOutcomes(offerImports, plan.changeSet, await offerImportStates(offerImports, readOnly(adapter)));
     out.csv.push(...csv);

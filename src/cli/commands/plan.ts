@@ -28,6 +28,8 @@ import {
   describePlayOfferWindow,
   describePlayRegionPrice,
   type OfferPlanEntry,
+  type InAppOfferPlanEntry,
+  inAppOfferKindLabel,
   type ProductRef,
   checkFreshness,
   DEFAULT_MAX_AGE_DAYS,
@@ -377,7 +379,7 @@ function specKind(text: string): unknown {
 
 /** The read side of offer planning only: no way to reach applyOffer */
 export interface OfferPlanner {
-  planOffers(input: { app: OfferPlanSpec['app']; offers: OfferPlanSpec['offers']; createdAt?: string; description?: string }): Promise<OfferPlan>;
+  planOffers(input: { app: OfferPlanSpec['app']; offers: OfferPlanSpec['offers']; inAppOffers?: OfferPlanSpec['inAppOffers']; createdAt?: string; description?: string }): Promise<OfferPlan>;
 }
 
 function productLabel(product: ProductRef): string {
@@ -434,6 +436,42 @@ export function formatPlayOfferPreview(entry: OfferPlanEntry, now: Date = new Da
   return lines;
 }
 
+const IN_APP_ACTIONS: Record<InAppOfferPlanEntry['action'], string> = { create: 'create', update: 'change', activate: 'activate', none: 'no change', refused: 'refused' };
+
+/** An in-app purchase offer's preview: per territory, price, target, offer price and (Play) the amount off sent */
+export function formatInAppOfferPreview(entry: InAppOfferPlanEntry): string[] {
+  const product = entry.product.platform === 'apple' ? (entry.product.productId ?? entry.product.id) : entry.product.productId;
+  const lines = ['', `${inAppOfferKindLabel(entry.kind)} ${entry.key} on ${product}: ${IN_APP_ACTIONS[entry.action]}${entry.opId ? ` (${entry.opId})` : ''}`];
+  if (entry.after) {
+    if (entry.after.kind === 'play.oneTimeOffer') {
+      const a = entry.after;
+      lines.push(`  State: ${entry.before?.kind === 'play.oneTimeOffer' && entry.before.state !== a.state ? `${entry.before.state} -> ${a.state}` : a.state}`);
+      lines.push(`  Tags: ${a.tags.length ? a.tags.join(', ') : 'none'}`);
+      if (a.startTime || a.endTime) lines.push(`  Window: ${a.startTime ?? 'now'} to ${a.endTime ?? 'no end'}`);
+      if (a.redemptionLimit !== undefined) lines.push(`  Redemptions per customer: ${a.redemptionLimit}`);
+    } else {
+      lines.push(`  Customers: ${entry.after.eligibilities.join(', ')}`, `  Active: ${entry.after.active ? 'yes' : 'no'}`);
+    }
+  }
+  if (entry.rows.length > 0) {
+    const play = entry.kind === 'play.oneTimeOffer';
+    lines.push(
+      table([
+        ['Territory', 'Price', 'Target', 'Offer price', ...(play ? ['Amount off'] : []), 'Notes'],
+        ...entry.rows.map((r) => [
+          r.territory,
+          r.currentPrice ? `${r.currentPrice} ${r.currency}` : '-',
+          r.target ? `${r.target} ${r.currency}` : '-',
+          r.offerPrice ? `${r.offerPrice} ${r.currency}` : '-',
+          ...(play ? [r.discount ? `${r.discount} ${r.currency}` : '-'] : []),
+          r.flags.join(', '),
+        ]),
+      ])
+    );
+  }
+  return lines;
+}
+
 export function formatOfferPlan(plan: OfferPlan): string {
   const lines = [formatPlanSummary(summarizeChangeSet(plan.changeSet))];
   for (const entry of plan.entries) {
@@ -441,6 +479,12 @@ export function formatOfferPlan(plan: OfferPlan): string {
     const where = `${productLabel(entry.product)} ${entry.kind} ${entry.key}`;
     if (entry.action === 'none') lines.push('', `${where}: already matches its spec`);
     for (const r of entry.refusals) lines.push('', `${where}: refused (${r.code}): ${r.message}`);
+  }
+  for (const entry of plan.inAppEntries ?? []) {
+    lines.push(...formatInAppOfferPreview(entry));
+    if (entry.action === 'none') lines.push('  Already matches its spec.');
+    for (const r of entry.refusals) lines.push(`  Refused (${r.code}): ${r.message}`);
+    for (const w of entry.warnings) lines.push(`  - ${w}`);
   }
   return lines.join('\n');
 }
@@ -460,16 +504,16 @@ async function planOffersCommand(ctx: CommandContext, rawSpecText: string, out: 
   }
   const adapter = 'bundleId' in spec.app ? await appleAdapter(ctx, spec.app.bundleId) : await playAdapter(ctx, spec.app.packageName);
   const planner: OfferPlanner = { planOffers: (input) => adapter.planOffers(input) };
-  const offerPlan = await planner.planOffers({ app: spec.app, offers: spec.offers, createdAt: ctx.now().toISOString(), ...(spec.description ? { description: spec.description } : {}) });
+  const offerPlan = await planner.planOffers({ app: spec.app, offers: spec.offers, ...(spec.inAppOffers ? { inAppOffers: spec.inAppOffers } : {}), createdAt: ctx.now().toISOString(), ...(spec.description ? { description: spec.description } : {}) });
   if (offerPlan.hash !== changeSetHash(offerPlan.changeSet)) throw new CliError('Internal error: plan hash mismatch');
   const csvOutcomes = csvImportOutcomes(imports, offerPlan.changeSet, await offerImportStates(imports, readOnly(adapter)));
   const plan = { ...offerPlan, changeSet: withCsvWarnings(offerPlan.changeSet, csvOutcomes) };
   const written = await writeOutputFile(ctx, out, serializeChangeSet(plan.changeSet));
-  const refused = plan.entries.filter((e) => e.action === 'refused').length;
+  const refused = [...plan.entries, ...(plan.inAppEntries ?? [])].filter((e) => e.action === 'refused').length;
   const text = [formatOfferPlan(plan), ...formatCsvOutcomes(csvOutcomes), '', `Plan written to ${written}`, 'Dry run: nothing was changed in the store.'].join('\n');
   return {
     exitCode: refused > 0 ? EXIT_ERROR : plan.changeSet.ops.length > 0 ? EXIT_CHANGES : EXIT_OK,
-    json: { changeSet: plan.changeSet, hash: plan.hash, entries: plan.entries },
+    json: { changeSet: plan.changeSet, hash: plan.hash, entries: plan.entries, ...(plan.inAppEntries ? { inAppEntries: plan.inAppEntries } : {}) },
     text,
   };
 }
