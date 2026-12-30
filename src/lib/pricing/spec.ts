@@ -86,6 +86,7 @@ import { fillMissingMultipliers } from './multipliers';
 import type { TargetMeasure } from './adapter';
 import { DEFAULT_PPP_MAX_AGE_YEARS, pppStalenessAdjustment, REFERENCE_DATA, REFERENCE_DATA_IDS, type ReferenceDataId } from './freshness';
 import { getPricingIndexEntry } from './indexes/ppp';
+import { HOUSEHOLD_PPP_INDEX } from './indexes/ppp-household';
 import { isLongerThanAYear } from './price-increase';
 import {
   convertAmount,
@@ -121,8 +122,12 @@ export type SpecTargets =
   /** One base price spread to each territory by a pricing strategy (strategies.ts) */
   | StrategyTargets;
 
-/** Strategies a spec can name: the price-parity indexes, plain conversion, and "custom" (a per-territory multiplier table) */
-export const SPEC_STRATEGIES = ['ppp', 'bigmac', 'netflix', 'direct', 'custom'] as const;
+/**
+ * Strategies a spec can name: the price-parity indexes (ppp = GDP PPP,
+ * ppp-household = household consumption PPP), plain conversion, and "custom"
+ * (a per-territory multiplier table)
+ */
+export const SPEC_STRATEGIES = ['ppp', 'ppp-household', 'bigmac', 'netflix', 'direct', 'custom'] as const;
 export type SpecStrategy = (typeof SPEC_STRATEGIES)[number];
 /** Rounding before snapping (rounding.ts); "nearest-tier" needs a tier ladder, which snapping to store prices replaces */
 export const SPEC_ROUNDINGS = ['none', 'nearest-99', 'round-up'] as const;
@@ -258,7 +263,9 @@ const targetsSchema = z.discriminatedUnion('type', [
       } else if (t.multipliers) {
         ctx.addIssue({ code: 'custom', message: 'multipliers go with the custom strategy only', path: ['multipliers'] });
       }
-      if (t.pppStaleness && t.strategy !== 'ppp' && t.strategy !== 'custom') ctx.addIssue({ code: 'custom', message: 'pppStaleness goes with the ppp strategy, or custom (for the territories it fills from PPP)', path: ['pppStaleness'] });
+      if (t.pppStaleness && t.strategy !== 'ppp' && t.strategy !== 'ppp-household' && t.strategy !== 'custom') {
+        ctx.addIssue({ code: 'custom', message: 'pppStaleness goes with the ppp and ppp-household strategies, or custom (for the territories it fills from PPP)', path: ['pppStaleness'] });
+      }
       if (t.exchangeRatesAsOf && !t.exchangeRates) ctx.addIssue({ code: 'custom', message: 'exchangeRatesAsOf goes with exchangeRates', path: ['exchangeRatesAsOf'] });
     }),
   z
@@ -615,7 +622,14 @@ function strategyTargets(
   const warnings: Array<{ territory: string; message: string }> = [];
 
   // PPP data older than the policy allows: used with a warning (cap) or inflated by relative CPI
-  const ppp = t.strategy === 'ppp' ? pppAdjustments(t, now) : undefined;
+  // ppp: the static index's one data year; ppp-household: each territory's own figure year
+  const household = t.strategy === 'ppp-household';
+  const ppp =
+    t.strategy === 'ppp'
+      ? pppAdjustments(t, now)
+      : household
+        ? pppAdjustments(t, now, (territory) => (Object.hasOwn(HOUSEHOLD_PPP_INDEX, territory) ? HOUSEHOLD_PPP_INDEX[territory].year : undefined))
+        : undefined;
   const baseMultiplier = custom ? decimalToNumber(custom[t.base.territory] ?? '1') : 1;
   // Territories the custom table leaves out are priced from their PPP multiplier (static index), never skipped.
   // The spec's PPP staleness policy applies to them as to the ppp strategy: inflate by relative CPI, and data
@@ -665,8 +679,13 @@ function strategyTargets(
       } else if (adjustment.stale) {
         const entry = getPricingIndexEntry(territory);
         // Used as it is (no clamp): calculateRegionalPrice warns when it looks suspect
-        const multiplier = entry.pppMultiplier * adjustment.factorRatio;
-        dynamicPPP = { [territory]: { pppMultiplier: multiplier, source: 'static' } };
+        if (household) {
+          const multiplier = HOUSEHOLD_PPP_INDEX[territory].pppMultiplier * adjustment.factorRatio;
+          dynamicPPP = { [territory]: { pppMultiplier: entry.pppMultiplier, source: 'static', household: { pppMultiplier: multiplier, source: 'static' } } };
+        } else {
+          const multiplier = entry.pppMultiplier * adjustment.factorRatio;
+          dynamicPPP = { [territory]: { pppMultiplier: multiplier, source: 'static' } };
+        }
         warnings.push({ territory, message: adjustment.note });
       }
     }
@@ -692,14 +711,18 @@ function strategyTargets(
   };
 }
 
-/** Per territory: may the static PPP data be used (and scaled by how much) under the spec's staleness policy? */
-function pppAdjustments(t: StrategyTargets, now: Date) {
-  const dataYear = REFERENCE_DATA.ppp.dataYear!;
+/**
+ * Per territory: may the static PPP data be used (and scaled by how much)
+ * under the spec's staleness policy? `dataYearOf` gives a territory's figure
+ * year (default: the GDP index's one year); a territory without one (no
+ * figure: priced with the default multiplier, with a warning) is fresh.
+ */
+function pppAdjustments(t: StrategyTargets, now: Date, dataYearOf: (territory: string) => number | undefined = () => REFERENCE_DATA.ppp.dataYear!) {
   const policy = { mode: t.pppStaleness?.mode ?? 'cap', maxAgeYears: t.pppStaleness?.maxAgeYears ?? DEFAULT_PPP_MAX_AGE_YEARS };
   const cpi = t.pppStaleness?.cpi ?? {};
   const baseCpi = cpi[t.base.territory];
   return (territory: string) =>
-    pppStalenessAdjustment(dataYear, now.getUTCFullYear(), policy, {
+    pppStalenessAdjustment(dataYearOf(territory) ?? now.getUTCFullYear(), now.getUTCFullYear(), policy, {
       ...(cpi[territory] ? { cpiRatio: decimalToNumber(cpi[territory]) } : {}),
       ...(baseCpi ? { baseCpiRatio: decimalToNumber(baseCpi) } : {}),
     });

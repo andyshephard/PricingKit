@@ -3,6 +3,7 @@
 import type { Money } from '../google-play/types';
 import { GOOGLE_PLAY_REGIONS, parseMoney } from '../google-play/types';
 import { DEFAULT_PRICING_INDEX_ENTRY, getPricingIndexEntry, LOCAL_CURRENCIES, PRICING_INDEX } from './indexes/ppp';
+import { DEFAULT_HOUSEHOLD_PPP_MULTIPLIER, getHouseholdPppMultiplier, hasHouseholdPppEntry } from './indexes/ppp-household';
 import { getBigMacMultiplier } from './indexes/big-mac';
 import { getNetflixMultiplier } from './indexes/netflix';
 import { FALLBACK_EXCHANGE_RATES } from './indexes/exchange-rates';
@@ -20,7 +21,7 @@ export {
   type RoundingTier,
 } from './rounding';
 
-export type PricingStrategy = 'direct' | 'ppp' | 'bigmac' | 'netflix' | 'custom';
+export type PricingStrategy = 'direct' | 'ppp' | 'ppp-household' | 'bigmac' | 'netflix' | 'custom';
 
 // Dynamic exchange rates from API (passed to calculation functions)
 export interface DynamicExchangeRates {
@@ -205,13 +206,13 @@ function isUsableRate(rate: number | undefined): rate is number {
  */
 export const SUSPECT_MULTIPLIER_RANGE = { min: 0.1, max: 2.0 } as const;
 
-const INDEX_LABELS = { ppp: 'PPP', bigmac: 'Big Mac index', netflix: 'Netflix index' } as const;
+const INDEX_LABELS = { ppp: 'PPP', 'ppp-household': 'Household consumption PPP', bigmac: 'Big Mac index', netflix: 'Netflix index' } as const;
 
 function suspectFigureWarning(regionCode: string, index: keyof typeof INDEX_LABELS, usRelative: number): string | undefined {
   const { min, max } = SUSPECT_MULTIPLIER_RANGE;
   if (Number.isFinite(usRelative) && usRelative >= min && usRelative <= max) return undefined;
   const why =
-    index === 'ppp'
+    index === 'ppp' || index === 'ppp-household'
       ? 'the figure may be off, for example if the currency moved a lot since the PPP data year'
       : 'the figure may be off, for example if the currency moved a lot since the index was taken';
   return `${regionCode}: ${INDEX_LABELS[index]} figure ${formatFigure(usRelative)}x the US level is outside ${min.toFixed(1)} to ${max.toFixed(1)}; ${why}. The price was not adjusted.`;
@@ -280,7 +281,81 @@ export interface DynamicPPPData {
     pppYear?: number;
     /** The factor was older than the staleness policy allows: used as it is (with a warning), or inflated by CPI */
     pppStale?: boolean;
+    /**
+     * Household final consumption PPP (World Bank PA.NUS.PRVT.PP, else the
+     * static HOUSEHOLD_PPP_INDEX), for the ppp-household strategy. The same
+     * fields as the GDP measure above; absent = the static index here.
+     */
+    household?: PppMeasureData;
   };
+}
+
+/** One PPP measure for a region, as /api/ppp reports it */
+export interface PppMeasureData {
+  /** Price level relative to the US: PPP factor / market rate (or the static index figure) */
+  pppMultiplier: number;
+  /** Live PPP conversion factor, national currency per international $ */
+  pppConversionFactor?: number;
+  /** The market rate /api/ppp divided the factor by (same snapshot) */
+  marketExchangeRate?: number;
+  source: 'imf-weo' | 'world-bank' | 'static';
+  /** Data year of the figure */
+  pppYear?: number;
+  /** Older than the staleness policy allows: used as it is (with a warning), or inflated by CPI */
+  pppStale?: boolean;
+}
+
+/**
+ * A region's PPP multiplier relative to the base region, for one PPP
+ * measure. With a live conversion factor: factor / market rate of the
+ * region's local currency (the /api/ppp snapshot rate, else the rates
+ * passed in), over the base region's same ratio. Without one, or without a
+ * local rate: the measure's static figures. Index figures are used as they
+ * are (PRI-26); a region with no figure at all gets the default multiplier
+ * and a warning, never a skip.
+ */
+function pppMeasurePrice(input: {
+  regionCode: string;
+  alpha2Code: string;
+  alpha2BaseRegion: string;
+  region: Omit<PppMeasureData, 'source'> & { source?: PppMeasureData['source'] } | undefined;
+  base: Omit<PppMeasureData, 'source'> & { source?: PppMeasureData['source'] } | undefined;
+  staticMultiplier: number;
+  baseStaticMultiplier: number;
+  hasStaticEntry: boolean;
+  defaultMultiplier: number;
+  label: string;
+  dynamicExchangeRates: DynamicExchangeRates | undefined;
+}): { multiplier: number; source: NonNullable<CalculatedPrice['multiplierSource']>; usRelativeFigure: number; warnings: string[] } {
+  const { regionCode, region, base } = input;
+  const warnings: string[] = [];
+  const pppMultiplier = region?.pppMultiplier ?? input.staticMultiplier;
+  const basePppMultiplier = base?.pppMultiplier ?? input.baseStaticMultiplier;
+  const factor = region?.pppConversionFactor;
+  // The PPP factor is in the region's local currency (LOCAL_CURRENCIES; /api/ppp has already
+  // divided figures in another currency). Prefer the snapshot rate /api/ppp paired with it.
+  const localRate = region?.marketExchangeRate ?? getExchangeRate(getLocalCurrencyForRegion(input.alpha2Code), input.dynamicExchangeRates);
+  let result: { multiplier: number; source: NonNullable<CalculatedPrice['multiplierSource']>; usRelativeFigure: number };
+  if (factor !== undefined && localRate !== undefined) {
+    const baseLocalRate = base?.marketExchangeRate ?? getExchangeRate(getLocalCurrencyForRegion(input.alpha2BaseRegion), input.dynamicExchangeRates);
+    const baseFactor = base?.pppConversionFactor;
+    const baseReal = baseLocalRate && baseFactor ? baseFactor / baseLocalRate : basePppMultiplier;
+    // The PPP price in the local currency, converted to USD at the market rate
+    const raw = factor / localRate;
+    result = { multiplier: raw / baseReal, source: region?.source ?? 'world-bank', usRelativeFigure: raw };
+  } else {
+    // No live factor (or no rate to convert it out of the local currency): the static figures
+    result = { multiplier: pppMultiplier / basePppMultiplier, source: 'static', usRelativeFigure: pppMultiplier };
+    if (factor === undefined && region === undefined && !input.hasStaticEntry) {
+      warnings.push(`${regionCode}: no ${input.label === 'PPP' ? 'PPP' : input.label.charAt(0).toLowerCase() + input.label.slice(1)} figure in the built-in index; the default multiplier ${input.defaultMultiplier} was used. Check this price.`);
+    }
+  }
+  if (region?.pppStale) {
+    warnings.push(
+      `${regionCode}: ${input.label} data${region.pppYear !== undefined ? ` from ${region.pppYear}` : ''} is older than the staleness limit; the price may be off if prices or the currency moved since.`
+    );
+  }
+  return { ...result, warnings };
 }
 
 // Calculate regional price based on strategy
@@ -350,13 +425,10 @@ export function calculateRegionalPrice(
   // Use dynamic PPP data if available (try both original and alpha-2 codes), otherwise fall back to static
   const dynamicEntry = dynamicPPPData?.[regionCode] ?? dynamicPPPData?.[alpha2Code];
   const staticEntry = getPricingIndexEntry(alpha2Code);
-  const pppConversionFactor = dynamicEntry?.pppConversionFactor;
-  const pppMultiplier = dynamicEntry?.pppMultiplier ?? staticEntry.pppMultiplier;
 
   // Get base region PPP data for relative normalization
   const baseDynamicEntry = dynamicPPPData?.[baseRegion] ?? dynamicPPPData?.[alpha2BaseRegion];
   const baseStaticEntry = getPricingIndexEntry(alpha2BaseRegion);
-  const basePppMultiplier = baseDynamicEntry?.pppMultiplier ?? baseStaticEntry.pppMultiplier;
 
   let calculatedPrice: number;
   let effectiveMultiplier: number = 1.0;
@@ -379,84 +451,31 @@ export function calculateRegionalPrice(
       multiplierSource = 'direct';
       break;
     case 'ppp':
-      // PPP strategy: adjust prices based on purchasing power parity
-      //
-      // The World Bank PPP conversion factor is in LOCAL CURRENCY units per international $.
-      // For example, Ukraine PPP factor ~9.34 means 9.34 UAH = 1 international $.
-      //
-      // If billing currency matches local currency:
-      //   price = baseUsdPrice × pppFactor
-      //
-      // If billing currency differs (e.g., Apple bills Ukraine in USD, not UAH):
-      //   1. Calculate PPP price in local currency: baseUsdPrice × pppFactor = price in UAH
-      //   2. Convert to billing currency: price in UAH / localExchangeRate = price in USD
-      //   Formula: price = baseUsdPrice × pppFactor / localExchangeRate × billingExchangeRate
-      
-      // Get the World Bank's expected local currency for this region. Prefer the
-      // snapshot rate from /api/ppp (paired with the PPP factor) so the multiplier's
-      // numerator and denominator come from one API call; fall back to live OER.
-      const localCurrency = getLocalCurrencyForRegion(alpha2Code);
-      const localExchangeRate = dynamicEntry?.marketExchangeRate
-        ?? getExchangeRate(localCurrency, dynamicExchangeRates);
-      const hasLocalExchangeRate = localExchangeRate !== undefined;
-
-      if (pppConversionFactor !== undefined) {
-        // If we have dynamic PPP data, we use the real multiplier (PPP_Factor / Market_Rate)
-        // BUT we must normalize it relative to the base region's multiplier
-        const baseLocalCurrency = getLocalCurrencyForRegion(alpha2BaseRegion);
-        const baseLocalExchangeRate = baseDynamicEntry?.marketExchangeRate
-          ?? getExchangeRate(baseLocalCurrency, dynamicExchangeRates);
-        const basePppConversionFactor = baseDynamicEntry?.pppConversionFactor;
-
-        let baseRealMultiplier = basePppMultiplier;
-        if (baseLocalExchangeRate && basePppConversionFactor) {
-          baseRealMultiplier = basePppConversionFactor / baseLocalExchangeRate;
-        }
-
-        if (currencyCode === localCurrency && hasLocalExchangeRate) {
-          // Billing currency matches local currency. Use the snapshot rate for the
-          // multiplier denominator; keep the live OER rate for the final output
-          // conversion so the displayed price tracks today's market.
-          const rawRealMultiplier = pppConversionFactor / localExchangeRate;
-          effectiveMultiplier = rawRealMultiplier / baseRealMultiplier;
-          calculatedPrice = baseUsdPrice * effectiveMultiplier * exchangeRate;
-          multiplierSource = dynamicEntry?.source ?? 'world-bank';
-          usRelativeFigure = rawRealMultiplier;
-        } else {
-          // Billing currency differs from local currency
-          if (!hasLocalExchangeRate) {
-            // Can't convert the PPP factor out of the local currency: use the static index
-            effectiveMultiplier = pppMultiplier / basePppMultiplier;
-            calculatedPrice = baseUsdPrice * effectiveMultiplier * exchangeRate;
-            multiplierSource = 'static';
-            usRelativeFigure = pppMultiplier;
-          } else {
-            // The PPP price in the local currency, converted to USD at the market rate
-            const rawRealMultiplier = pppConversionFactor / localExchangeRate;
-            effectiveMultiplier = rawRealMultiplier / baseRealMultiplier;
-            calculatedPrice = baseUsdPrice * effectiveMultiplier * exchangeRate;
-            multiplierSource = dynamicEntry?.source ?? 'world-bank';
-            usRelativeFigure = rawRealMultiplier;
-          }
-        }
-      } else {
-        // No PPP conversion factor available - use static multiplier normalized to base region
-        effectiveMultiplier = pppMultiplier / basePppMultiplier;
-        calculatedPrice = baseUsdPrice * effectiveMultiplier * exchangeRate;
-        multiplierSource = 'static';
-        usRelativeFigure = pppMultiplier;
-        if (dynamicEntry === undefined && !Object.hasOwn(PRICING_INDEX, alpha2Code)) {
-          figureWarnings.push(
-            `${regionCode}: no PPP figure in the built-in index; the default multiplier ${DEFAULT_PRICING_INDEX_ENTRY.pppMultiplier} was used. Check this price.`
-          );
-        }
-      }
-      if (dynamicEntry?.pppStale) {
-        figureWarnings.push(
-          `${regionCode}: PPP data${dynamicEntry.pppYear !== undefined ? ` from ${dynamicEntry.pppYear}` : ''} is older than the staleness limit; the price may be off if prices or the currency moved since.`
-        );
-      }
+    case 'ppp-household': {
+      // PPP strategies: adjust prices by purchasing power parity, GDP PPP
+      // (ppp: IMF WEO, else World Bank PA.NUS.PPP) or household consumption PPP
+      // (ppp-household: World Bank PA.NUS.PRVT.PP). See pppMeasurePrice.
+      const household = strategy === 'ppp-household';
+      const measure = pppMeasurePrice({
+        regionCode,
+        alpha2Code,
+        alpha2BaseRegion,
+        region: household ? dynamicEntry?.household : dynamicEntry,
+        base: household ? baseDynamicEntry?.household : baseDynamicEntry,
+        staticMultiplier: household ? getHouseholdPppMultiplier(alpha2Code) : staticEntry.pppMultiplier,
+        baseStaticMultiplier: household ? getHouseholdPppMultiplier(alpha2BaseRegion) : baseStaticEntry.pppMultiplier,
+        hasStaticEntry: household ? hasHouseholdPppEntry(alpha2Code) : Object.hasOwn(PRICING_INDEX, alpha2Code),
+        defaultMultiplier: household ? DEFAULT_HOUSEHOLD_PPP_MULTIPLIER : DEFAULT_PRICING_INDEX_ENTRY.pppMultiplier,
+        label: INDEX_LABELS[strategy],
+        dynamicExchangeRates,
+      });
+      effectiveMultiplier = measure.multiplier;
+      calculatedPrice = baseUsdPrice * effectiveMultiplier * exchangeRate;
+      multiplierSource = measure.source;
+      usRelativeFigure = measure.usRelativeFigure;
+      figureWarnings.push(...measure.warnings);
       break;
+    }
     case 'bigmac':
       // Big Mac Index strategy: use multiplier normalized to base region
       effectiveMultiplier = bigMacMultiplier / baseBigMacMultiplier;
@@ -500,7 +519,7 @@ export function calculateRegionalPrice(
   const baseRateWarning = baseCurrency === currencyCode ? undefined : rateWarning(regionCode, baseCurrency, baseRate!, rateOptions);
   if (baseRateWarning) warnings.push(baseRateWarning);
   warnings.push(...figureWarnings);
-  if (usRelativeFigure !== undefined && (strategy === 'ppp' || strategy === 'bigmac' || strategy === 'netflix')) {
+  if (usRelativeFigure !== undefined && (strategy === 'ppp' || strategy === 'ppp-household' || strategy === 'bigmac' || strategy === 'netflix')) {
     const suspect = suspectFigureWarning(regionCode, strategy, usRelativeFigure);
     if (suspect) warnings.push(suspect);
   }

@@ -30,22 +30,49 @@ export const WORLD_BANK_FIGURE_CURRENCY: Readonly<Record<string, string | null>>
 };
 
 /**
+ * The same for the household consumption figure (PA.NUS.PRVT.PP, the
+ * ppp-household strategy), which is not always in the GDP figure's currency.
+ * Checked against the World Bank API on 2026-12-30 (most recent values with
+ * PA.NUS.ATLS for the same year):
+ * - LR: US dollars (2025: 0.533; ATLS 1), as the GDP figure.
+ * - SO: US dollars (2021: 0.399; ATLS 1), unlike the GDP figure: convertible.
+ * - SL: new leones (2025: 6.93; ATLS 22.66).
+ * - BG: euros (2025: 0.415; ATLS 0.887).
+ * - ZW: the latest figure is 2021 (0.029; ATLS 0.045), in units no rate
+ *   today matches (neither ZWL nor ZiG): no rate, the static entry (which
+ *   is that same 2021 ratio) is used.
+ * - VE: no figure; listed so a new one isn't divided by today's VES rate.
+ * Every other region's figure is in its LOCAL_CURRENCIES currency.
+ */
+export const WORLD_BANK_HOUSEHOLD_FIGURE_CURRENCY: Readonly<Record<string, string | null>> = {
+  LR: 'USD',
+  SO: 'USD',
+  SL: 'SLE',
+  BG: 'EUR',
+  ZW: null,
+  VE: null,
+};
+
+/**
  * World Bank factors and years as a live PPP set: each region with a year,
- * its figure currency from WORLD_BANK_FIGURE_CURRENCY, unusable ones left out.
+ * its figure currency from `figureCurrency` (WORLD_BANK_FIGURE_CURRENCY for
+ * GDP PPP, WORLD_BANK_HOUSEHOLD_FIGURE_CURRENCY for household PPP), unusable
+ * ones (`null`) left out.
  */
 export function worldBankLiveFigures(
   factors: Record<string, number>,
-  years: Record<string, number>
+  years: Record<string, number>,
+  figureCurrency: Readonly<Record<string, string | null>> = WORLD_BANK_FIGURE_CURRENCY
 ): LivePppSet['figures'] {
   const figures: LivePppSet['figures'] = {};
   for (const [region, factor] of Object.entries(factors)) {
     const year = Object.hasOwn(years, region) ? years[region] : undefined;
     if (year === undefined) continue;
-    if (!Object.hasOwn(WORLD_BANK_FIGURE_CURRENCY, region)) {
+    if (!Object.hasOwn(figureCurrency, region)) {
       figures[region] = { factor, year };
       continue;
     }
-    const currency = WORLD_BANK_FIGURE_CURRENCY[region];
+    const currency = figureCurrency[region];
     if (currency !== null) figures[region] = { factor, year, currency };
   }
   return figures;

@@ -74,6 +74,7 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
   const strategyWarnings: Array<{ product: ProductRef; territory: string; message: string }> = [];
   const filledWarnings: string[] = [];
   const pppPastLimitByProduct: string[] = [];
+  const householdPastLimitByProduct: string[] = [];
   const states: ProductPriceState[] = [];
   const noteInputs: PriceNoteProductInput[] = [];
   const now = new Date(createdAt);
@@ -91,7 +92,11 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
       if (storeRates) result = specTargets(entry, state, { now, storeRates });
     }
     const { targets: raw, skipped, warnings, filled, pppPastLimit, referenceData } = result;
-    if (pppPastLimit) pppPastLimitByProduct.push(`${productKey(entry.product)} ${pppPastLimit.join(', ')}`);
+    if (pppPastLimit) {
+      // ppp-household reads its own index: mark that entry, not the GDP one
+      const list = entry.targets.type === 'strategy' && entry.targets.strategy === 'ppp-household' ? householdPastLimitByProduct : pppPastLimitByProduct;
+      list.push(`${productKey(entry.product)} ${pppPastLimit.join(', ')}`);
+    }
     unresolvedSkips.push(...skipped);
     for (const id of referenceData ?? []) conversionData.add(id);
     for (const w of warnings ?? []) strategyWarnings.push({ product: entry.product, ...w });
@@ -215,7 +220,7 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
     ...(filledWarnings.length > 0 ? (['ppp'] as const) : []),
     ...(conversionData.has('fallbackExchangeRates') ? (['fallbackExchangeRates'] as const) : []),
   ];
-  const dataFreshness = markPppPastLimit(specFreshness(spec, states, now, extraData, conversionData.has('exchangeRates')), pppPastLimitByProduct);
+  const dataFreshness = markPppPastLimit(specFreshness(spec, states, now, extraData, conversionData.has('exchangeRates')), pppPastLimitByProduct, householdPastLimitByProduct);
   for (const f of dataFreshness) if (f.stale) warnings.push({ opId: '-', message: `Reference data: ${f.message}` });
   return {
     changeSet: {
@@ -269,12 +274,18 @@ export function specFreshness(
 /**
  * Territories priced with PPP data older than the spec's staleness policy allows (never skipped, board
  * decision PRI-211) make the PPP index entry stale even when it is within its maxAgeDays, so the plan
- * warns and freshness.refuseStale refuses it.
+ * warns and freshness.refuseStale refuses it: `pastLimit` the GDP index (ppp, custom fills),
+ * `householdPastLimit` the household consumption index (ppp-household).
  */
-export function markPppPastLimit(entries: FreshnessEntry[], pastLimit: string[]): FreshnessEntry[] {
-  if (pastLimit.length === 0) return entries;
-  const note = `used past the PPP staleness limit (pppStaleness) for ${pastLimit.join('; ')}`;
-  return entries.map((e) => (e.id === 'ppp' ? { ...e, stale: true, message: `${e.message}; ${note}` } : e));
+export function markPppPastLimit(entries: FreshnessEntry[], pastLimit: string[], householdPastLimit: string[] = []): FreshnessEntry[] {
+  const mark = (list: string[]) => `used past the PPP staleness limit (pppStaleness) for ${list.join('; ')}`;
+  return entries.map((e) =>
+    e.id === 'ppp' && pastLimit.length > 0
+      ? { ...e, stale: true, message: `${e.message}; ${mark(pastLimit)}` }
+      : e.id === 'pppHousehold' && householdPastLimit.length > 0
+        ? { ...e, stale: true, message: `${e.message}; ${mark(householdPastLimit)}` }
+        : e
+  );
 }
 
 /** Planning stops here, before any file is written, when the spec's guards say so */

@@ -12,6 +12,7 @@ import type { FreshnessEntry, ReferenceDataId } from '@/lib/pricing';
 const SHORT: Record<ReferenceDataId, string> = {
   ppp: 'PPP',
   pppImf: 'PPP (IMF)',
+  pppHousehold: 'Household PPP',
   bigmac: 'Big Mac',
   netflix: 'Netflix',
   fallbackExchangeRates: 'FX (fallback)',
@@ -23,7 +24,8 @@ const SHORT: Record<ReferenceDataId, string> = {
 
 /** The data sets a strategy uses (exchange rates always; Apple tiers in Apple previews; PPP when a custom table is filled from it) */
 export function referenceDataFor(strategy: string, options: { appleTiers?: boolean; pppFills?: boolean } = {}): ReferenceDataId[] {
-  const index: ReferenceDataId[] = strategy === 'ppp' || (strategy === 'custom' && options.pppFills) ? ['pppImf', 'ppp'] : strategy === 'bigmac' ? ['bigmac'] : strategy === 'netflix' ? ['netflix'] : [];
+  const index: ReferenceDataId[] =
+    strategy === 'ppp' || (strategy === 'custom' && options.pppFills) ? ['pppImf', 'ppp'] : strategy === 'ppp-household' ? ['pppHousehold'] : strategy === 'bigmac' ? ['bigmac'] : strategy === 'netflix' ? ['netflix'] : [];
   return [...index, 'exchangeRates', 'fallbackExchangeRates', ...(options.appleTiers ? (['appleTiers'] as const) : [])];
 }
 
@@ -49,7 +51,7 @@ export function ReferenceDataBadges({ entries, only }: { entries?: FreshnessEntr
                 variant={e.stale ? 'outline' : 'secondary'}
                 className={e.stale ? 'cursor-help border-warn-border bg-warn text-warn-foreground' : 'cursor-help'}
               >
-                {SHORT[e.id]} {e.asOf ? e.asOf.slice(0, e.id === 'ppp' ? 4 : 10) : ''} · {age(e.ageDays)}
+                {SHORT[e.id]} {e.asOf ? e.asOf.slice(0, e.id === 'ppp' || e.id === 'pppHousehold' ? 4 : 10) : ''} · {age(e.ageDays)}
                 {e.stale ? ' · stale' : ''}
               </Badge>
             </TooltipTrigger>

@@ -18,6 +18,7 @@ export const pricingStrategies: DocPage = {
             head={['Strategy', 'Uses', 'Data']}
             rows={[
               ['PPP', 'Purchasing power parity: national currency per international dollar over the market exchange rate', 'Web app: live IMF World Economic Outlook figures (current-year estimate), else live World Bank, else the static snapshot. CLI and specs: the static World Bank snapshot synced 2026-02-01 (2024 data assumed)'],
+              ['Household PPP', 'Purchasing power parity of household consumption (what people buy), the same way', 'Web app: live World Bank figures, else the static snapshot. CLI and specs: the static World Bank snapshot synced 2026-12-30 (mostly 2025 data, each figure with its own year)'],
               ['Big Mac', "The Economist's Big Mac index", '2025 (month not recorded)'],
               ['Netflix', "Netflix's standard plan price in each country", 'Snapshot of 2026-04-09'],
               ['Direct', 'Exchange rates only: the same price everywhere, converted', 'Live rates with an Open Exchange Rates key, otherwise fallback rates of 2026-02-01'],
@@ -80,6 +81,49 @@ export const pricingStrategies: DocPage = {
       ),
     },
     {
+      id: 'household-ppp',
+      title: 'GDP PPP or household PPP?',
+      body: (
+        <>
+          <p>
+            The <strong>PPP</strong> strategy (<code>ppp</code>) uses GDP-based PPP: the price level of everything an economy produces, including
+            investment and government spending. The <strong>Household PPP</strong> strategy (<code>ppp-household</code>) uses the PPP of household
+            final consumption: the goods and services people buy. It follows consumer prices more closely, so it can suit consumer apps and
+            subscriptions better. The two usually differ by a few percent, more in some countries. Compare them on the{' '}
+            <Link href="/index-checker">index checker</Link> before choosing; nothing changes for the PPP strategy.
+          </p>
+          <DocTable
+            caption="Household PPP sources, in order"
+            head={['Source', 'Figure', 'Updated']}
+            rows={[
+              ['World Bank', 'PPP conversion factor, private consumption (PA.NUS.PRVT.PP), national currency per international dollar: the latest year published', 'Yearly'],
+              ['Built-in index', 'The static snapshot synced 2026-12-30 (PA.NUS.PRVT.PP over the World Bank’s conversion factor for the same year), with each country’s data year', 'With PricingKit releases'],
+            ]}
+          />
+          <ul>
+            <li>
+              The IMF publishes no household consumption PPP, so the World Bank is the only live source. A country without a live figure uses the
+              built-in index; one with neither (for example Taiwan, Monaco or Bermuda) uses a default multiplier of 0.5, with a warning. No country is
+              left out.
+            </li>
+            <li>
+              Liberia&apos;s and Somalia&apos;s figures are in US dollars, Sierra Leone&apos;s in new leones and Bulgaria&apos;s in euros: each is divided
+              by that currency&apos;s exchange rate. Zimbabwe&apos;s latest figure (2021) matches no exchange rate today, so it uses the built-in figure
+              for 2021.
+            </li>
+            <li>
+              Figures are used as they are, never clamped. A suspect figure (under 0.1 or over 2.0 times the US level) or a stale one gets a warning,
+              and the <DocLink to="reference-data#stale-ppp-factors">stale-data policy</DocLink> applies by each figure&apos;s own year: some
+              countries&apos; latest figure is a few years old (Argentina&apos;s is 2021, for example).
+            </li>
+            <li>
+              A <code>custom</code> table&apos;s PPP fill always uses GDP PPP, the same data as the <code>ppp</code> strategy.
+            </li>
+          </ul>
+        </>
+      ),
+    },
+    {
       id: 'in-the-web-app',
       title: 'In the web app',
       body: (
@@ -111,7 +155,8 @@ export const pricingStrategies: DocPage = {
           />
           <ul>
             <li>
-              <code>strategy</code>: <code>ppp</code>, <code>bigmac</code>, <code>netflix</code>, <code>direct</code> or <code>custom</code>.
+              <code>strategy</code>: <code>ppp</code>, <code>ppp-household</code>, <code>bigmac</code>, <code>netflix</code>, <code>direct</code> or{' '}
+              <code>custom</code>.
             </li>
             <li>
               <code>base.territory</code> may be left out when the product gives its own <code>baseTerritory</code>. The base territory is per product:
@@ -707,6 +752,7 @@ export const referenceData: DocPage = {
           rows={[
             ['PPP snapshot (World Bank)', 'Synced 2026-02-01; 2024 data assumed (per-country years weren’t recorded)', '913 days'],
             ['Live PPP (IMF World Economic Outlook, web app)', 'The edition’s last-modified date', '240 days'],
+            ['Household PPP snapshot (World Bank, pppHousehold)', 'Synced 2026-12-30; 2025 data (a few countries older, each figure with its year)', '913 days'],
             ['Big Mac index', '2025 (month not recorded)', '400 days'],
             ['Netflix price index', '2026-04-09', '400 days'],
             ['Fallback exchange rates', '2026-02-01', '45 days'],
@@ -750,8 +796,9 @@ export const referenceData: DocPage = {
         <>
           <p>
             PPP conversion factors are annual and lag. For high-inflation currencies an old factor against today&apos;s exchange rate prices badly. With
-            the <code>ppp</code> strategy (and the territories a <code>custom</code> table fills from PPP), no territory is left unpriced
-            because its PPP data is old:
+            the <code>ppp</code> and <code>ppp-household</code> strategies (and the territories a <code>custom</code> table fills from PPP), no
+            territory is left unpriced because its PPP data is old. <code>ppp</code> judges every territory by the GDP snapshot&apos;s one data year;{' '}
+            <code>ppp-household</code> by each country&apos;s own figure year, and marks the <code>pppHousehold</code> freshness entry instead:
           </p>
           <ul>
             <li>
@@ -768,8 +815,8 @@ export const referenceData: DocPage = {
           <p>
             The web app&apos;s <code>/api/ppp</code> applies the same policy per country to whichever live figure it uses, by that figure&apos;s year (
             <code>?pppStale=cap|inflate&amp;pppMaxAge=3</code>): capped countries keep their old figure, flagged <code>pppStale</code>, and inflate
-            uses World Bank CPI (FP.CPI.TOTL) relative to the US (without CPI data, the old figure as under cap). The bulk pricing dialogs price those
-            countries and show a note on each.
+            uses World Bank CPI (FP.CPI.TOTL) relative to the US (without CPI data, the old figure as under cap). Household PPP figures, live or
+            built-in, are judged the same way by their own year. The bulk pricing dialogs price those countries and show a note on each.
           </p>
         </>
       ),
