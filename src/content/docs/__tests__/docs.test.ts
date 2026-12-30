@@ -17,7 +17,7 @@ describe('docs', () => {
     expect(new Set(slugs).size).toBe(slugs.length);
     expect(slugs).toContain('');
     expect(slugs).toContain('changelog');
-    expect(DOC_PAGES).toHaveLength(19);
+    expect(DOC_PAGES).toHaveLength(20);
   });
 
   it('gives every heading a unique, URL-safe id', () => {

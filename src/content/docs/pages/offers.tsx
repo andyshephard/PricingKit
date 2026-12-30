@@ -600,3 +600,177 @@ pricingkit plan --spec pricing.json --rules offer-rules.json --out plan.json # b
     },
   ],
 };
+
+export const inAppPurchaseOffers: DocPage = {
+  slug: 'in-app-purchase-offers',
+  title: 'Offers on in-app purchases',
+  description:
+    'Google Play one-time product offers and App Store in-app purchase offer codes: listed, planned, applied, resumed and undone like subscription offers, from the command line, agents and the web app.',
+  sections: [
+    {
+      id: 'what-is-covered',
+      title: 'What is covered',
+      body: (
+        <>
+          <ul>
+            <li>
+              <strong>Google Play one-time products:</strong> discounted offers on the product&apos;s first purchase option, found by offer ID. Each
+              region gets an amount off, a percentage off, or the purchase option&apos;s own price; state (draft, active, inactive), tags, start and end
+              time and a redemption limit (1 to 50, or unlimited).
+            </li>
+            <li>
+              <strong>App Store in-app purchases:</strong> the offer code itself (its name, who can redeem it, whether it is active) and its price in each
+              territory, one of the in-app purchase&apos;s own price points. PricingKit never creates custom or one-time-use code batches and never reads
+              or shows redeemable code values: make the codes in App Store Connect.
+            </li>
+          </ul>
+          <p>
+            The product is found in the signed-in app&apos;s own list (App Store: by product ID; Google Play: in the package), so another app&apos;s
+            product is never read or written. An offer PricingKit can&apos;t read exactly (an unknown field, a territory priced twice, a price without a
+            price point) is never written: plans refuse it and the web app shows it view-only.
+          </p>
+        </>
+      ),
+    },
+    {
+      id: 'pricing',
+      title: 'Pricing',
+      body: (
+        <>
+          <p>
+            In-app offers price one purchase, so <code>percentOfCurrent</code> takes no basis other than <code>perPeriod</code>, and there is no free
+            offer. Each territory is priced from its own current price; nothing is skipped for a price range or a billing currency: it is priced and
+            the plan warns.
+          </p>
+          <DocTable
+            head={['Pricing', 'Google Play', 'App Store']}
+            rows={[
+              [
+                <code key="p">percentOfCurrent</code>,
+                'Current price x percent, rounded to the currency (snap floor, ceil or nearest), sent as the exact amount off (current minus target)',
+                'Current price x percent, snapped to the in-app purchase’s price points in that territory',
+              ],
+              [<code key="f">fixed</code>, 'The price per region, sent as the exact amount off', 'The nearest price point per territory'],
+              [<code key="r">play.relativeDiscount</code>, 'Sent as given (fraction taken off; Play rounds the result)', 'Refused'],
+              [<code key="a">play.absoluteDiscount</code>, 'Sent as given (amount off per region)', 'Refused'],
+            ]}
+          />
+          <p>
+            Google Play: an offer price below the region&apos;s Play minimum is raised to it (warning <code>RAISED_TO_STORE_MINIMUM</code>), one above
+            the maximum is sent with a warning (<code>ABOVE_STORE_MAXIMUM</code>), and a target not below the current price takes one minor unit under
+            it, or the purchase option&apos;s own price with a warning when there is no room (<code>NOT_BELOW_CURRENT</code>). A region Play now bills
+            in another currency is converted first, with a warning naming the rate; an existing offer that still prices a region in its old currency
+            can&apos;t be changed (<code>REGION_CURRENCY_CHANGED</code>). App Store: a price that isn&apos;t below the current price takes the highest
+            price point below it (<code>NOT_BELOW_CURRENT</code>); a <code>floor</code> or <code>ceil</code> snap with no point on its side uses the
+            nearest one (<code>NEAREST_PRICE_POINT</code>).
+          </p>
+        </>
+      ),
+    },
+    {
+      id: 'offer-plan-specs',
+      title: 'Offer plan specs',
+      body: (
+        <>
+          <p>
+            List in-app offers under <code>inAppOffers</code> in a <code>pricingkit.offerPlanSpec</code> (subscription offers stay under{' '}
+            <code>offers</code>; a spec may have either or both). <code>product</code> is the product ID; keys are unique per kind and product.
+          </p>
+          <CodeBlock
+            example
+            lang="json"
+            code={`{
+  "kind": "pricingkit.offerPlanSpec", "schemaVersion": 1, "app": { "packageName": "com.example.app" },
+  "inAppOffers": [{
+    "id": "spring-sale", "kind": "play.oneTimeOffer", "product": "coins_100", "territories": "all",
+    "pricing": { "type": "percentOfCurrent", "percent": "75", "basis": "perPeriod", "snap": "floor" },
+    "play": { "state": "ACTIVE", "endTime": "2027-01-31T00:00:00Z", "redemptionLimit": 1, "tags": ["spring"] }
+  }]
+}`}
+          />
+          <CodeBlock
+            example
+            lang="json"
+            code={`{
+  "kind": "pricingkit.offerPlanSpec", "schemaVersion": 1, "app": { "bundleId": "com.example.app" },
+  "inAppOffers": [{
+    "id": "Spring sale", "kind": "apple.iapOfferCode", "product": "com.example.app.coins100",
+    "pricing": { "type": "percentOfCurrent", "percent": "50", "basis": "perPeriod" },
+    "apple": { "eligibilities": ["NON_SPENDER", "CHURNED_SPENDER"] }
+  }]
+}`}
+          />
+          <p>
+            <code>play</code> takes <code>state</code> (<code>ACTIVE</code> by default, or <code>DRAFT</code>), <code>tags</code> (removing one needs{' '}
+            <code>allowTagRemoval</code>), <code>startTime</code> / <code>endTime</code> (RFC 3339; left out keeps the offer&apos;s, <code>null</code>{' '}
+            clears it), <code>redemptionLimit</code> (1 to 50, <code>null</code> = unlimited) and <code>regionsVersion</code> (Play&apos;s current one
+            by default). <code>apple.eligibilities</code> is required: <code>NON_SPENDER</code>, <code>ACTIVE_SPENDER</code>,{' '}
+            <code>CHURNED_SPENDER</code>.
+          </p>
+          <p>
+            Against an existing offer, a Google Play plan updates its regions (new regions are added, none removed), tags, times and redemption limit,
+            or activates a draft or inactive one; an App Store offer code&apos;s prices can&apos;t change after it is created (
+            <code>PRICES_IMMUTABLE</code>), so a plan only creates or activates it.
+          </p>
+        </>
+      ),
+    },
+    {
+      id: 'command-line',
+      title: 'Command line',
+      body: (
+        <>
+          <CodeBlock
+            example
+            lang="bash"
+            code={`pricingkit offers --package-name com.example.app --in-app coins_100
+pricingkit plan --spec inapp-offers.json --out inapp-plan.json
+pricingkit diff inapp-plan.json
+pricingkit apply inapp-plan.json --confirm <hash from diff>
+pricingkit offer deactivate --bundle-id com.example.app --in-app com.example.app.coins100 --offer "Spring sale"`}
+          />
+          <p>
+            <code>offer deactivate</code> / <code>activate</code> work for both stores; <code>offer delete</code> deletes a Google Play draft offer only
+            (irreversible: applying needs <code>--force-delete</code>). App Store offer codes can&apos;t be deleted through Apple&apos;s API, so the
+            undo of an offer code create deactivates it; the undo of an active Google Play create deactivates it too, and of a draft deletes it. The
+            MCP <code>offers</code> tool takes <code>inApp</code>; there is still no apply tool.
+          </p>
+        </>
+      ),
+    },
+    {
+      id: 'in-the-web-app',
+      title: 'In the web app',
+      body: (
+        <>
+          <p>
+            A Google Play one-time product&apos;s page has an Offers card, an App Store in-app purchase&apos;s page an Offer codes card: each offer&apos;s
+            state and prices, Deactivate or Activate on readable offers, and New offer / New offer code, priced at a percentage of the current price in
+            every territory (Google Play: optional end time, redemption limit, or as a draft; App Store: who can redeem it). Each previews every
+            territory (current price, offer price, amount off on Google Play, warnings), then the review and apply with the plan&apos;s hash; nothing is
+            sent if the offer changed since the preview. Download the plan and run log: the command line resumes and undoes the run. Fixed prices,
+            Play&apos;s own discounts, tags and deleting a draft are command-line only.
+          </p>
+          <p>
+            Routes: <code>GET /api/products/[sku]/offers</code>, <code>POST /api/products/[sku]/offers/plan</code> (reads only) and{' '}
+            <code>POST /api/products/[sku]/offers/apply</code> for Google Play; <code>/api/apple/products/[id]/offers</code> with the same three for the
+            App Store (<code>[id]</code> is the product ID). Apply takes only creates, updates, activations and deactivations of this product&apos;s
+            offers, never a delete.
+          </p>
+        </>
+      ),
+    },
+    {
+      id: 'known-gaps',
+      title: 'Known gaps',
+      body: (
+        <p>
+          Not yet confirmed on a test app. App Store: inline price IDs on an in-app purchase offer code create; whether a new code starts active; whether
+          names must be unique per in-app purchase; reactivating a deactivated code. Google Play: that a create (<code>batchUpdate</code> with{' '}
+          <code>allowMissing</code>) makes a draft; which states activate and deactivate accept; the redemption limit; that the amount off is taken from
+          the purchase option&apos;s price; and that Play&apos;s current regions version is accepted.
+        </p>
+      ),
+    },
+  ],
+};

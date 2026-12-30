@@ -111,7 +111,7 @@ function InAppOfferDialog({ store, productId, state, onClose }: { store: InAppSt
                   <Input id="inapp-offer-end" value={form.endTime} onChange={(e) => edit({ endTime: e.target.value })} placeholder="2027-01-31T00:00:00Z" />
                 </div>
                 <div className="space-y-1">
-                  <Label htmlFor="inapp-offer-limit">Redemption limit per customer (optional)</Label>
+                  <Label htmlFor="inapp-offer-limit">Redemption limit (optional)</Label>
                   <Input id="inapp-offer-limit" inputMode="numeric" value={form.redemptionLimit} onChange={(e) => edit({ redemptionLimit: e.target.value })} placeholder="unlimited" />
                 </div>
                 <label className="flex items-center gap-2 text-sm sm:col-span-2">

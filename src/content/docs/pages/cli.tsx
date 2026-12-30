@@ -157,14 +157,16 @@ export const cliCommands: DocPage = {
               <>
                 An App Store subscription&apos;s offers with each territory&apos;s price (<code>--kind</code> filters), or a Google Play subscription&apos;s
                 offers (<code>--package-name</code>, <code>--base-plan</code>) with their start and end times, marked &quot;ended&quot; once the end time
-                has passed.
+                has passed. <code>--in-app &lt;product id&gt;</code> lists an in-app purchase&apos;s offers instead: App Store offer codes or Google
+                Play one-time product offers (see <DocLink to="in-app-purchase-offers">Offers on in-app purchases</DocLink>).
               </>,
             ],
             [
               <code key="k">offer deactivate|activate|delete</code>,
               <>
                 Plans one lifecycle change of an existing offer and writes it as a plan file. What the store doesn&apos;t allow (deactivating a
-                promotional offer, deleting an offer code or an active Play offer) is refused with the reason. Reads only.
+                promotional offer, deleting an offer code or an active Play offer) is refused with the reason. With <code>--in-app &lt;product id&gt;</code> it plans the change for an
+                offer on an in-app purchase. Reads only.
               </>,
             ],
             [
@@ -643,7 +645,7 @@ export const agents: DocPage = {
             caption="MCP tools"
             head={['Tool', 'What it does']}
             rows={[
-              [<code key="k">offers</code>, <>Lists a subscription&apos;s offers (as <code>pricingkit offers --json</code>).</>],
+              [<code key="k">offers</code>, <>Lists a subscription&apos;s offers, or an in-app purchase&apos;s with <code>inApp</code> (as <code>pricingkit offers --json</code>).</>],
               [<code key="k">plan</code>, <>Makes a plan from a spec and/or rules file and writes it to <code>out</code> (a dry run).</>],
               [<code key="k">diff</code>, 'Summarises a plan file, without its confirm hash. Offline.'],
               [

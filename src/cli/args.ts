@@ -407,18 +407,19 @@ Google Play (--offer is the offer ID):
   deactivate  an active offer; subscribers who took it keep it
   activate    a draft or inactive offer
   delete      draft offers only; irreversible, so applying needs --force-delete
-In-app purchases (--in-app <product id>, --offer is the offer code name or the
-one-time product offer ID):
-  App Store in-app purchase offer codes: deactivate and activate only (the
-  API can't delete one).
-  Google Play one-time product offers: deactivate an active offer, activate a
-  draft or inactive one, delete a draft (--force-delete to apply).
   schedule    set or change the offer's start and end time (RFC 3339, e.g.
               2027-01-31T00:00:00Z), or clear one with "none"; a time left
               out is kept. The end must be after the start and not already
               past. Reversible (undo restores the earlier times), so no force
               flag. Whether Play accepts this on an active offer is not yet
               confirmed.
+In-app purchases (--in-app <product id>, --offer is the offer code name or the
+one-time product offer ID):
+  App Store in-app purchase offer codes: deactivate and activate only (the
+  API can't delete one).
+  Google Play one-time product offers: deactivate an active offer, activate a
+  draft or inactive one, delete a draft (--force-delete to apply); no
+  schedule (set times in an offer plan spec).
 
 Anything the store doesn't allow (e.g. deleting an active Play offer) is
 refused with the reason and no plan is written (OFFER_LIFECYCLE_REFUSED).
