@@ -105,6 +105,17 @@ function isCommand(value: string | undefined): value is CommandName {
   return (COMMANDS as readonly string[]).includes(value ?? '');
 }
 
+/**
+ * Options of `pricingkit mcp` (argv after "mcp"): nothing, or `--root <dir>`, the
+ * folder the server's tools may read and write. A flag rather than the client's
+ * working directory, which not every MCP client lets you set. Throws UsageError.
+ */
+export function parseMcpOptions(rest: string[]): { root?: string } {
+  if (rest.length === 0) return {};
+  if (rest.length === 2 && rest[0] === '--root' && rest[1] !== '' && !rest[1].startsWith('-')) return { root: rest[1] };
+  throw new UsageError('pricingkit mcp takes only --root <dir>');
+}
+
 /** Parse argv (without node and the script). Throws UsageError. */
 export function parseCliArgs(argv: string[]): ParsedArgs {
   const [first, ...rest] = argv;
@@ -115,9 +126,8 @@ export function parseCliArgs(argv: string[]): ParsedArgs {
     return { kind: 'help', command: rest[0] as CommandName | undefined };
   }
   if (first === 'mcp') {
-    throw new UsageError(
-      rest.length > 0 ? 'pricingkit mcp takes no options' : '"pricingkit mcp" is a server over stdio: start it as its own process, e.g. from your MCP client\'s configuration'
-    );
+    parseMcpOptions(rest);
+    throw new UsageError('"pricingkit mcp" is a server over stdio: start it as its own process, e.g. from your MCP client\'s configuration');
   }
   if (!isCommand(first)) {
     throw new UsageError(
@@ -203,6 +213,8 @@ Commands:
   mcp      Run an MCP server over stdio for agents: offers, plan and diff tools, and
            apply_command, which returns the apply command for a person to run (it never
            applies anything). Credentials come from the server's environment.
+           --root <dir>: the folder its tools read and write (default: the folder it
+           was started in)
 
 ${SHARED_HELP}
 

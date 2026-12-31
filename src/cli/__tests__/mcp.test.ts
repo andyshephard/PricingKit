@@ -15,7 +15,9 @@ vi.mock('@/lib/apple-connect/client', async (importOriginal) => {
 
 import { FakeOfferStore } from '@/lib/adapters/__tests__/fake-apple-offer-store';
 import { changeSetHash, parseChangeSet } from '@/lib/pricing';
-import { internalErrorMessage, MAX_LINE_BYTES, MAX_TOOL_FILE_BYTES, McpServer, serveMcp, shellQuote, stripHashes, TOOLS, withoutHashes } from '../mcp';
+import { internalErrorMessage, MAX_LINE_BYTES, MAX_TOOL_FILE_BYTES, McpServer, resolveMcpRoot, serveMcp, shellQuote, stripHashes, TOOLS, withoutHashes } from '../mcp';
+import { parseMcpOptions } from '../args';
+import { realpathSync } from 'node:fs';
 import { run as runCliCaptured, fakeAppleEnv, tempDir } from './fixtures';
 
 const BUNDLE = 'com.example.app';
@@ -465,3 +467,45 @@ describe('MCP file safety', () => {
   });
 });
 
+
+describe('pricingkit mcp --root', () => {
+  it('takes nothing or --root <dir>, and nothing else', () => {
+    expect(parseMcpOptions([])).toEqual({});
+    expect(parseMcpOptions(['--root', '/srv/pricing'])).toEqual({ root: '/srv/pricing' });
+    for (const bad of [['--root'], ['--root', ''], ['--root', '--yes'], ['--cwd', 'x'], ['--root', 'a', 'b'], ['x']]) {
+      expect(() => parseMcpOptions(bad)).toThrow('pricingkit mcp takes only --root <dir>');
+    }
+  });
+
+  it('serves the folder --root names, resolved from where it started and through links', async () => {
+    const dir = tempDir();
+    try {
+      mkdirSync(join(dir.dir, 'pricing'));
+      symlinkSync(join(dir.dir, 'pricing'), join(dir.dir, 'link'));
+      const real = realpathSync(join(dir.dir, 'pricing'));
+      expect(await resolveMcpRoot(undefined, dir.dir)).toBe(dir.dir);
+      expect(await resolveMcpRoot('pricing', dir.dir)).toBe(real);
+      expect(await resolveMcpRoot(join(dir.dir, 'link'), '/')).toBe(real);
+    } finally {
+      dir.cleanup();
+    }
+  });
+
+  it('refuses a missing folder or a file, without echoing the path', async () => {
+    const dir = tempDir();
+    try {
+      writeFileSync(join(dir.dir, 'spec.json'), '{}');
+      await expect(resolveMcpRoot('secret-name', dir.dir)).rejects.toThrow(/^--root: no such folder$/);
+      await expect(resolveMcpRoot('spec.json', dir.dir)).rejects.toThrow(/^--root must be a folder$/);
+    } finally {
+      dir.cleanup();
+    }
+  });
+
+  it('is still a usage error through runCli', async () => {
+    const r = await runCliCaptured(['mcp', '--root', 'x']);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain('server over stdio');
+    expect((await runCliCaptured(['mcp', '--bogus'])).stderr).toContain('takes only --root');
+  });
+});

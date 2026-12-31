@@ -49,8 +49,8 @@ const ACCESS = [
   },
   {
     title: 'MCP server',
-    body: 'Let an AI agent read prices and write plans over the Model Context Protocol. It never applies anything: you review the plan and apply it yourself.',
-    command: 'pricingkit mcp',
+    body: 'Let an AI agent read prices and write plans over the Model Context Protocol, in Claude Code, Claude Desktop, Codex or another client that runs local MCP servers. It never applies anything: you review the plan and apply it yourself.',
+    command: 'pricingkit mcp --root ./pricing',
     href: DOC_LINKS.agents,
     linkText: 'Set up the MCP server',
   },
@@ -126,6 +126,13 @@ export default function Home() {
             </h2>
             <p className="mx-auto mt-3 max-w-[640px] text-center text-base leading-relaxed text-soft">
               Run PricingKit from a clone of the repository, with your store credentials in environment variables.
+            </p>
+            <p className="mx-auto mt-2 max-w-[640px] text-center text-sm leading-relaxed text-soft">
+              Setting it up with an agent? Point it at{' '}
+              <a href="/llms.txt" className="font-semibold text-link underline-offset-4 hover:underline">
+                /llms.txt
+              </a>
+              : every docs page as Markdown.
             </p>
             <div className="mt-12 grid gap-6 md:grid-cols-2">
               {ACCESS.map((a) => (

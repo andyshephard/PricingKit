@@ -164,6 +164,23 @@ export const TOOLS: Tool[] = [
   },
 ];
 
+/**
+ * The folder `pricingkit mcp --root <dir>` serves: resolved against `base` (the
+ * folder it was started in), links followed, and it must be a directory. Without
+ * `--root`, `base` itself. Throws an Error naming the problem, never file contents.
+ */
+export async function resolveMcpRoot(root: string | undefined, base: string): Promise<string> {
+  if (root === undefined) return base;
+  let real: string;
+  try {
+    real = await realpath(resolve(base, root));
+  } catch {
+    throw new Error('--root: no such folder');
+  }
+  if (!(await statFile(real)).isDirectory()) throw new Error('--root must be a folder');
+  return real;
+}
+
 export interface McpServerOptions {
   cwd: string;
   env: Record<string, string | undefined>;

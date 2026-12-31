@@ -13,6 +13,13 @@ const nextConfig: NextConfig = {
       '*.md': { type: 'text' },
     },
   },
+  async rewrites() {
+    return [
+      // Markdown copies of the docs pages, for agents (src/app/docs-md, src/lib/docs/llms.ts)
+      { source: '/docs.md', destination: '/docs-md/index' },
+      { source: '/docs/:slug.md', destination: '/docs-md/:slug' },
+    ];
+  },
   async headers() {
     return [
       {

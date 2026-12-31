@@ -14,7 +14,7 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
   const { slug } = await params;
   const doc = findDoc(slug);
   if (!doc) return {};
-  return { title: doc.page.title, description: doc.page.description, alternates: { canonical: `/docs/${slug}` } };
+  return { title: doc.page.title, description: doc.page.description, alternates: { canonical: `/docs/${slug}`, types: { 'text/markdown': `/docs/${slug}.md` } } };
 }
 
 export default async function DocsPage({ params }: { params: Promise<{ slug: string }> }) {

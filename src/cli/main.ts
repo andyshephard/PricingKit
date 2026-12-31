@@ -11,7 +11,7 @@ import { format } from 'node:util';
 import { getErrorStatus } from '@/lib/utils/api-error';
 import { RequestBudget } from '@/lib/utils/request-budget';
 import packageJson from '../../package.json';
-import { COMMAND_HELP, MAIN_HELP, parseCliArgs, type CommandName } from './args';
+import { COMMAND_HELP, MAIN_HELP, parseCliArgs, parseMcpOptions, type CommandName } from './args';
 import type { CommandContext, CommandResult } from './context';
 import { CliError, EXIT_ERROR, EXIT_OK, UsageError, type ExitCode } from './errors';
 import { Redactor } from './redact';
@@ -184,9 +184,16 @@ export async function runCli(argv: string[], io: CliIO): Promise<ExitCode> {
 
 /** Process entry used by bin/pricingkit.mjs */
 export async function main(argv = process.argv.slice(2)): Promise<ExitCode> {
-  if (argv[0] === 'mcp' && argv.length === 1) {
+  if (argv[0] === 'mcp') {
     // A long-running MCP server over stdio: stdout carries protocol messages only
-    const { serveMcp } = await import('./mcp');
+    const { resolveMcpRoot, serveMcp } = await import('./mcp');
+    let cwd: string;
+    try {
+      cwd = await resolveMcpRoot(parseMcpOptions(argv.slice(1)).root, process.cwd());
+    } catch (error) {
+      process.stderr.write(`error: ${errorMessage(error)}\n`);
+      return EXIT_ERROR;
+    }
     // The client went away (EPIPE): stop reading instead of crashing on an unhandled 'error'
     let outputClosed = false;
     process.stdout.on('error', () => {
@@ -194,7 +201,7 @@ export async function main(argv = process.argv.slice(2)): Promise<ExitCode> {
       process.stdin.destroy();
     });
     await serveMcp({
-      cwd: process.cwd(),
+      cwd,
       env: process.env,
       input: process.stdin,
       output: (line) => {
