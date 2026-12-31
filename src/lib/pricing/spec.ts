@@ -66,7 +66,7 @@
 // from a prices CSV ("pricesFile", read by the CLI, see prices-csv.ts).
 
 import { z } from 'zod';
-import { SPEC_ROUNDINGS, SPEC_STRATEGIES, type SpecRounding, type SpecStrategy } from './strategy-options';
+import { MAX_STRATEGY_TARGET, SPEC_ROUNDINGS, SPEC_STRATEGIES, STRATEGY_BASE_MESSAGE, STRATEGY_EXCHANGE_RATE_MESSAGE, strategyBaseInRange, strategyExchangeRateInRange, type SpecRounding, type SpecStrategy } from './strategy-options';
 import { appRefSchema, productRefSchema, type PlanSkip } from './changeset';
 import { compareDecimal, decimalFromNumber, decimalToNumber, divideDecimal, isDecimalString, moneyToDecimal, multiplyDecimal, normalizeDecimal, roundDecimal, type Decimal } from './decimal';
 import { isCpiLevelsTable, pppCpiTableSchema, type PppCpiTable } from './ppp-cpi';
@@ -239,6 +239,9 @@ const specPriceSchema = z.union([
 ]);
 
 const positiveDecimal = decimalSchema.refine((v) => !isDecimalString(v) || compareDecimal(v, '0') > 0, { message: 'must be above 0' });
+// A strategy's maths runs in floating point: its base and rates are kept within plausible bounds (PRI-272)
+const strategyBaseAmount = positiveDecimal.refine(strategyBaseInRange, { message: STRATEGY_BASE_MESSAGE });
+const strategyExchangeRate = positiveDecimal.refine(strategyExchangeRateInRange, { message: STRATEGY_EXCHANGE_RATE_MESSAGE });
 
 const targetsSchema = z.discriminatedUnion('type', [
   z
@@ -246,10 +249,10 @@ const targetsSchema = z.discriminatedUnion('type', [
       type: z.literal('strategy'),
       strategy: z.enum(SPEC_STRATEGIES),
       // territory may come from the product's baseTerritory (checked and filled in by specProductSchema / parsePricingSpec)
-      base: z.object({ territory: territorySchema.optional(), amount: positiveDecimal, currency: currencySchema.optional() }).strict(),
+      base: z.object({ territory: territorySchema.optional(), amount: strategyBaseAmount, currency: currencySchema.optional() }).strict(),
       rounding: z.enum(SPEC_ROUNDINGS).optional(),
       territories: z.union([z.literal('all'), z.array(territorySchema).min(1)]).optional(),
-      exchangeRates: z.record(currencySchema, positiveDecimal).optional(),
+      exchangeRates: z.record(currencySchema, strategyExchangeRate).optional(),
       exchangeRatesAsOf: dateSchema.optional(),
       multipliers: z.record(territorySchema, multiplierSchema).optional(),
       pppStaleness: z
@@ -752,6 +755,12 @@ function strategyTargets(
     if (price.error === 'MISSING_EXCHANGE_RATE' && !storeRates) needsStoreRates.push(territory);
     if (price.error || !Number.isFinite(price.rawPrice) || price.rawPrice <= 0) {
       skip(territory, 'INVALID_TARGET', price.errorMessage ?? `the ${t.strategy} strategy gave no price`);
+      continue;
+    }
+    if (price.rawPrice > MAX_STRATEGY_TARGET) {
+      // Too large for a float to hold its minor units (from 1e21 it can't even print as a decimal): a spec
+      // problem, reported per territory instead of failing the plan (PRI-272)
+      skip(territory, 'INVALID_TARGET', `the ${t.strategy} strategy gave ${currency} ${price.rawPrice.toPrecision(3)}, too large to be a price; check base.amount and exchangeRates`);
       continue;
     }
     targets[territory] = { currency, amount: normalizeDecimal(decimalFromNumber(price.rawPrice, currencyScale(currency))) };

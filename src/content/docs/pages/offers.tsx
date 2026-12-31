@@ -148,7 +148,7 @@ pricingkit apply offers-plan.json --confirm <hash from diff>`}
             <li>
               <code>custom</code> takes <code>multipliers</code> (or, in the CLI, <code>multipliersFile</code>); a territory the table leaves out is
               priced with its PPP multiplier relative to the base territory, and the plan lists it as a PPP fill. <code>pppStaleness</code>,{' '}
-              <code>exchangeRates</code> and <code>exchangeRatesAsOf</code> work as in a spec.
+              <code>exchangeRates</code> and <code>exchangeRatesAsOf</code> work as in a spec (each rate from 0.000001 to 1,000,000,000).
             </li>
             <li>
               A territory no exchange rate covers (not yours, not the built-in table, not the store&apos;s conversion) isn&apos;t priced at a made-up rate: it is skipped with the reason. Sync from a rules file uses your rates and the built-in table only, and lists such a territory as a manual
