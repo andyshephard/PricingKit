@@ -9,16 +9,19 @@ const getInAppPurchase = vi.fn();
 vi.mock('@/lib/apple-connect/products', () => ({ getInAppPurchase: (...args: unknown[]) => getInAppPurchase(...args) }));
 const inAppPurchaseStoreRates = vi.fn();
 vi.mock('@/lib/apple-connect/store-rates', () => ({ inAppPurchaseStoreRates: (...args: unknown[]) => inAppPurchaseStoreRates(...args) }));
+const inAppPurchaseStorePrices = vi.fn();
+vi.mock('@/lib/apple-connect/store-prices', () => ({ inAppPurchaseStorePrices: (...args: unknown[]) => inAppPurchaseStorePrices(...args) }));
 
 import { GET } from '../route';
 
-const call = (id: string) =>
-  GET(new NextRequest(`http://localhost/api/apple/products/${id}/store-rates`, { headers: signedIn ? appleHeaders() : {} }), { params: Promise.resolve({ id }) });
+const call = (id: string, query = '') =>
+  GET(new NextRequest(`http://localhost/api/apple/products/${id}/store-rates${query}`, { headers: signedIn ? appleHeaders() : {} }), { params: Promise.resolve({ id }) });
 
 beforeEach(() => {
   signedIn = true;
   getInAppPurchase.mockReset();
   inAppPurchaseStoreRates.mockReset();
+  inAppPurchaseStorePrices.mockReset();
 });
 
 describe('GET /api/apple/products/[id]/store-rates (PRI-213)', () => {
@@ -52,5 +55,27 @@ describe('GET /api/apple/products/[id]/store-rates (PRI-213)', () => {
     signedIn = false;
     expect((await call('com.example.coins')).status).toBe(401);
     expect(getInAppPurchase).not.toHaveBeenCalled();
+  });
+
+  describe('?anchor=base (PRI-267, Store price column)', () => {
+    it("answers Apple's equalizations of the schedule base territory's current point, for the app's own in-app purchase", async () => {
+      const result = { storePrices: null, reason: 'the price schedule has no readable base territory' };
+      getInAppPurchase.mockResolvedValue({ id: '6400000001', productId: 'com.example.coins' });
+      inAppPurchaseStorePrices.mockResolvedValue(result);
+      const res = await call('com.example.coins', '?anchor=base');
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual(result);
+      const ctx = getInAppPurchase.mock.calls[0][2] as { budget: RequestBudget };
+      expect(inAppPurchaseStorePrices).toHaveBeenCalledWith(expect.anything(), '6400000001', ctx);
+      expect(inAppPurchaseStoreRates).not.toHaveBeenCalled();
+    });
+
+    it('another anchor is refused, and a product of another app is a 404 with nothing read', async () => {
+      expect((await call('com.example.coins', '?anchor=usa')).status).toBe(400);
+      expect(getInAppPurchase).not.toHaveBeenCalled();
+      getInAppPurchase.mockResolvedValue(null);
+      expect((await call('com.other.coins', '?anchor=base')).status).toBe(404);
+      expect(inAppPurchaseStorePrices).not.toHaveBeenCalled();
+    });
   });
 });
