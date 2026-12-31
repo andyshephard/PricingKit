@@ -338,8 +338,8 @@ export class AppleAdapter implements PlatformAdapter {
         continue;
       }
       // Proceeds targets snap on each price point's proceeds (what the developer receives), not its customer price.
-      // UNCONFIRMED: Apple's per-point `proceeds` may not reflect the Small Business Program rate or the
-      // lower year-2 subscription rate (price points also report proceedsYear2, not used here).
+      // Price point proceeds follow the account's rate (Small Business Program confirmed on a real account,
+      // Dec 2026). Year-2 rates for standard accounts are not used (price points also report proceedsYear2).
       const byProceeds = options.measure === 'proceeds';
       const candidates = byProceeds
         ? ladder.filter((p) => isDecimalString(p.proceeds)).map((p) => ({ ...p, customerPrice: normalizeDecimal(p.proceeds), price: normalizeDecimal(p.customerPrice) }))

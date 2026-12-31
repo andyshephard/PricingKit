@@ -11,6 +11,10 @@ PricingKit follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). E
 - App Store in-app purchase offer codes priced with a strategy: when several offers in one plan share an in-app purchase, Apple's own conversion is now read for the first one that needs it. Before, if the first offer didn't need it, a later offer's territories billed in a currency with no other rate were skipped instead of priced at Apple's conversion.
 - `/api/ppp?pppStale=inflate` no longer inflates a built-in household PPP entry by CPI: the entry is a ratio from its data year, and inflating it while ignoring the currency's fall since then put countries such as Argentina at many times the US level. A stale built-in entry is now used as it is and flagged `pppStale`, as under cap. A CPI failure is reported only on the block (GDP `pppStaleness` or `householdPpp`) that had a stale live figure to inflate.
 
+### Changed
+
+- Docs: the App Store proceeds target page no longer calls Apple's proceeds unconfirmed. Price point proceeds follow your account's rate, including the App Store Small Business Program's 15% (checked on a real account). On a standard account, the lower second-year subscription rate isn't used.
+
 ## [2.1.0] - 2026-12-31
 
 ### Upgrade notes
