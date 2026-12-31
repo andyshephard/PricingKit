@@ -51,7 +51,9 @@
 // - "pppStaleness" (ppp strategy): cap (default; PPP data older than
 //   maxAgeYears is used as it is, with a warning on the territory and the
 //   PPP freshness entry marked stale) or inflate (carry it forward with the
-//   "cpi" ratios given; a territory without one is treated as under cap).
+//   "cpi" table: ratios, or CPI levels by year compared over each territory's
+//   own data years (ppp-cpi.ts, PRI-270); a territory without CPI is treated
+//   as under cap).
 //   Also allowed on custom, for the territories it fills from PPP. Never a
 //   skip (board decision PRI-211); "freshness.refuseStale" refuses the plan.
 // - "freshness": maximum ages of the reference data (freshness.ts); stale
@@ -67,6 +69,7 @@ import { z } from 'zod';
 import { SPEC_ROUNDINGS, SPEC_STRATEGIES, type SpecRounding, type SpecStrategy } from './strategy-options';
 import { appRefSchema, productRefSchema, type PlanSkip } from './changeset';
 import { compareDecimal, decimalFromNumber, decimalToNumber, divideDecimal, isDecimalString, moneyToDecimal, multiplyDecimal, normalizeDecimal, roundDecimal, type Decimal } from './decimal';
+import { isCpiLevelsTable, pppCpiTableSchema, type PppCpiTable } from './ppp-cpi';
 import { localTaxFactors, localTaxForBase, type LocalTaxSource } from './local-tax';
 import { isCalendarDate, type AppRef, type ProductPriceState, type ProductRef } from './model';
 import type { ResolveTarget } from './adapter';
@@ -86,7 +89,7 @@ import {
 import { FALLBACK_EXCHANGE_RATES } from './indexes/exchange-rates';
 import { fillMissingMultipliers } from './multipliers';
 import type { TargetMeasure } from './adapter';
-import { DEFAULT_PPP_MAX_AGE_YEARS, pppStalenessAdjustment, REFERENCE_DATA, REFERENCE_DATA_IDS, type ReferenceDataId } from './freshness';
+import { cpiRatioSince, DEFAULT_PPP_MAX_AGE_YEARS, latestCpiYear, pppStalenessAdjustment, REFERENCE_DATA, REFERENCE_DATA_IDS, type PppStalenessResult, type ReferenceDataId } from './freshness';
 import { getPricingIndexEntry } from './indexes/ppp';
 import { HOUSEHOLD_PPP_INDEX } from './indexes/ppp-household';
 import { isLongerThanAYear } from './price-increase';
@@ -149,8 +152,11 @@ export interface StrategyTargets {
   pppStaleness?: {
     mode?: 'cap' | 'inflate';
     maxAgeYears?: number;
-    /** inflate: CPI now / CPI in the PPP data year, per territory (the base territory included) */
-    cpi?: Record<string, Decimal>;
+    /**
+     * inflate, per territory (the base territory included): CPI now / CPI in the PPP data year,
+     * or CPI levels by year ({ "2021": "100", "2026": "310" }), one form per table (ppp-cpi.ts)
+     */
+    cpi?: PppCpiTable;
   };  /**
    * Include local tax so proceeds match (PRI-265): each territory's price is
    * multiplied by its tax factor over the base territory's, read from the
@@ -250,7 +256,7 @@ const targetsSchema = z.discriminatedUnion('type', [
         .object({
           mode: z.enum(['cap', 'inflate']).optional(),
           maxAgeYears: z.number().int().min(0).max(50).optional(),
-          cpi: z.record(territorySchema, positiveDecimal).optional(),
+          cpi: pppCpiTableSchema(territorySchema, positiveDecimal).optional(),
         })
         .strict()
         .optional(),
@@ -355,6 +361,7 @@ export const pricingSpecSchema = z
   .strict();
 
 export class PricingSpecError extends Error {
+  readonly code = 'INVALID_SPEC';
   constructor(public readonly issues: string[]) {
     super(`Invalid pricing spec:\n- ${issues.join('\n- ')}`);
     this.name = 'PricingSpecError';
@@ -679,12 +686,9 @@ function strategyTargets(
   // PPP data older than the policy allows: used with a warning (cap) or inflated by relative CPI
   // ppp: the static index's one data year; ppp-household: each territory's own figure year
   const household = t.strategy === 'ppp-household';
-  const ppp =
-    t.strategy === 'ppp'
-      ? pppAdjustments(t, now)
-      : household
-        ? pppAdjustments(t, now, (territory) => (Object.hasOwn(HOUSEHOLD_PPP_INDEX, territory) ? HOUSEHOLD_PPP_INDEX[territory].year : undefined))
-        : undefined;
+  const householdYear = (territory: string) => (Object.hasOwn(HOUSEHOLD_PPP_INDEX, territory) ? HOUSEHOLD_PPP_INDEX[territory].year : undefined);
+  if (household) refuseRatiosOverYears(t, now, householdYear, wanted);
+  const ppp = t.strategy === 'ppp' ? pppAdjustments(t, now) : household ? pppAdjustments(t, now, householdYear) : undefined;
   const baseMultiplier = custom ? decimalToNumber(custom[t.base.territory] ?? '1') : 1;
   // Territories the custom table leaves out are priced from their PPP multiplier (static index), never skipped.
   // The spec's PPP staleness policy applies to them as to the ppp strategy: inflate by relative CPI, and data
@@ -787,14 +791,61 @@ function strategyTargets(
  * under the spec's staleness policy? `dataYearOf` gives a territory's figure
  * year (default: the GDP index's one year); a territory without one (no
  * figure: priced with the default multiplier, with a warning) is fresh.
+ * CPI ratios divide by the base's one ratio; CPI levels by year compare the
+ * territory and the base over the territory's own data year, up to the
+ * earlier of their latest years (as /api/ppp does, PRI-270).
  */
 function pppAdjustments(t: StrategyTargets, now: Date, dataYearOf: (territory: string) => number | undefined = () => REFERENCE_DATA.ppp.dataYear!) {
   const policy = { mode: t.pppStaleness?.mode ?? 'cap', maxAgeYears: t.pppStaleness?.maxAgeYears ?? DEFAULT_PPP_MAX_AGE_YEARS };
   const cpi = t.pppStaleness?.cpi ?? {};
-  const baseCpi = cpi[t.base.territory];
+  const base = t.base.territory;
+  const currentYear = now.getUTCFullYear();
+  if (isCpiLevelsTable(cpi)) {
+    const series = (territory: string): Record<number, number> | undefined =>
+      cpi[territory] ? Object.fromEntries(Object.entries(cpi[territory]).map(([year, level]) => [Number(year), decimalToNumber(level)])) : undefined;
+    return (territory: string): PppStalenessResult => {
+      const dataYear = dataYearOf(territory) ?? currentYear;
+      const own = series(territory);
+      const baseSeries = series(base);
+      const endYear = Math.min(latestCpiYear(own, dataYear) ?? -Infinity, latestCpiYear(baseSeries, dataYear) ?? -Infinity);
+      // No later year in either series: no CPI to inflate with (past the limit), never a x1 "inflation"
+      const span = endYear > dataYear ? { cpiRatio: cpiRatioSince(own, dataYear, endYear), baseCpiRatio: cpiRatioSince(baseSeries, dataYear, endYear) } : {};
+      const result = pppStalenessAdjustment(dataYear, currentYear, policy, span);
+      if (result.ok) return result.stale ? { ...result, note: `${result.note} (CPI ${dataYear} to ${endYear})` } : result;
+      if (policy.mode !== 'inflate') return result;
+      const who = territory === base ? `the base territory ${base}` : `${territory} and the base territory ${base}`;
+      return { ...result, reason: `PPP data from ${dataYear} is ${result.ageYears} years old and the CPI levels given don't cover ${dataYear} and a later year for ${who}` };
+    };
+  }
+  const ratios = cpi as Record<string, Decimal>;
+  const baseCpi = ratios[base];
   return (territory: string) =>
-    pppStalenessAdjustment(dataYearOf(territory) ?? now.getUTCFullYear(), now.getUTCFullYear(), policy, {
-      ...(cpi[territory] ? { cpiRatio: decimalToNumber(cpi[territory]) } : {}),
+    pppStalenessAdjustment(dataYearOf(territory) ?? currentYear, currentYear, policy, {
+      ...(ratios[territory] ? { cpiRatio: decimalToNumber(ratios[territory]) } : {}),
       ...(baseCpi ? { baseCpiRatio: decimalToNumber(baseCpi) } : {}),
     });
+}
+
+/**
+ * CPI ratios hold one span per territory, so the base's one ratio fits only
+ * one data year: with territories whose figures are from different years
+ * (household PPP), refuse ratios when the stale ones' years differ (board
+ * decision PRI-270); CPI levels by year price them.
+ */
+function refuseRatiosOverYears(t: StrategyTargets, now: Date, dataYearOf: (territory: string) => number | undefined, territories: string[]) {
+  const staleness = t.pppStaleness;
+  if (staleness?.mode !== 'inflate' || !staleness.cpi || isCpiLevelsTable(staleness.cpi)) return;
+  const maxAgeYears = staleness.maxAgeYears ?? DEFAULT_PPP_MAX_AGE_YEARS;
+  const byYear = new Map<number, string[]>();
+  for (const territory of [...new Set(territories)].sort()) {
+    const year = dataYearOf(territory);
+    if (year === undefined || now.getUTCFullYear() - year <= maxAgeYears) continue;
+    byYear.set(year, [...(byYear.get(year) ?? []), territory]);
+  }
+  if (byYear.size < 2) return;
+  const groups = [...byYear.keys()].sort((a, b) => a - b).map((year) => `${year} (${byYear.get(year)!.join(', ')})`);
+  const listed = `${groups.slice(0, -1).join(', ')} and ${groups[groups.length - 1]}`;
+  throw new PricingSpecError([
+    `targets.pppStaleness.cpi: CPI ratios fit one data year, but the stale territories' household PPP data is from ${listed}; give CPI levels by year instead ({ "${t.base.territory}": { "<year>": "<CPI>", ... } }, for every territory), so each is compared with the base territory over its own years`,
+  ]);
 }

@@ -140,6 +140,27 @@ products:
     expect(parsePricingSpec(yamlToJson(yaml))).toEqual(parsePricingSpec(JSON.stringify(asJson)));
   });
 
+  it('reads a CPI levels table: years as keys, levels as written (PRI-270)', () => {
+    const yaml = `kind: pricingkit.spec
+schemaVersion: 1
+app: { bundleId: ${BUNDLE} }
+products:
+  - product: { platform: apple, type: subscription, id: ${A} }
+    targets:
+      type: strategy
+      strategy: ppp-household
+      base: { territory: GB, amount: 4.99 }
+      pppStaleness:
+        mode: inflate
+        cpi:
+          GB: { 2021: 100.0, 2026: 125.4 }
+          AR: { 2021: 100, 2026: 310 }
+`;
+    const json = JSON.parse(yamlToJson(yaml));
+    expect(json.products[0].targets.pppStaleness.cpi).toEqual({ GB: { '2021': '100.0', '2026': '125.4' }, AR: { '2021': '100', '2026': '310' } });
+    expect(parsePricingSpec(yamlToJson(yaml)).products[0].targets).toMatchObject({ pppStaleness: { cpi: { GB: { '2021': '100', '2026': '125.4' } } } });
+  });
+
   it('knows YAML files by extension', () => {
     expect(['a.yaml', 'b.YML', 'c.json', 'd'].map(isYamlPath)).toEqual([true, true, false, false]);
   });

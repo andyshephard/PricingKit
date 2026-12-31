@@ -919,11 +919,33 @@ export const referenceData: DocPage = {
               <code>maxAgeDays</code>, so <code>freshness.refuseStale</code> refuses the plan.
             </li>
             <li>
-              <code>&quot;mode&quot;: &quot;inflate&quot;</code> carries the factor forward with <code>cpi</code>: each territory&apos;s CPI now over
-              its CPI in the data year (the base territory&apos;s is required), so the multiplier becomes multiplier x cpi[t] / cpi[base]. Territories
-              without a ratio are priced as under cap.
+              <code>&quot;mode&quot;: &quot;inflate&quot;</code> carries the factor forward with <code>cpi</code>, in one of two forms (one per
+              table; the base territory&apos;s entry is required):
+              <ul>
+                <li>
+                  Ratios: each territory&apos;s CPI now over its CPI in the data year, the base territory&apos;s over the same years, so the
+                  multiplier becomes multiplier x cpi[t] / cpi[base]. One base ratio fits one data year: with <code>ppp-household</code>, a plan
+                  whose stale territories have figures from different years is refused (<code>INVALID_SPEC</code>, naming the years and territories).
+                </li>
+                <li>
+                  CPI levels by year: each territory and the base are compared over the territory&apos;s own data year, up to the latest year both
+                  give, as <code>/api/ppp</code> does. This works whatever the territories&apos; data years.
+                </li>
+              </ul>
+              Territories without CPI (no ratio, or no level for their data year and a later one) are priced as under cap.
             </li>
           </ul>
+          <CodeBlock
+            example
+            lang="json"
+            code={`"pppStaleness": {
+  "mode": "inflate",
+  "cpi": {
+    "US": { "2021": "100", "2025": "118.2", "2026": "121.5" },
+    "AR": { "2021": "100", "2025": "1650", "2026": "2290" }
+  }
+}`}
+          />
           <p>
             The web app&apos;s <code>/api/ppp</code> applies the same policy per country to whichever live figure it uses, by that figure&apos;s year (
             <code>?pppStale=cap|inflate&amp;pppMaxAge=3</code>): capped countries keep their old figure, flagged <code>pppStale</code>, and inflate

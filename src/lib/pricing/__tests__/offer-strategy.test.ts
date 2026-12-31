@@ -69,6 +69,13 @@ describe('offer strategy pricing: parsing', () => {
     expect(problems(promo({ type: 'strategy', strategy: 'ppp', base: { territory: 'GB', amount: '4.99' }, rounding: 'nearest-tier' })).length).toBeGreaterThan(0);
   });
 
+  it('takes the stale-PPP CPI table as ratios or as levels by year, one form per table (PRI-270)', () => {
+    const household = (cpi: object) => promo({ type: 'strategy', strategy: 'ppp-household', base: { territory: 'GB', amount: '4.99' }, pppStaleness: { mode: 'inflate', cpi } });
+    expect((parseOfferSpec(household({ GB: { '2021': '100.0', '2026': '125' } })).pricing as StrategyOfferRule).pppStaleness?.cpi).toEqual({ GB: { '2021': '100', '2026': '125' } });
+    expect(problems(household({ GB: '1.2' }))).toEqual([]);
+    expect(problems(household({ GB: '1.2', AR: { '2021': '100' } })).join('\n')).toMatch(/not both/);
+  });
+
   it('takes an optional rounding on percentOfCurrent and fixed, and leaves rules without one as they were', () => {
     const percent = { type: 'percentOfCurrent', percent: '50', basis: 'perPeriod', snap: 'nearest' };
     expect(parseOfferSpec(promo(percent)).pricing).toEqual(percent);

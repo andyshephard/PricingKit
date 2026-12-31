@@ -180,6 +180,71 @@ describe('specTargets', () => {
         expect(Number(inflated.targets.AR.amount)).toBeCloseTo(2 * Number(capped.targets.AR.amount), 1);
       });
 
+      describe('inflate with CPI levels by year (PRI-270)', () => {
+        const withQa = (): ProductPriceState => ({ ...withAr(), territories: { ...withAr().territories, QA: { territory: 'QA', currency: 'QAR', current: { currency: 'QAR', amount: '18' } } } });
+        const capped = () => specTargets({ product: appleSub, targets: household({ territories: ['GB', 'AR'] }) }, withAr(), { now });
+
+        it("compares a territory (AR, 2021 data) and a 2025 base over the territory's own years", () => {
+          const cpi = { AR: { '2021': '100', '2026': '300' }, GB: { '2021': '100', '2025': '120', '2026': '125' } };
+          const result = specTargets({ product: appleSub, targets: household({ territories: ['GB', 'AR'], pppStaleness: { mode: 'inflate', cpi } }) }, withAr(), { now });
+          expect(result.pppPastLimit).toBeUndefined();
+          // (300 / 100) / (125 / 100) = 2.4; the base's 2025 -> 2026 ratio alone (as ratios read from the docs gave) would be 2.88
+          expect(Number(result.targets.AR.amount)).toBeCloseTo(2.4 * Number(capped().targets.AR.amount), 1);
+          expect(result.warnings).toEqual([{ territory: 'AR', message: 'PPP data from 2021 inflated by relative CPI x2.4000 (CPI 2021 to 2026)' }]);
+          expect(result.targets.GB).toEqual(capped().targets.GB);
+        });
+
+        it('ends at the earlier of the two latest years, and a missing data year is past the limit (priced anyway)', () => {
+          const shorter = { AR: { '2021': '100', '2025': '250', '2026': '300' }, GB: { '2021': '100', '2025': '125' } };
+          const result = specTargets({ product: appleSub, targets: household({ territories: ['GB', 'AR'], pppStaleness: { mode: 'inflate', cpi: shorter } }) }, withAr(), { now });
+          expect(Number(result.targets.AR.amount)).toBeCloseTo(2 * Number(capped().targets.AR.amount), 1);
+          const noYear = { AR: { '2022': '100', '2026': '300' }, GB: { '2021': '100', '2026': '125' } };
+          const missing = specTargets({ product: appleSub, targets: household({ territories: ['GB', 'AR'], pppStaleness: { mode: 'inflate', cpi: noYear } }) }, withAr(), { now });
+          expect(missing.pppPastLimit).toEqual(['AR']);
+          expect(missing.targets.AR).toEqual(capped().targets.AR);
+        });
+
+        it('no year after the data year (territory or base) is past the limit, never inflated by x1', () => {
+          for (const cpi of [
+            { AR: { '2021': '100' }, GB: { '2021': '100', '2026': '125' } },
+            { AR: { '2021': '100', '2026': '300' }, GB: { '2021': '100' } },
+          ]) {
+            const result = specTargets({ product: appleSub, targets: household({ territories: ['GB', 'AR'], pppStaleness: { mode: 'inflate', cpi } }) }, withAr(), { now });
+            expect(result.pppPastLimit, JSON.stringify(cpi)).toEqual(['AR']);
+            expect(result.targets.AR).toEqual(capped().targets.AR);
+            expect(result.warnings).toEqual([{ territory: 'AR', message: expect.stringMatching(/don't cover 2021 and a later year for AR and the base territory GB; priced with it anyway/) }]);
+          }
+        });
+
+        it('refuses ratios when the stale territories have different data years, naming them; levels price them', () => {
+          const targets = (cpi: object) => household({ territories: ['GB', 'AR', 'QA'], pppStaleness: { mode: 'inflate', maxAgeYears: 1, cpi } });
+          let error: unknown;
+          try {
+            specTargets({ product: appleSub, targets: targets({ AR: '3', QA: '1.1', GB: '1.2' }) }, withQa(), { now });
+          } catch (e) {
+            error = e;
+          }
+          expect(error).toBeInstanceOf(PricingSpecError);
+          expect((error as PricingSpecError).code).toBe('INVALID_SPEC');
+          expect((error as PricingSpecError).issues).toEqual([expect.stringMatching(/2021 \(AR\) and 2024 \(QA\).*CPI levels by year/)]);
+          const levels = targets({ AR: { '2021': '100', '2026': '300' }, QA: { '2024': '100', '2026': '104' }, GB: { '2021': '100', '2024': '115', '2026': '125' } });
+          const result = specTargets({ product: appleSub, targets: levels }, withQa(), { now });
+          expect(result.pppPastLimit).toBeUndefined();
+          expect(result.warnings?.map((w) => w.territory)).toEqual(['AR', 'QA']);
+        });
+
+        it('parses levels by year, and refuses a table mixing both forms, bad years and a base without CPI', () => {
+          const parsed = parsePricingSpec(spec([{ product: appleSub, targets: household({ pppStaleness: { mode: 'inflate', cpi: { AR: { '2021': '100.0', '2026': '300' }, GB: { '2021': '100', '2026': '125' } } } }) }]));
+          expect(parsed.products[0].targets).toMatchObject({ pppStaleness: { cpi: { AR: { '2021': '100', '2026': '300' } } } });
+          expect(problems(spec([{ product: appleSub, targets: household({ pppStaleness: { mode: 'inflate', cpi: { AR: { '2021': '100' }, GB: '1.2' } } }) }]))).toEqual([
+            expect.stringMatching(/pppStaleness\.cpi: give CPI ratios for every territory or CPI levels by year for every territory/),
+          ]);
+          expect(problems(spec([{ product: appleSub, targets: household({ pppStaleness: { mode: 'inflate', cpi: { GB: { '21': '100' } } } }) }])).join('\n')).toMatch(/year/);
+          expect(problems(spec([{ product: appleSub, targets: household({ pppStaleness: { mode: 'inflate', cpi: { GB: {} } } }) }])).join('\n')).toMatch(/at least one year/);
+          expect(problems(spec([{ product: appleSub, targets: household({ pppStaleness: { mode: 'inflate', cpi: { AR: { '2021': '100' } } } }) }]))).toEqual([expect.stringMatching(/needs cpi for the base territory GB/)]);
+        });
+      });
+
       it('a territory with no household figure is priced with the default multiplier and a warning, never skipped', () => {
         const result = specTargets({ product: appleSub, targets: household({ territories: ['GB', 'TW'] }) }, withAr(), { now });
         expect(result.targets.TW).toBeDefined();
