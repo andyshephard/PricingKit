@@ -12,7 +12,7 @@ beforeEach(() => {
 });
 
 describe('GET /api/region-currencies', () => {
-  it("answers each region's currency and Play's USD rate for it (USD 100 converted, tax taken out)", async () => {
+  it("answers each region's currency, Play's USD rate for it (USD 100 converted, tax taken out) and its tax factor", async () => {
     fetchMock.mockResolvedValue({
       regionVersion: { version: '2025/03' },
       convertedRegionPrices: {
@@ -26,6 +26,8 @@ describe('GET /api/region-currencies', () => {
       regionsVersion: '2025/03',
       currencies: { US: 'USD', DE: 'EUR' },
       usdRates: { US: { currency: 'USD', unitsPerUsd: 1 }, DE: { currency: 'EUR', unitsPerUsd: 0.92 } },
+      // PRI-265: price over price before tax, only where Play reports the tax (US here reports none)
+      taxFactors: { DE: 110 / 92 },
     });
   });
 });

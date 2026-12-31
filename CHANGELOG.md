@@ -6,6 +6,14 @@ PricingKit follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). E
 
 ## [Unreleased]
 
+### Upgrade notes
+
+1. **Plans are now written as change set schema version 5** (it adds the local-tax note inputs). 2.1.0 and earlier refuse them as written by a newer PricingKit, so make plans again after a downgrade. Plans written by earlier versions still apply.
+
+### Added
+
+- **Include local tax so proceeds match** (opt-in, per run; idea from GitHub PR #12 by Persie0). Customer prices include VAT/GST in most countries but not in the US, so a strategy's "equivalent" price in a VAT country pays you less. Ticked in the bulk pricing dialogs (App Store subscriptions and in-app purchases, Google Play base plans and one-time products), or `includeLocalTax: true` on a spec's `strategy` target, each territory's price is multiplied by its tax factor over the base territory's, before rounding and snapping. The factors are the stores' own figures, never a built-in table: on the App Store, customer price over proceeds compared with the US (from the price equalizations PricingKit already reads; the commission cancels out); on Google Play, each region's price over its price before tax (from the price conversion it already reads). Factors are never capped: one outside 1.00 to 1.35 gets a warning and is still used, and a territory without a figure is priced without the adjustment, with a warning (a base territory without one: every territory, one warning). The review shows each territory's factor, its source and the price without it; plans record them in the `priceChanges` notes (not covered by the plan hash) and `pricingkit diff` lists them. Not with `"measure": "proceeds"` on the same product (`LOCAL_TAX_WITH_PROCEEDS`). `GET /api/region-currencies` and the App Store `store-rates` routes also answer `taxFactors`. See /docs/pricing-by-proceeds#local-tax.
+
 ### Fixed
 
 - App Store in-app purchase offer codes priced with a strategy: when several offers in one plan share an in-app purchase, Apple's own conversion is now read for the first one that needs it. Before, if the first offer didn't need it, a later offer's territories billed in a currency with no other rate were skipped instead of priced at Apple's conversion.

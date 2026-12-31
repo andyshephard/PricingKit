@@ -131,6 +131,8 @@ export const pricingStrategies: DocPage = {
           The bulk pricing dialogs (App Store subscriptions, Google Play base plans, and in-app purchases on both stores) take a strategy, a base
           territory and a base price, preview every country, and show the changes for review before anything is applied. App Store subscriptions
           remember their own base territory; in-app purchase bulk pricing starts from the product&apos;s own price schedule base territory.
+          &quot;Include local tax so proceeds match&quot; (off by default, per run) adjusts each price by the store&apos;s own tax figures: see{' '}
+          <DocLink to="pricing-by-proceeds#local-tax">Including local tax</DocLink>.
         </p>
       ),
     },
@@ -175,6 +177,10 @@ export const pricingStrategies: DocPage = {
               <code>exchangeRates</code> uses the fallback rate; one missing from both uses the store&apos;s own conversion, read at plan time
               (Google Play&apos;s price conversion, or the App Store&apos;s equalizations of the subscription&apos;s USA price point nearest USD 100, as in the bulk dialog). Each
               such territory gets a plan warning naming the source and the rate. Only with no rate anywhere is it skipped, as needing a manual price.
+            </li>
+            <li>
+              <code>includeLocalTax: true</code> multiplies each territory&apos;s price by its tax factor over the base territory&apos;s, read from the
+              store at plan time (see <DocLink to="pricing-by-proceeds#local-tax">Including local tax</DocLink>).
             </li>
             <li>
               No strategy has a minimum price of its own: a price is the index figure, then rounding and snapping. The stores&apos; own minimums
@@ -771,6 +777,61 @@ export const pricingByProceeds: DocPage = {
           <code>pricingkit diff</code> shows Proceeds and Tax columns. Like the existing-subscriber classes, these are planner notes not covered by the
           plan hash, and <code>diff</code> marks them as such. Only store-reported proceeds (App Store) go into the ops themselves.
         </p>
+      ),
+    },
+    {
+      id: 'local-tax',
+      title: 'Including local tax',
+      body: (
+        <>
+          <p>
+            Customer prices include VAT or GST in most countries (about 20% in the UK and much of the EU, up to 27%), while US prices on both stores
+            leave sales tax out. A strategy sets the customer price, so a &quot;PPP-equivalent&quot; price in a VAT country pays you less than the same
+            equivalent in the US. Including local tax raises each country&apos;s price by its tax relative to the base territory&apos;s, so proceeds
+            line up. It is opt-in and off by default: the &quot;Include local tax so proceeds match&quot; checkbox in the bulk pricing dialogs, or{' '}
+            <code>includeLocalTax: true</code> on a spec&apos;s <code>strategy</code> target. The base amount stays a customer price.
+          </p>
+          <CodeBlock
+            example
+            lang="json"
+            code={`{ "type": "strategy", "strategy": "ppp", "base": { "territory": "US", "amount": "9.99" }, "includeLocalTax": true }`}
+          />
+          <ul>
+            <li>
+              <strong>The figures are the stores&apos; own</strong>, never a table PricingKit keeps. App Store: each territory&apos;s customer price over its
+              proceeds, divided by the US one&apos;s, from the equalizations of the USA price point nearest USD 100 (the same read as the store&apos;s
+              conversion). Apple&apos;s commission is the same in every territory, so it cancels out, and what is left is the tax plus any levy Apple
+              takes out of proceeds there. Google Play: each region&apos;s price over its price before tax, from Play&apos;s price conversion.
+            </li>
+            <li>
+              The factor applied is the territory&apos;s over the base territory&apos;s, after the strategy&apos;s multiplier and exchange rate and before
+              rounding, snapping and Google Play&apos;s minimum price, so what you review is what is sent.
+            </li>
+            <li>
+              Factors are used as read, never capped. A territory whose own factor is outside 1.00 to 1.35 gets a warning and keeps the factor. A
+              territory with no figure is priced without the adjustment, with a warning; a base territory with none (or figures that couldn&apos;t be
+              read) prices every territory without it, with one warning. Nothing is skipped.
+            </li>
+            <li>
+              The review shows, per territory, the factor, where it came from and the price without it. Plans record the factor, its source, when it
+              was read and the target without it in each op&apos;s <code>priceChanges</code> note (not covered by the plan hash), and{' '}
+              <code>pricingkit diff</code> lists them.
+            </li>
+            <li>
+              It costs no extra request on Google Play. On the App Store it reads the store&apos;s conversion (two requests per product) if it
+              wasn&apos;t read already.
+            </li>
+          </ul>
+          <Callout title="Not with measure: proceeds.">
+            For a strategy target, <code>&quot;measure&quot;: &quot;proceeds&quot;</code> gives the same ratio between territories, but the base amount then
+            means proceeds, so the base territory itself is repriced, and on Google Play it needs an assumed commission. Including local tax keeps your
+            base price as it is. A spec product with both is refused (<code>LOCAL_TAX_WITH_PROCEEDS</code>), as they would take the tax out twice.
+          </Callout>
+          <Callout title="Not yet confirmed on a test app.">
+            Whether Google Play reports a tax amount for every region (a region without one gets a warning, never a guess of no tax), and whether
+            it includes anything besides VAT or GST.
+          </Callout>
+        </>
       ),
     },
   ],

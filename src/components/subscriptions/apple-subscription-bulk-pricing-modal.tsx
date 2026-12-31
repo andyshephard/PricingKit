@@ -34,6 +34,9 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { ReviewDialog } from '@/components/pricing/review-dialog';
 import { priceWarnings } from '@/components/pricing/price-warnings';
 import { RegionPriceWarnings } from '@/components/pricing/region-price-warnings';
+import { LocalTaxOption } from '@/components/pricing/local-tax-option';
+import { localTaxDetail, withLocalTax } from '@/components/pricing/local-tax';
+import type { CalculatedPrice } from '@/lib/pricing';
 import {
   describeResolvedMismatch,
   isReviewStale,
@@ -180,7 +183,10 @@ interface PreviewPrice {
   /** Why no price could be calculated (e.g. missing exchange rate); never applied */
   error?: string;
   /** Non-fatal notes on the calculated price (e.g. a suspect index figure or stale PPP data) */
-  warnings?: string[];
+  warnings?: string[];  /** Include local tax (PRI-265): the factor applied, its source and the price without it */
+  localTaxFactor?: number;
+  localTaxSource?: CalculatedPrice['localTaxSource'];
+  priceWithoutLocalTax?: CalculatedPrice['priceWithoutLocalTax'];
 }
 
 export function AppleSubscriptionBulkPricingModal({
@@ -199,6 +205,8 @@ export function AppleSubscriptionBulkPricingModal({
   const [inputMode, setInputMode] = useState<'tier' | 'manual'>('tier');
   const [strategy, setStrategy] = useState<PricingStrategy>('ppp');
   const [rounding, setRounding] = useState<RoundingMode>('nearest-tier');
+  // Opt-in, per run (PRI-265): include local tax so proceeds match
+  const [includeLocalTax, setIncludeLocalTax] = useState(false);
   const [selectedRegions, setSelectedRegions] = useState<Set<string>>(new Set());
   const [startDate, setStartDate] = useState<string>('');
   const [isSaving, setIsSaving] = useState(false);
@@ -386,8 +394,15 @@ export function AppleSubscriptionBulkPricingModal({
       [...Object.values(actualCurrencies), baseCurrency].some((c) => c !== 'USD' && !(exchangeRates?.rates[c] && exchangeRates.rates[c] > 0)),
     [open, exchangeRatesFetched, actualCurrencies, baseCurrency, exchangeRates]
   );
-  const storeRates = useAppleStoreRates(subscription.id, needsStoreRates).data;
-  const rateOptions = useMemo(() => (storeRates ? { store: storeRates } : {}), [storeRates]);
+  // The same read carries the App Store's tax factors: read it too when local tax is included (PRI-265)
+  const storeRatesQuery = useAppleStoreRates(subscription.id, needsStoreRates || (open && includeLocalTax));
+  const storeRates = storeRatesQuery.data;
+  const storeRateOptions = useMemo(() => (storeRates ? { store: storeRates } : {}), [storeRates]);
+  const localTax = useMemo(
+    () => withLocalTax(storeRateOptions, { include: includeLocalTax, read: storeRates, store: 'app-store', baseRegion, loading: Boolean(storeRatesQuery.isLoading) }),
+    [storeRateOptions, includeLocalTax, storeRates, baseRegion, storeRatesQuery.isLoading]
+  );
+  const rateOptions = localTax.rateOptions;
 
   // Custom strategy: the table's multipliers, plus each territory it leaves out filled with its PPP multiplier
   const customPrices = useMemo(
@@ -477,6 +492,9 @@ export function AppleSubscriptionBulkPricingModal({
         noTierData: !closestTier,
         multiplier: calculated.multiplier,
         multiplierSource: calculated.multiplierSource,
+        ...(calculated.localTaxFactor !== undefined
+          ? { localTaxFactor: calculated.localTaxFactor, localTaxSource: calculated.localTaxSource, priceWithoutLocalTax: calculated.priceWithoutLocalTax }
+          : {}),
         warnings: calculated.warnings,
       };
     });
@@ -820,6 +838,7 @@ export function AppleSubscriptionBulkPricingModal({
       setInputMode('tier');
       setStrategy('ppp');
       setRounding('nearest-tier');
+      setIncludeLocalTax(false);
       setUserTouchedRegion(false);
       setHasInitializedSelection(false);
       if (isApproved) {
@@ -1071,6 +1090,7 @@ export function AppleSubscriptionBulkPricingModal({
                 </div>
               </TooltipProvider>
               {strategy === 'custom' && <CustomMultipliersInput custom={custom} baseRegion={baseRegion} pricing={customPrices} />}
+              <LocalTaxOption id="include-local-tax" checked={includeLocalTax} onCheckedChange={setIncludeLocalTax} store="app-store" state={localTax} />
             <ReferenceDataBadges entries={pppMetadata?.freshness} only={referenceDataFor(strategy, { pppFills: Object.keys(customPrices?.filled ?? {}).length > 0, appleTiers: true })} />
             </div>
 
@@ -1366,6 +1386,7 @@ export function AppleSubscriptionBulkPricingModal({
                                   </Tooltip>
                                 )}
                                 {!preview.noTierData && <RegionPriceWarnings warnings={priceWarnings(preview)} />}
+                                {localTaxDetail(preview) && <p className="mt-1 text-xs font-normal text-muted-foreground">{localTaxDetail(preview)}</p>}
                               </TableCell>
                               <TableCell className="text-right">
                                 {preview.priceChange !== null ? (
@@ -1417,7 +1438,7 @@ export function AppleSubscriptionBulkPricingModal({
           </Button>
           <Button
             onClick={handleApplyClick}
-            disabled={previewPrices.length === 0 || isSaving || resolveMutation.isPending || updateMutation.isPending}
+            disabled={previewPrices.length === 0 || isSaving || resolveMutation.isPending || updateMutation.isPending || localTax.pending}
           >
             {isSaving || resolveMutation.isPending || updateMutation.isPending ? (
               <>
@@ -1447,6 +1468,7 @@ export function AppleSubscriptionBulkPricingModal({
             beforeAmount: item.oldAmount,
             afterAmount: item.newAmount,
             note: customPrices?.fillNote(item.regionCode),
+            detail: localTaxDetail(previewPrices.find((p) => p.territoryCode === item.regionCode)),
           }))}
           unchangedCount={updateSummary?.staying.length}
           warning={

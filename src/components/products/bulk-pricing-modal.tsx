@@ -34,6 +34,8 @@ import { ReviewDialog } from '@/components/pricing/review-dialog';
 import { priceWarnings } from '@/components/pricing/price-warnings';
 import { playPriceRangeWarnings, raiseToPlayMinimum } from '@/components/pricing/play-price-range';
 import { RegionPriceWarnings } from '@/components/pricing/region-price-warnings';
+import { LocalTaxOption } from '@/components/pricing/local-tax-option';
+import { localTaxDetail, withLocalTax } from '@/components/pricing/local-tax';
 import { isReviewStale, selectedRegionPrices, STALE_REVIEW_MESSAGE, takeReviewSnapshot, type ReviewSnapshot } from '@/components/pricing/review-snapshot';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -183,7 +185,8 @@ export function BulkPricingModal({
   // Google Play: each region's billing currency now (live, shared with the
   // product page). A region Play moved to a new currency (AR: ARS -> USD) is
   // flagged and priced in the new one, never the stored price's.
-  const regionCurrencies = useRegionCurrencies(platform === 'google').data;
+  const regionCurrenciesQuery = useRegionCurrencies(platform === 'google');
+  const regionCurrencies = regionCurrenciesQuery.data;
   const liveCurrencies = regionCurrencies?.currencies;
   const googleLive = platform === 'google' ? liveCurrencies : undefined;
   // Play's own USD conversion: the rate for a currency the live exchange rates lack, before the fallback table (PRI-197)
@@ -245,6 +248,8 @@ export function BulkPricingModal({
   const [rounding, setRounding] = useState<RoundingMode>(
     platform === 'apple' ? 'nearest-tier' : 'nearest-99'
   );
+  // Opt-in, per run (PRI-265): include local tax so proceeds match
+  const [includeLocalTax, setIncludeLocalTax] = useState(false);
   const [selectedRegions, setSelectedRegions] = useState<Set<string>>(new Set());
 
   // PPP data from World Bank API
@@ -410,8 +415,10 @@ export function BulkPricingModal({
       [...allRegions.map((r) => r.currency), baseCurrency].some((c) => c !== 'USD' && !(exchangeRates?.rates[c] && exchangeRates.rates[c] > 0)),
     [platform, open, exchangeRatesFetched, allRegions, baseCurrency, exchangeRates]
   );
-  const appleStoreRates = useAppleInAppPurchaseStoreRates(product.sku, needsAppleStoreRates).data;
-  const rateOptions = useMemo(
+  // The same read carries the App Store's tax factors: read it too when local tax is included
+  const appleStoreRatesQuery = useAppleInAppPurchaseStoreRates(product.sku, needsAppleStoreRates || (platform === 'apple' && open && includeLocalTax));
+  const appleStoreRates = appleStoreRatesQuery.data;
+  const storeRateOptions = useMemo(
     () =>
       platform === 'apple'
         ? appleStoreRates
@@ -422,6 +429,20 @@ export function BulkPricingModal({
           : {},
     [platform, appleStoreRates, googleUsdRates]
   );
+  // Include local tax (PRI-265): the store's own tax factors, relative to the base region
+  const localTaxStore = platform === 'apple' ? ('app-store' as const) : ('google-play' as const);
+  const localTax = useMemo(
+    () =>
+      withLocalTax(storeRateOptions, {
+        include: includeLocalTax,
+        read: platform === 'apple' ? appleStoreRates : regionCurrencies ? { store: 'google-play', taxFactors: regionCurrencies.taxFactors } : undefined,
+        store: localTaxStore,
+        baseRegion,
+        loading: Boolean(platform === 'apple' ? appleStoreRatesQuery.isLoading : regionCurrenciesQuery.isLoading),
+      }),
+    [storeRateOptions, includeLocalTax, platform, appleStoreRates, regionCurrencies, localTaxStore, baseRegion, appleStoreRatesQuery.isLoading, regionCurrenciesQuery.isLoading]
+  );
+  const rateOptions = localTax.rateOptions;
 
 
   // Custom strategy: the table's multipliers, plus each territory it leaves out filled with its PPP multiplier
@@ -807,6 +828,7 @@ export function BulkPricingModal({
       setBasePrice(initialPrice);
       setStrategy('ppp');
       setRounding(platform === 'apple' ? 'nearest-tier' : 'nearest-99');
+      setIncludeLocalTax(false);
       setHasInitializedSelection(false);
       // Selected regions will be initialized by the useEffect once previewPrices is calculated
       // PPP data will be fetched by the useEffect
@@ -1058,6 +1080,7 @@ export function BulkPricingModal({
               </div>
             </TooltipProvider>
             {strategy === 'custom' && <CustomMultipliersInput custom={custom} baseRegion={baseRegion} pricing={customPrices} />}
+            <LocalTaxOption id="include-local-tax" checked={includeLocalTax} onCheckedChange={setIncludeLocalTax} store={localTaxStore} state={localTax} />
             <ReferenceDataBadges entries={pppMetadata?.freshness} only={referenceDataFor(strategy, { pppFills: Object.keys(customPrices?.filled ?? {}).length > 0, appleTiers: platform === 'apple' })} />
           </div>
 
@@ -1363,6 +1386,7 @@ export function BulkPricingModal({
                             </Tooltip>
                             )}
                             <RegionPriceWarnings warnings={[...priceWarnings(calculated), ...(platform === 'google' ? playPriceRangeWarnings(calculated) : [])]} />
+                            {localTaxDetail(calculated) && <p className="mt-1 text-xs font-normal text-muted-foreground">{localTaxDetail(calculated)}</p>}
                           </TableCell>
                           {platform === 'apple' && (
                             <TableCell className="text-right text-xs">
@@ -1415,7 +1439,7 @@ export function BulkPricingModal({
           </Button>
           <Button
             onClick={handleApplyClick}
-            disabled={previewPrices.length === 0 || isApplying}
+            disabled={previewPrices.length === 0 || isApplying || localTax.pending}
           >
             {isApplying ? (
               <>
@@ -1441,6 +1465,7 @@ export function BulkPricingModal({
             beforeAmount: item.oldAmount,
             afterAmount: item.newAmount,
             note: item.isRequired ? 'Base region' : changedTo.has(item.regionCode) ? `Currency change: billing now in ${changedTo.get(item.regionCode)}` : customPrices?.fillNote(item.regionCode),
+            detail: localTaxDetail(previewPrices.find((p) => p.regionCode === item.regionCode)),
           }))}
           unchangedCount={updateSummary?.staying.length}
           warning={reviewStale ? STALE_REVIEW_MESSAGE : undefined}

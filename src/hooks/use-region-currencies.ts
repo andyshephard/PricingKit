@@ -8,6 +8,8 @@ export interface RegionCurrencies {
   currencies: Record<string, string>;
   /** alpha-2 -> Play's own conversion out of US dollars (tax taken out), for currencies without a live exchange rate */
   usdRates?: Record<string, { currency: string; unitsPerUsd: number }>;
+  /** alpha-2 -> price over price before tax, from the same conversion (the opt-in local-tax adjustment, PRI-265) */
+  taxFactors?: Record<string, number>;
 }
 
 /**
