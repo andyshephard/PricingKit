@@ -149,25 +149,33 @@ export async function GET(request: Request) {
   };
 
   // Stale PPP factors: cap (used as they are, flagged) or inflate by CPI relative to the US.
-  // One CPI request covers both measures (GDP live figures; household live figures and the
-  // static household entries, which record their own years).
+  // Only live figures are inflated (the factor, then divided by today's rate). A static household
+  // entry is a ratio from its data year: inflating it would assume the exchange rate never moved
+  // since (PRI-271), so a stale one is used as it is and flagged, as under cap. One CPI request
+  // covers both measures; a CPI failure is reported only on the block that had a figure to inflate.
   const currentYear = now.getUTCFullYear();
   const maxAgeYears = policy.maxAgeYears ?? DEFAULT_PPP_MAX_AGE_YEARS;
-  const householdYears = [
-    ...Object.values(householdFigures).map((f) => f.year),
-    ...Object.values(HOUSEHOLD_PPP_INDEX).map((e) => e.year),
-  ];
-  const staleYears = [...Object.values(liveFigures).map((f) => f.year), ...householdYears].filter((y) => currentYear - y > maxAgeYears);
+  /** Years of the stale live figures the route will judge: a rate to divide by, not the US */
+  const staleLiveYears = (figures: Record<string, { year: number; currency?: string }>) =>
+    Object.entries(figures)
+      .filter(([region, f]) => region !== 'US' && currentYear - f.year > maxAgeYears && marketRateFor(f.currency ?? LOCAL_CURRENCIES[region]) !== undefined)
+      .map(([, f]) => f.year);
+  const gdpStaleYears = staleLiveYears(liveFigures);
+  const householdStaleYears = staleLiveYears(householdFigures);
+  const staleYears = [...gdpStaleYears, ...householdStaleYears];
   let cpi: Awaited<ReturnType<typeof getCpiSeries>> | undefined;
-  let cpiError: string | undefined;
+  let cpiFailed = false;
   if (policy.mode === 'inflate' && staleYears.length > 0) {
     try {
       cpi = await getCpiSeries(Math.min(...staleYears), now);
     } catch (error) {
       console.error('World Bank CPI error:', error);
-      cpiError = 'CPI data unavailable: stale PPP factors are used as they are';
+      cpiFailed = true;
     }
   }
+  const CPI_ERROR = 'CPI data unavailable: stale PPP factors are used as they are';
+  const gdpCpiError = cpiFailed && gdpStaleYears.length > 0 ? CPI_ERROR : undefined;
+  const householdCpiError = cpiFailed && householdStaleYears.length > 0 ? CPI_ERROR : undefined;
   type StaleRegion = { region: string; year: number; action: 'used' | 'inflated'; factorRatio?: number };
   /** The stale-PPP policy for one region's figure from `year`: the ratio to scale it by, and how it was judged */
   const judgeStale = (regionCode: string, year: number): { factorRatio: number; stale?: StaleRegion } => {
@@ -210,9 +218,10 @@ export async function GET(request: Request) {
     }
     if (!Object.hasOwn(HOUSEHOLD_PPP_INDEX, regionCode)) continue;
     const entry = HOUSEHOLD_PPP_INDEX[regionCode];
-    const { factorRatio, stale } = judgeStale(regionCode, entry.year);
-    if (stale) householdStale.push(stale);
-    household[regionCode] = { pppMultiplier: entry.pppMultiplier * factorRatio, source: 'static', pppYear: entry.year, ...(stale ? { pppStale: true } : {}) };
+    // Never inflated (see above): past the limit it is used as it is, flagged pppStale
+    const stale = regionCode !== 'US' && currentYear - entry.year > maxAgeYears;
+    if (stale) householdStale.push({ region: regionCode, year: entry.year, action: 'used' });
+    household[regionCode] = { pppMultiplier: entry.pppMultiplier, source: 'static', pppYear: entry.year, ...(stale ? { pppStale: true } : {}) };
   }
   const householdCount = (source: PppMeasureData['source']) => Object.values(household).filter((h) => h.source === source).length;
   const householdMetadata = {
@@ -222,7 +231,7 @@ export async function GET(request: Request) {
     worldBankRegions: householdCount('world-bank'),
     staticRegions: householdCount('static'),
     staleRegions: householdStale,
-    ...(cpiError ? { cpiError } : {}),
+    ...(householdCpiError ? { cpiError: householdCpiError } : {}),
   };
   const withHousehold = <T extends object>(regionCode: string, entry: T): T & { household?: PppMeasureData } =>
     Object.hasOwn(household, regionCode) ? { ...entry, household: household[regionCode] } : entry;
@@ -375,7 +384,7 @@ export async function GET(request: Request) {
         exchangeRatesSnapshotDate:
           exchangeRatesSource === 'fallback' ? FALLBACK_RATES_SNAPSHOT_DATE : undefined,
         ...(exchangeRatesAsOf ? { exchangeRatesAsOf } : {}),
-        pppStaleness: { ...policy, regions: staleRegions, ...(cpiError ? { error: cpiError } : {}) },
+        pppStaleness: { ...policy, regions: staleRegions, ...(gdpCpiError ? { error: gdpCpiError } : {}) },
         householdPpp: householdMetadata,
         freshness: freshnessFor({ ...(worldBank ? { baseYear: worldBank.baseYear } : {}), ...(imf ? { imf } : {}) }),
         ...(warning ? { warning } : {}),
