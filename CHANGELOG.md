@@ -6,6 +6,13 @@ PricingKit follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). E
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-31
+
+### Upgrade notes
+
+1. **Scripts calling `POST /api/apple/subscriptions/[id]/offers/plan`** send the offer rule as `pricing` (`{ "type": "percentOfCurrent", "percent": ..., "basis": ..., "snap": ... }`, or `"fixed"` / `"strategy"`) instead of top-level `percent` / `basis` / `snap`.
+2. **Plans are now written as change set schema version 4.** 2.0.1 and earlier refuse them, so make plans again after a downgrade. Plans written by earlier versions still apply.
+
 ### Added
 
 - **Command line and agents section on the home page**, with links to the CLI and MCP server setup guides.
