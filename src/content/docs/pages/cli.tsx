@@ -204,7 +204,8 @@ export const cliCommands: DocPage = {
             [
               <code key="k">mcp</code>,
               <>
-                An <DocLink to="agents">MCP server</DocLink> over stdio for agents.
+                An <DocLink to="agents">MCP server</DocLink> over stdio for agents. <code>--root &lt;dir&gt;</code>: the folder its tools read
+                and write (default: the folder it starts in).
               </>,
             ],
           ]}
@@ -608,8 +609,56 @@ export const agents: DocPage = {
       body: (
         <>
           <p>
-            Add it to your MCP client as a command that runs the launcher in your clone by its absolute path, started in the folder holding your spec
-            and rules files, with the credentials in its environment:
+            Any MCP client that starts local (stdio) servers can run it. The client starts the launcher in your clone by its absolute path, with{' '}
+            <code>mcp --root</code> and the folder holding your spec and rules files, and the credentials in the server&apos;s environment:
+          </p>
+          <CodeBlock example lang="bash" code={`node /path/to/pricingkit/bin/pricingkit.mjs mcp --root /path/to/your/pricing-files`} />
+          <p>
+            The tools read and write files only inside that folder. Without <code>--root</code> it is the folder the client starts the server in,
+            which not every client lets you choose. Set the credentials as for the CLI (<DocLink to="cli-install#credentials">Credentials</DocLink>),
+            pointing <code>ASC_PRIVATE_KEY_PATH</code> or <code>GOOGLE_APPLICATION_CREDENTIALS</code> at the key file rather than pasting the key
+            into a config file.
+          </p>
+          <Callout tone="warn">
+            Don&apos;t configure it as <code>npx pricingkit mcp</code>: outside the clone that downloads whatever the npm registry has under that name
+            and hands it your credentials. <strong>Pin the app</strong> with <code>PRICINGKIT_EXPECT_BUNDLE_ID</code> /{' '}
+            <code>PRICINGKIT_EXPECT_PACKAGE</code>, so a plan or spec for another app is refused before anything is read.
+          </Callout>
+        </>
+      ),
+    },
+    {
+      id: 'claude-code',
+      title: 'Claude Code',
+      level: 3,
+      body: (
+        <>
+          <p>Add it with <code>claude mcp add</code>; everything after <code>--</code> is the server&apos;s command:</p>
+          <CodeBlock
+            example
+            lang="bash"
+            code={`claude mcp add --transport stdio \\
+  --env PRICINGKIT_EXPECT_BUNDLE_ID=com.example.app \\
+  --env ASC_KEY_ID=... --env ASC_ISSUER_ID=... --env ASC_PRIVATE_KEY_PATH=/path/to/your-key-file \\
+  pricingkit -- node /path/to/pricingkit/bin/pricingkit.mjs mcp --root /path/to/your/pricing-files`}
+          />
+          <p>
+            The default (local) scope keeps the entry, environment included, in your own Claude Code settings. Don&apos;t add it with{' '}
+            <code>--scope project</code> while it holds credentials: that writes <code>.mcp.json</code> into the project, which is meant to be
+            committed.
+          </p>
+        </>
+      ),
+    },
+    {
+      id: 'claude-desktop',
+      title: 'Claude Desktop',
+      level: 3,
+      body: (
+        <>
+          <p>
+            Add a server to <code>claude_desktop_config.json</code> (macOS: <code>~/Library/Application Support/Claude/</code>, Windows:{' '}
+            <code>%APPDATA%\Claude\</code>) and restart Claude Desktop:
           </p>
           <CodeBlock
             example
@@ -618,8 +667,7 @@ export const agents: DocPage = {
   "mcpServers": {
     "pricingkit": {
       "command": "node",
-      "args": ["/path/to/pricingkit/bin/pricingkit.mjs", "mcp"],
-      "cwd": "/path/to/your/pricing-files",
+      "args": ["/path/to/pricingkit/bin/pricingkit.mjs", "mcp", "--root", "/path/to/your/pricing-files"],
       "env": {
         "PRICINGKIT_EXPECT_BUNDLE_ID": "com.example.app",
         "ASC_KEY_ID": "...", "ASC_ISSUER_ID": "...", "ASC_PRIVATE_KEY_PATH": "/path/to/your-key-file"
@@ -628,11 +676,53 @@ export const agents: DocPage = {
   }
 }`}
           />
-          <Callout tone="warn">
-            Don&apos;t configure it as <code>npx pricingkit mcp</code>: outside the clone that downloads whatever the npm registry has under that name
-            and hands it your credentials. <strong>Pin the app</strong> with <code>PRICINGKIT_EXPECT_BUNDLE_ID</code> /{' '}
-            <code>PRICINGKIT_EXPECT_PACKAGE</code>, so a plan or spec for another app is refused before anything is read.
-          </Callout>
+          <p>
+            Other clients that read an <code>mcpServers</code> file of this shape take the same entry: <code>command</code>, <code>args</code> and{' '}
+            <code>env</code>.
+          </p>
+        </>
+      ),
+    },
+    {
+      id: 'codex',
+      title: 'Codex',
+      level: 3,
+      body: (
+        <>
+          <p>
+            Add a server to <code>~/.codex/config.toml</code>:
+          </p>
+          <CodeBlock
+            example
+            lang="toml"
+            code={`[mcp_servers.pricingkit]
+command = "node"
+args = ["/path/to/pricingkit/bin/pricingkit.mjs", "mcp", "--root", "/path/to/your/pricing-files"]
+
+[mcp_servers.pricingkit.env]
+PRICINGKIT_EXPECT_BUNDLE_ID = "com.example.app"
+ASC_KEY_ID = "..."
+ASC_ISSUER_ID = "..."
+ASC_PRIVATE_KEY_PATH = "/path/to/your-key-file"`}
+          />
+          <p>
+            Keep it in your own <code>~/.codex/config.toml</code>, not a project&apos;s <code>.codex/config.toml</code>, while it holds
+            credentials.
+          </p>
+        </>
+      ),
+    },
+    {
+      id: 'chatgpt-and-web-apps',
+      title: 'ChatGPT and other web apps',
+      level: 3,
+      body: (
+        <>
+          <p>
+            ChatGPT and Claude in the browser connect only to remote MCP servers over HTTPS. <code>pricingkit mcp</code> is a local server on
+            purpose: your store credentials stay on your machine. Use a client that runs local servers (Claude Code, Claude Desktop, Codex and
+            similar), or let a coding agent with a terminal run the <DocLink to="cli-commands">pricingkit commands</DocLink> directly.
+          </p>
         </>
       ),
     },
@@ -670,7 +760,7 @@ export const agents: DocPage = {
           <p>
             There is no apply tool. Arguments are typed and can&apos;t start with <code>-</code>. File paths are relative, use only letters, digits,{' '}
             <code>.</code>, <code>_</code>, <code>-</code> and <code>/</code>, have no <code>..</code> segments, nothing under <code>.git/</code>, and
-            must resolve (following links) inside the server&apos;s working directory. Files read must be regular files of at most 16 MB.{' '}
+            must resolve (following links) inside the server&apos;s folder (<code>--root</code>). Files read must be regular files of at most 16 MB.{' '}
             <code>plan</code> and <code>offer_schedule</code> write only <code>.json</code> files, never into a folder or file whose name starts with <code>.</code>, and never
             replaces a file that isn&apos;t already a plan or state file.
           </p>

@@ -7,7 +7,7 @@ const doc = findDoc('')!;
 export const metadata: Metadata = {
   title: { absolute: 'Docs · PricingKit' },
   description: doc.page.description,
-  alternates: { canonical: '/docs' },
+  alternates: { canonical: '/docs', types: { 'text/markdown': '/docs.md' } },
 };
 
 export default function DocsHome() {
