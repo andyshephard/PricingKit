@@ -268,5 +268,5 @@ TypeScript path alias: `@/*` maps to `src/*`
 
 ## Repo hygiene
 - Do not commit planning/implementation/design `.md` files anywhere in the tree (repo root or `docs/`). Plans belong in PR descriptions, not the tree.
-- Record user-visible behaviour changes in `CHANGELOG.md` under `Unreleased`.
+- Record user-visible behaviour changes in `CHANGELOG.md` under `## [Unreleased]` at the top (add the heading if it isn't there; a release removes it).
 - Releases are SemVer `vX.Y.Z` tags with a GitHub release; the steps are in `CONTRIBUTING.md` (Releases). Work happens on ticket / feature branches; only the maintainer tags and pushes.

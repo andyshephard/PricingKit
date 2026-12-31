@@ -106,7 +106,7 @@ Run a single file with `npm test -- src/lib/google-play/__tests__/currency.test.
   (`fix(google-play): ...`, `feat(export): ...`, `docs: ...`, `test: ...`).
 - Describe what changed, why, and how you tested it. For anything that writes to a store,
   say which test asserts the request and whether you also tried it on a test app.
-- Add an entry under `Unreleased` in `CHANGELOG.md` for any user-visible behaviour change,
+- Add an entry under `## [Unreleased]` at the top of `CHANGELOG.md` (add that heading if it isn't there) for any user-visible behaviour change,
   with an upgrade note if self-hosters need to do something.
 - Update the docs pages (`src/content/docs`), and `README.md` / `CLAUDE.md` where they cover
   it, when you change behaviour, commands, environment variables or architecture.
@@ -117,7 +117,7 @@ Run a single file with `npm test -- src/lib/google-play/__tests__/currency.test.
 
 PricingKit uses [Semantic Versioning](https://semver.org/): patch for fixes, minor for new features, major for breaking changes (anything self-hosters, scripts calling the API, plan files or the CLI must adapt to).
 
-1. Move the `Unreleased` entries in `CHANGELOG.md` under `## [X.Y.Z] - YYYY-MM-DD`, and leave an empty `Unreleased` above it. Check every entry before tagging: no keys, tokens, IDs from real accounts, personal details or internal tracker links (the changelog is published at `/docs/changelog` and in the GitHub release).
+1. Move the `Unreleased` entries in `CHANGELOG.md` under `## [X.Y.Z] - YYYY-MM-DD`, and remove the `Unreleased` heading (it comes back with the next change). Check every entry before tagging: no keys, tokens, IDs from real accounts, personal details or internal tracker links (the changelog is published at `/docs/changelog` and in the GitHub release).
 2. Set the same version in `package.json` (`npm pkg set version=X.Y.Z && npm install --package-lock-only`); `pricingkit --version` reads it.
 3. Commit (`chore(release): vX.Y.Z`) on `main` once CI passes, then tag it: `git tag -a vX.Y.Z -m "PricingKit vX.Y.Z"`.
 4. Push the commit and the tag, and create the GitHub release from the tag with that version's CHANGELOG section as its notes (upgrade notes first).
