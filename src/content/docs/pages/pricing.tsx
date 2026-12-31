@@ -741,10 +741,11 @@ export const pricingByProceeds: DocPage = {
             Each territory snaps to the price point whose <code>proceeds</code>, as App Store Connect reports it for the subscription&apos;s price
             points, is nearest the target; <code>snap</code> applies to proceeds.
           </p>
-          <Callout tone="warn" title="Unconfirmed.">
-            That figure is Apple&apos;s per-price-point proceeds, which may not reflect your rate. It may not include the App Small Business
-            Program&apos;s 15%, or the lower rate on a subscription&apos;s second year (price points also report <code>proceedsYear2</code>, which
-            PricingKit doesn&apos;t use). Check a few territories against App Store Connect before relying on proceeds targets.
+          <Callout title="Your account's rate.">
+            That figure is Apple&apos;s per-price-point proceeds, and it follows your account&apos;s rate: on an account in the App Store Small
+            Business Program it is the 15% commission figure (confirmed on a real account, December 2026). On a standard account, the lower
+            commission on a subscription&apos;s second year of paid service isn&apos;t used: price points also report <code>proceedsYear2</code>,
+            which PricingKit doesn&apos;t read, so proceeds targets are matched against first-year proceeds.
           </Callout>
         </>
       ),
