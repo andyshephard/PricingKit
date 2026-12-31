@@ -137,6 +137,8 @@ function money(currency: string, amount: number): Money {
 
 export class FakePlay {
   calls: Array<{ method: string; path: string }> = [];
+  /** Tax per region as a fraction of the tax-exclusive price (default none): convertRegionPrices adds it and reports it */
+  taxRates: Record<string, number> = {};
   subscription = {
     productId: 'pro',
     regionsVersion: { version: '2025/03' },
@@ -161,13 +163,15 @@ export class FakePlay {
     options.budget?.consume('google');
     this.calls.push({ method, path });
     if (path.endsWith('/pricing:convertRegionPrices')) {
-      // No tax, fixed FX: converting a region's own price gives it back
+      // Fixed FX, tax from taxRates (none by default): converting a region's own price gives it back
       const input = (options.body as { price: Money }).price;
       const amount = Number(input.units) + (input.nanos ?? 0) / 1e9;
       const usd = amount / Object.values(REGIONS).find((r) => r.currency === input.currencyCode)!.perUsd;
       const converted: Record<string, unknown> = {};
       for (const [region, r] of Object.entries(REGIONS)) {
-        converted[region] = { regionCode: region, price: money(r.currency, usd * r.perUsd), taxAmount: money(r.currency, 0) };
+        const exclusive = usd * r.perUsd;
+        const tax = exclusive * (this.taxRates[region] ?? 0);
+        converted[region] = { regionCode: region, price: money(r.currency, exclusive + tax), taxAmount: money(r.currency, tax) };
       }
       return { convertedRegionPrices: converted, regionVersion: { version: '2025/10' } };
     }

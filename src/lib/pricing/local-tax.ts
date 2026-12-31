@@ -112,3 +112,20 @@ export function localTaxAdjustment(factors: LocalTaxFactors, territory: readonly
   }
   return { factor: own / baseFactor, territoryFactor: own, source: factors.store, warnings };
 }
+
+/**
+ * The factors to price a run with, checked against its base territory once:
+ * a base with no figure prices every territory without the adjustment, with
+ * one warning (named by the base territory), never a skip. `factors`
+ * undefined means none were read.
+ */
+export function localTaxForBase(
+  factors: LocalTaxFactors | undefined,
+  store: LocalTaxSource,
+  base: readonly string[]
+): { localTax?: LocalTaxFactors; warning?: string } {
+  const source = factors?.store ?? store;
+  if (factors && lookup(factors, base) !== undefined) return { localTax: factors };
+  const why = factors ? `no tax figure for it in ${LOCAL_TAX_SOURCE_LABEL[source]}` : `${LOCAL_TAX_SOURCE_LABEL[source]} couldn't be read`;
+  return { warning: `${base[0]}: base territory, ${why}; every territory is priced without the local-tax adjustment` };
+}

@@ -8,6 +8,7 @@ import { DEFAULT_PLAY_COMMISSION } from './adapter';
 import { productKey, type ProductPriceState } from './model';
 import { classifyPriceChange, type ConsentContext, type PlayMigrationClass, type PriceChangeClass, type PriceChangeReferenceData } from './price-increase';
 import type { Decimal } from './decimal';
+import type { LocalTaxSource } from './local-tax';
 
 export interface PriceChangeNote {
   opId: string;
@@ -31,7 +32,19 @@ export interface PriceChangeNote {
    * (pricingkit diff) can recompute it from the op: effective date, billing
    * period, last increase and the currency's rate per USD.
    */
-  inputs?: { effectiveDate: string; billingPeriod?: string; lastIncreaseAt?: string; usdRate?: Decimal };
+  inputs?: { effectiveDate: string; billingPeriod?: string; lastIncreaseAt?: string; usdRate?: Decimal; localTax?: PriceNoteLocalTax };
+}
+
+/**
+ * The opt-in local-tax adjustment of a strategy target (PRI-265): the factor
+ * applied (territory over base), whose figures (store) and when they were
+ * read (the plan's createdAt), and the target without it. Not hashed.
+ */
+export interface PriceNoteLocalTax {
+  factor: Decimal;
+  source: LocalTaxSource;
+  readAt: string;
+  withoutLocalTax: Decimal;
 }
 
 /** The consent context a note's inputs describe, for recomputing its classification */
@@ -51,6 +64,8 @@ export interface PriceNoteProductInput {
   commission?: Decimal;
   /** The adapter's resolve results, per territory (tax, proceeds, target) */
   resolved?: Record<string, ResolvedPrice>;
+  /** includeLocalTax: the adjustment per territory (spec.ts LocalTaxTarget), read at createdAt */
+  localTax?: Record<string, { factor: Decimal; source: LocalTaxSource; withoutLocalTax: Decimal }>;
 }
 
 /** Notes for every setPrice / schedulePrice op. `createdAt` dates an immediate change. */
@@ -121,6 +136,7 @@ export function priceChangeNotesWithData(
         ...(input.consent?.billingPeriod ? { billingPeriod: input.consent.billingPeriod } : {}),
         ...(lastIncreaseAt ? { lastIncreaseAt } : {}),
         ...(usdRate ? { usdRate } : {}),
+        ...(input.localTax?.[territory] ? { localTax: { ...input.localTax[territory], readAt: createdAt } } : {}),
       },
     });
   }

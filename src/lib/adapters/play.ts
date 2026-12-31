@@ -524,11 +524,12 @@ export class PlayAdapter implements PlatformAdapter {
   /**
    * Google Play's own conversion out of US dollars, for a strategy currency
    * without an exchange rate: the rates of the live-regions price conversion
-   * (read-only, shared with the regions version read).
+   * (read-only, shared with the regions version read), with its tax factors.
    */
   async fetchStoreExchangeRates(): Promise<StoreExchangeRates | undefined> {
-    const rates = (await this.liveRegions()).usdRates;
-    return rates ? { store: 'google-play', regions: rates } : undefined;
+    const { usdRates, taxFactors } = await this.liveRegions();
+    // The same conversion's tax per region: the local-tax adjustment's factors (PRI-265)
+    return usdRates || taxFactors ? { store: 'google-play', regions: usdRates ?? {}, ...(taxFactors ? { taxFactors } : {}) } : undefined;
   }
 
   /**

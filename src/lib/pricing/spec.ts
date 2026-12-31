@@ -66,7 +66,8 @@
 import { z } from 'zod';
 import { SPEC_ROUNDINGS, SPEC_STRATEGIES, type SpecRounding, type SpecStrategy } from './strategy-options';
 import { appRefSchema, productRefSchema, type PlanSkip } from './changeset';
-import { compareDecimal, decimalFromNumber, decimalToNumber, divideDecimal, isDecimalString, multiplyDecimal, normalizeDecimal, roundDecimal, type Decimal } from './decimal';
+import { compareDecimal, decimalFromNumber, decimalToNumber, divideDecimal, isDecimalString, moneyToDecimal, multiplyDecimal, normalizeDecimal, roundDecimal, type Decimal } from './decimal';
+import { localTaxFactors, localTaxForBase, type LocalTaxSource } from './local-tax';
 import { isCalendarDate, type AppRef, type ProductPriceState, type ProductRef } from './model';
 import type { ResolveTarget } from './adapter';
 import { currencyScale } from './rounding';
@@ -150,7 +151,15 @@ export interface StrategyTargets {
     maxAgeYears?: number;
     /** inflate: CPI now / CPI in the PPP data year, per territory (the base territory included) */
     cpi?: Record<string, Decimal>;
-  };
+  };  /**
+   * Include local tax so proceeds match (PRI-265): each territory's price is
+   * multiplied by its tax factor over the base territory's, read from the
+   * store's own figures (App Store customer price over proceeds, Google Play's
+   * tax per region). The base amount stays a customer price. A territory (or
+   * base) with no figure is priced without it, with a warning. Not with the
+   * product's measure "proceeds" (LOCAL_TAX_WITH_PROCEEDS).
+   */
+  includeLocalTax?: boolean;
 }
 
 export interface SpecConsent {
@@ -245,6 +254,7 @@ const targetsSchema = z.discriminatedUnion('type', [
         })
         .strict()
         .optional(),
+      includeLocalTax: z.boolean().optional(),
     })
     .strict()
     .superRefine((t, ctx) => {
@@ -378,6 +388,9 @@ function checkSpecRules(spec: PricingSpec): string[] {
     if (entry.measure === 'proceeds' && entry.targets.type === 'percentOfCurrent') {
       problems.push(`${where}: measure "proceeds" works with fixed and strategy targets (a percent of the current price changes proceeds by about the same percent)`);
     }
+    if (entry.measure === 'proceeds' && entry.targets.type === 'strategy' && entry.targets.includeLocalTax) {
+      problems.push(`${where}: LOCAL_TAX_WITH_PROCEEDS: includeLocalTax and measure "proceeds" both take the local tax out (proceeds already leave it out); use one`);
+    }
     if (entry.commission !== undefined && entry.product.platform !== 'google') {
       problems.push(`${where}: commission is Google Play only (App Store price points report their own proceeds)`);
     }
@@ -427,6 +440,14 @@ export interface SpecTargetResult {
    * (`options.storeRates`) and asks again. Set only when none were given.
    */
   needsStoreRates?: string[];
+  /**
+   * includeLocalTax without the store's figures (`options.storeRates`): the
+   * targets are priced without the adjustment (with a warning); read the
+   * store's figures and ask again.
+   */
+  needsStoreTax?: true;
+  /** includeLocalTax: per adjusted territory, the factor applied (territory over base), its source and the target without it */
+  localTax?: Record<string, LocalTaxTarget>;
   /** custom strategy: territories the table left out and priced with their PPP multiplier (static index), shown in table units */
   filled?: Record<string, Decimal>;
   /**
@@ -442,6 +463,15 @@ export interface SpecTargetResult {
    * rate's source. For previews; never hashed.
    */
   details?: Record<string, StrategyTargetDetail>;
+}
+
+/** One territory's local-tax adjustment (SpecTargetResult.localTax) */
+export interface LocalTaxTarget {
+  /** Territory factor over base factor, 6 decimal places */
+  factor: Decimal;
+  source: LocalTaxSource;
+  /** The target the strategy gave before the adjustment */
+  withoutLocalTax: Decimal;
 }
 
 /** How a strategy priced one territory (SpecTargetResult.details) */
@@ -637,6 +667,14 @@ function strategyTargets(
   const details: Record<string, StrategyTargetDetail> = {};
   const baseAmount = decimalToNumber(t.base.amount);
   const warnings: Array<{ territory: string; message: string }> = [];
+  // Include local tax (PRI-265): the store's own figures, read at plan time with its conversion; without
+  // them (or with none for the base territory) every territory is priced unadjusted, with one warning
+  const localTaxTargets: Record<string, LocalTaxTarget> = {};
+  if (t.includeLocalTax) {
+    const base = localTaxForBase(localTaxFactors(storeRates), platform === 'apple' ? 'app-store' : 'google-play', [t.base.territory]);
+    if (base.warning) warnings.push({ territory: t.base.territory, message: base.warning.slice(`${t.base.territory}: `.length) });
+    if (base.localTax) rateOptions.localTax = base.localTax;
+  }
 
   // PPP data older than the policy allows: used with a warning (cap) or inflated by relative CPI
   // ppp: the static index's one data year; ppp-household: each territory's own figure year
@@ -713,6 +751,13 @@ function strategyTargets(
       continue;
     }
     targets[territory] = { currency, amount: normalizeDecimal(decimalFromNumber(price.rawPrice, currencyScale(currency))) };
+    if (price.localTaxFactor !== undefined && price.localTaxSource && price.priceWithoutLocalTax) {
+      localTaxTargets[territory] = {
+        factor: normalizeDecimal(decimalFromNumber(price.localTaxFactor, 6)),
+        source: price.localTaxSource,
+        withoutLocalTax: normalizeDecimal(moneyToDecimal(price.priceWithoutLocalTax.units, price.priceWithoutLocalTax.nanos)),
+      };
+    }
     details[territory] = {
       multiplier: normalizeDecimal(decimalFromNumber(price.multiplier, 4)),
       source: custom && filled[territory] ? 'ppp-fill' : (price.multiplierSource ?? t.strategy),
@@ -731,6 +776,8 @@ function strategyTargets(
     ...(Object.keys(usedFills).length > 0 ? { filled: usedFills } : {}),
     ...(needsStoreRates.length > 0 ? { needsStoreRates } : {}),
     ...(pppPastLimit.length > 0 ? { pppPastLimit } : {}),
+    ...(t.includeLocalTax && !storeRates ? { needsStoreTax: true as const } : {}),
+    ...(Object.keys(localTaxTargets).length > 0 ? { localTax: localTaxTargets } : {}),
     details,
   };
 }

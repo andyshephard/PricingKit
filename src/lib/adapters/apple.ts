@@ -398,6 +398,7 @@ export class AppleAdapter implements PlatformAdapter {
    * subscription's USA price point nearest USD 100 (`subscriptionStoreRates`,
    * the same as the web dialog's), as each territory's proceeds over the US
    * proceeds. A low point (USD 0.99) would skew the ratio by several percent.
+   * The same reads give the local tax factors (`taxFactors`, PRI-265).
    */
   async fetchStoreExchangeRates(state: ProductPriceState): Promise<StoreExchangeRates | undefined> {
     if (state.product.platform !== 'apple' || state.product.type !== 'subscription') return undefined;
