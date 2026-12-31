@@ -51,6 +51,8 @@ export class FakeIapOfferCodes {
   readonly points = new Map<string, Point>();
   readonly codes: OfferCode[] = [];
   readonly calls: Call[] = [];
+  /** Billing currency per alpha-3 territory (setCurrency moves one, e.g. to a currency the fallback table lacks) */
+  readonly currencies: Record<string, string> = { ...CURRENCY };
   readonly failures: Failure[] = [];
   private n = 0;
 
@@ -60,6 +62,11 @@ export class FakeIapOfferCodes {
     for (const [alpha3, prices] of Object.entries(ladder)) {
       for (const price of prices) this.points.set(iapPointId(id, alpha3, price), { id: iapPointId(id, alpha3, price), iap: id, alpha3, customerPrice: price });
     }
+    return this;
+  }
+
+  setCurrency(alpha3: string, currency: string): this {
+    this.currencies[alpha3] = currency;
     return this;
   }
 
@@ -126,7 +133,7 @@ export class FakeIapOfferCodes {
         })),
         included: [
           ...entries.map(([alpha3, price]) => ({ type: 'inAppPurchasePricePoints', id: iapPointId(iap.id, alpha3, price), attributes: { customerPrice: price, proceeds: '0.7' } })),
-          ...entries.map(([alpha3]) => ({ type: 'territories', id: alpha3, attributes: { currency: CURRENCY[alpha3] } })),
+          ...entries.map(([alpha3]) => ({ type: 'territories', id: alpha3, attributes: { currency: this.currencies[alpha3] } })),
         ],
         links: { self: `${API}/x` },
       };
@@ -137,7 +144,7 @@ export class FakeIapOfferCodes {
       const pts = [...this.points.values()].filter((p) => p.iap === m![1] && wanted.includes(p.alpha3));
       return {
         data: pts.map((p) => ({ type: 'inAppPurchasePricePoints', id: p.id, attributes: { customerPrice: p.customerPrice, proceeds: '0.7' }, relationships: { territory: { data: { type: 'territories', id: p.alpha3 } } } })),
-        included: wanted.filter((t) => CURRENCY[t]).map((t) => ({ type: 'territories', id: t, attributes: { currency: CURRENCY[t] } })),
+        included: wanted.filter((t) => this.currencies[t]).map((t) => ({ type: 'territories', id: t, attributes: { currency: this.currencies[t] } })),
         links: { self: `${API}/x` },
       };
     }
@@ -161,7 +168,7 @@ export class FakeIapOfferCodes {
         })),
         included: [
           ...used.map((id) => ({ type: 'inAppPurchasePricePoints', id, attributes: { customerPrice: this.points.get(id)?.customerPrice, proceeds: '0.7' } })),
-          ...[...new Set(code.prices.map((p) => p.alpha3).filter((t): t is string => Boolean(t)))].map((t) => ({ type: 'territories', id: t, attributes: { currency: CURRENCY[t] } })),
+          ...[...new Set(code.prices.map((p) => p.alpha3).filter((t): t is string => Boolean(t)))].map((t) => ({ type: 'territories', id: t, attributes: { currency: this.currencies[t] } })),
         ],
         links: { self: `${API}/x` },
       };

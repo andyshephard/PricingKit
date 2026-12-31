@@ -666,7 +666,7 @@ export class AppleAdapter implements PlatformAdapter {
    * priced in, and its offer codes; then plan them.
    */
   private async planInAppOfferCodes(specs: InAppOfferSpec[], createdAt?: string): Promise<InAppOfferPlanPart> {
-    const cache = new Map<string, { product: ProductRef; base: ProductPriceState; ladders: Record<string, PriceLadder>; offers: StoreOffer[]; storeRates?: StoreExchangeRates | null }>();
+    const cache = new Map<string, { product: ProductRef; base: ProductPriceState; ladders: Record<string, PriceLadder>; offers: StoreOffer[]; storeRates?: StoreExchangeRates }>();
     const inputs: InAppOfferPlanInput[] = [];
     const now = createdAt ? new Date(createdAt) : new Date();
     for (const spec of specs) {
@@ -688,12 +688,13 @@ export class AppleAdapter implements PlatformAdapter {
         data = { product, base, ladders, offers: await listInAppPurchaseOfferCodes(this.connection, product.id, this.ctx) };
         cache.set(spec.product, data);
       }
-      // A strategy currency no offline rate covers is priced at Apple's own conversion (PRI-197), read once per product only then
+      // A strategy currency no offline rate covers is priced at Apple's own conversion (PRI-197), read once per product,
+      // by the first strategy offer that needs it (an earlier one that didn't leaves it unread: PRI-274)
       if (spec.pricing.type === 'strategy' && data.storeRates === undefined) {
         const territories = spec.territories === 'all' ? Object.keys(data.base.territories) : spec.territories;
         const offline = strategyOfferTargets(spec.pricing, data.base, { territories, now });
         const id = data.product.platform === 'apple' ? data.product.id : '';
-        data.storeRates = offline.needsStoreRates.length > 0 ? await inAppPurchaseStoreRates(this.connection, id, this.ctx) : null;
+        if (offline.needsStoreRates.length > 0) data.storeRates = await inAppPurchaseStoreRates(this.connection, id, this.ctx);
       }
       inputs.push({ spec, product: data.product, base: data.base, existing: data.offers, ladders: data.ladders, now, ...(data.storeRates ? { storeRates: data.storeRates } : {}) });
     }
