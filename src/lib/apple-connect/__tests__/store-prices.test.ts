@@ -143,6 +143,17 @@ describe('inAppPurchaseStorePrices (PRI-267)', () => {
     });
   });
 
+  it('a base territory named by the caller (PRI-283): anchored there, without reading the schedule base territory (three reads)', async () => {
+    base = 'USA';
+    const result = await inAppPurchaseStorePrices(connection, IAP_ID, { budget: new RequestBudget() }, { now, territory: 'GB' });
+    expect(calls).toEqual([
+      `/inAppPurchasePriceSchedules/${IAP_ID}/manualPrices`,
+      `/inAppPurchasePriceSchedules/${IAP_ID}/automaticPrices`,
+      '/inAppPurchasePricePoints/p-gbr-499/equalizations',
+    ]);
+    expect(result.storePrices?.anchor.territory).toBe('GB');
+  });
+
   it('no price schedule base territory is a reason, and nothing else is read', async () => {
     base = null;
     expect(await inAppPurchaseStorePrices(connection, IAP_ID, { budget: new RequestBudget() }, { now })).toEqual({

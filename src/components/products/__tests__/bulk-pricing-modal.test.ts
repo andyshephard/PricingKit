@@ -244,11 +244,25 @@ describe('BulkPricingModal (App Store in-app purchase): no live rate -> the App 
     };
     storePriceColumn.mockReturnValue({ table, column: { on: true, onToggle: vi.fn(), store: 'App Store' } });
     const harness = await openApple();
-    expect(storePriceColumn).toHaveBeenCalledWith('/api/apple/products/coins_100/store-rates?anchor=base', 'com.example.app', 'App Store', expect.any(String), { territory: 'US', currency: 'USD', price: '4.99' });
+    expect(storePriceColumn).toHaveBeenCalledWith('/api/apple/products/coins_100/store-rates?anchor=base&territory=US', 'com.example.app', 'App Store', expect.any(String), { territory: 'US', currency: 'USD', price: '4.99' });
     harness.act(() => (applyButton(harness.tree).props.onClick as () => void)());
     const changes = review(harness.tree).props.changes as Array<{ id: string; store?: { text: string } }>;
     const gbr = changes.find((c) => c.id === 'GBR');
     expect(gbr?.store?.text).toBe('GBP 3.99');
+  });
+
+  it('Store price column (PRI-283): another base region picked in the modal -> the path names it, so the server converts the territory the cache key and anchor follow', async () => {
+    const rates = Object.fromEntries(getSupportedAppleTerritories().map((t) => [t.currency, 1.5]));
+    liveRates(rates);
+    storePriceColumn.mockReset();
+    storePriceColumn.mockReturnValue({ table: null, column: { on: false, onToggle: vi.fn(), store: 'App Store' } });
+    const harness = await openApple();
+    const select = find(harness.tree, (el) => el.type === Select && findAll(el.props.children, (c) => (c.props as { id?: string }).id === 'base-region').length > 0, 'base region select');
+    harness.act(() => (select.props.onValueChange as (v: string) => void)('GBR'));
+    await harness.settle();
+    const [path, , , , anchor] = storePriceColumn.mock.calls.at(-1)!;
+    expect(path).toBe('/api/apple/products/coins_100/store-rates?anchor=base&territory=GB');
+    expect(anchor).toEqual({ territory: 'GB', currency: 'GBP', price: '4.99' });
   });
 });
 

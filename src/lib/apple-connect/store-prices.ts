@@ -22,6 +22,11 @@ export interface StorePriceOptions {
   now?: () => Date;
 }
 
+export interface InAppStorePriceOptions extends StorePriceOptions {
+  /** Base territory (alpha-2) to anchor at; without it, the price schedule's base territory (one more read) */
+  territory?: string;
+}
+
 /**
  * The base territory's current price as an anchor: refused (with a reason)
  * when the territory has no current price, a problem on it, or no price point.
@@ -106,10 +111,12 @@ export async function inAppPurchaseStorePrices(
   connection: AppleConnection,
   inAppPurchaseId: string,
   ctx: RequestContext = {},
-  options: StorePriceOptions = {}
+  options: InAppStorePriceOptions = {}
 ): Promise<StorePriceResult> {
   const now = options.now?.() ?? new Date();
-  const base = await getBaseTerritoryForProduct(connection, inAppPurchaseId, ctx);
+  // The caller's base territory when it names one (so its cache key and this
+  // anchor are the same territory, PRI-283), else the schedule's own
+  const base = options.territory ?? (await getBaseTerritoryForProduct(connection, inAppPurchaseId, ctx));
   const baseTerritory = base ? (base.length === 3 ? alpha3ToAlpha2(base) : base) : null;
   if (!baseTerritory) return { storePrices: null, reason: 'the price schedule has no readable base territory' };
   const { entries } = await listInAppPurchasePriceEntries(connection, inAppPurchaseId, ctx);

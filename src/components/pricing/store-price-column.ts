@@ -38,9 +38,13 @@ export function appleSubscriptionStorePricesPath(subscriptionId: string, baseTer
   return `/api/apple/subscriptions/${encodeURIComponent(subscriptionId)}/store-rates?anchor=base&territory=${baseTerritoryAlpha2}`;
 }
 
-/** App Store in-app purchase (product ID / SKU): the schedule's base territory */
-export function appleInAppStorePricesPath(productId: string): string | null {
-  return productId ? `/api/apple/products/${encodeURIComponent(productId)}/store-rates?anchor=base` : null;
+/**
+ * App Store in-app purchase (product ID / SKU): the review's base territory
+ * (alpha-2), so the server anchors where the cache key does (PRI-283)
+ */
+export function appleInAppStorePricesPath(productId: string, baseTerritoryAlpha2: string | null | undefined): string | null {
+  if (!productId || !baseTerritoryAlpha2 || !/^[A-Z]{2}$/.test(baseTerritoryAlpha2)) return null;
+  return `/api/apple/products/${encodeURIComponent(productId)}/store-rates?anchor=base&territory=${baseTerritoryAlpha2}`;
 }
 
 /** Google Play: the base region's current price, as stored (units + nanos) */

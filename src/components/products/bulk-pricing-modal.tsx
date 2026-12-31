@@ -512,11 +512,11 @@ export function BulkPricingModal({
   // Google Play: Play's conversion of the base region's current price.
   const storeApp = useAuthStore((state) => (platform === 'apple' ? state.bundleId : state.packageName));
   const storePrices = useStorePriceColumn(
-    platform === 'apple' ? appleInAppStorePricesPath(product.sku) : playStorePricesPath(baseRegion, getCurrentPrice(baseRegion)),
+    platform === 'apple' ? appleInAppStorePricesPath(product.sku, alpha3ToAlpha2(baseRegion)) : playStorePricesPath(baseRegion, getCurrentPrice(baseRegion)),
     storeApp,
     platform === 'apple' ? 'App Store' : 'Google Play',
     `${baseRegion} has no current price to convert`,
-    platform === 'apple' ? storeAnchor(alpha3ToAlpha2(baseRegion) ?? baseRegion, getCurrentPrice(baseRegion)) : null
+    platform === 'apple' ? storeAnchor(alpha3ToAlpha2(baseRegion), getCurrentPrice(baseRegion)) : null
   );
   const storeCell = (regionCode: string, price: Money | undefined) => {
     const territory = platform === 'apple' ? alpha3ToAlpha2(regionCode) ?? regionCode : regionCode;

@@ -66,8 +66,21 @@ describe('GET /api/apple/products/[id]/store-rates (PRI-213)', () => {
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual(result);
       const ctx = getInAppPurchase.mock.calls[0][2] as { budget: RequestBudget };
-      expect(inAppPurchaseStorePrices).toHaveBeenCalledWith(expect.anything(), '6400000001', ctx);
+      expect(inAppPurchaseStorePrices).toHaveBeenCalledWith(expect.anything(), '6400000001', ctx, {});
       expect(inAppPurchaseStoreRates).not.toHaveBeenCalled();
+    });
+
+    it('&territory=<alpha-2> (PRI-283) is passed on as the anchor territory; a bad one, or one without anchor=base, is a 400 with nothing read', async () => {
+      getInAppPurchase.mockResolvedValue({ id: '6400000001', productId: 'com.example.coins' });
+      inAppPurchaseStorePrices.mockResolvedValue({ storePrices: null, reason: 'GB has no price' });
+      expect((await call('com.example.coins', '?anchor=base&territory=GB')).status).toBe(200);
+      const ctx = getInAppPurchase.mock.calls[0][2] as { budget: RequestBudget };
+      expect(inAppPurchaseStorePrices).toHaveBeenCalledWith(expect.anything(), '6400000001', ctx, { territory: 'GB' });
+      getInAppPurchase.mockClear();
+      for (const query of ['?anchor=base&territory=GBR', '?anchor=base&territory=XX', '?anchor=base&territory=', '?territory=GB']) {
+        expect((await call('com.example.coins', query)).status).toBe(400);
+      }
+      expect(getInAppPurchase).not.toHaveBeenCalled();
     });
 
     it('another anchor is refused, and a product of another app is a 404 with nothing read', async () => {

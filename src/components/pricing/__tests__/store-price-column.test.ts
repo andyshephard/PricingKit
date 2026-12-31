@@ -30,8 +30,10 @@ describe('store price read paths (PRI-267)', () => {
   });
 
   it('App Store in-app purchase: the product ID, encoded', () => {
-    expect(appleInAppStorePricesPath('com.example.coins 100')).toBe('/api/apple/products/com.example.coins%20100/store-rates?anchor=base');
-    expect(appleInAppStorePricesPath('')).toBeNull();
+    expect(appleInAppStorePricesPath('com.example.coins 100', 'US')).toBe('/api/apple/products/com.example.coins%20100/store-rates?anchor=base&territory=US');
+    expect(appleInAppStorePricesPath('com.example.coins', 'USA')).toBeNull();
+    expect(appleInAppStorePricesPath('com.example.coins', null)).toBeNull();
+    expect(appleInAppStorePricesPath('', 'US')).toBeNull();
   });
 
   it("Google Play: the base region's current price as an exact decimal; none, zero or a bad amount sends nothing", () => {

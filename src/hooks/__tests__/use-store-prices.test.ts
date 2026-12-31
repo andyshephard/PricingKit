@@ -73,15 +73,23 @@ describe('useStorePriceColumn (PRI-267)', () => {
     expect(keys[1]).toEqual(['store-prices', 'com.example.app', APPLE, 'US:USD 5.99']);
   });
 
-  it('App Store (PRI-282): a table converted from another base price than the current one is not shown', () => {
+  it('App Store (PRI-283): an answer converted from another base price is an error, never cached data, so the next switch-on reads again', async () => {
     switchedOn = true;
     const storePrices = { store: 'app-store', anchor: { territory: 'US', currency: 'USD', price: '4.99' }, readAt: 'x', prices: { GB: { currency: 'GBP', price: '3.99' } } };
-    useQuery.mockReturnValue({ data: { storePrices }, error: null, isFetching: false });
-    const fresh = useStorePriceColumn('/p', 'a', 'App Store', 'x', { territory: 'US', currency: 'USD', price: '4.990' });
-    expect(fresh.table).toBe(storePrices);
-    const stale = useStorePriceColumn('/p', 'a', 'App Store', 'x', { territory: 'US', currency: 'USD', price: '5.99' });
-    expect(stale.table).toBeNull();
-    expect(stale.column.message).toBe('No store figures: the store converted US USD 4.99, not the current USD 5.99; try again shortly');
+    apiFetch.mockResolvedValue({ ok: true, json: async () => ({ storePrices }) });
+    useStorePriceColumn('/p', 'a', 'App Store', 'x', { territory: 'US', currency: 'USD', price: '4.990' });
+    const fresh = useQuery.mock.calls.at(-1)![0] as { queryFn: () => Promise<unknown>; retry: boolean };
+    expect(await fresh.queryFn()).toEqual({ storePrices });
+
+    useStorePriceColumn('/p', 'a', 'App Store', 'x', { territory: 'US', currency: 'USD', price: '5.99' });
+    const stale = useQuery.mock.calls.at(-1)![0] as { queryFn: () => Promise<unknown>; retry: boolean };
+    await expect(stale.queryFn()).rejects.toThrow('No store figures: the store converted US USD 4.99, not the current USD 5.99; try again shortly');
+    expect(stale.retry).toBe(false);
+
+    useQuery.mockReturnValue({ data: undefined, error: new Error('No store figures: the store converted US USD 4.99, not the current USD 5.99; try again shortly'), isFetching: false });
+    const shown = useStorePriceColumn('/p', 'a', 'App Store', 'x', { territory: 'US', currency: 'USD', price: '5.99' });
+    expect(shown.table).toBeNull();
+    expect(shown.column.message).toMatch(/^No store figures: the store converted/);
   });
 
   it('staleAnchorReason: compared only for the same territory, never without an anchor', () => {
