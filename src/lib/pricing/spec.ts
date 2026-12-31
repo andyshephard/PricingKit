@@ -808,7 +808,8 @@ function pppAdjustments(t: StrategyTargets, now: Date, dataYearOf: (territory: s
       const own = series(territory);
       const baseSeries = series(base);
       const endYear = Math.min(latestCpiYear(own, dataYear) ?? -Infinity, latestCpiYear(baseSeries, dataYear) ?? -Infinity);
-      const span = Number.isFinite(endYear) ? { cpiRatio: cpiRatioSince(own, dataYear, endYear), baseCpiRatio: cpiRatioSince(baseSeries, dataYear, endYear) } : {};
+      // No later year in either series: no CPI to inflate with (past the limit), never a x1 "inflation"
+      const span = endYear > dataYear ? { cpiRatio: cpiRatioSince(own, dataYear, endYear), baseCpiRatio: cpiRatioSince(baseSeries, dataYear, endYear) } : {};
       const result = pppStalenessAdjustment(dataYear, currentYear, policy, span);
       if (result.ok) return result.stale ? { ...result, note: `${result.note} (CPI ${dataYear} to ${endYear})` } : result;
       if (policy.mode !== 'inflate') return result;

@@ -204,6 +204,18 @@ describe('specTargets', () => {
           expect(missing.targets.AR).toEqual(capped().targets.AR);
         });
 
+        it('no year after the data year (territory or base) is past the limit, never inflated by x1', () => {
+          for (const cpi of [
+            { AR: { '2021': '100' }, GB: { '2021': '100', '2026': '125' } },
+            { AR: { '2021': '100', '2026': '300' }, GB: { '2021': '100' } },
+          ]) {
+            const result = specTargets({ product: appleSub, targets: household({ territories: ['GB', 'AR'], pppStaleness: { mode: 'inflate', cpi } }) }, withAr(), { now });
+            expect(result.pppPastLimit, JSON.stringify(cpi)).toEqual(['AR']);
+            expect(result.targets.AR).toEqual(capped().targets.AR);
+            expect(result.warnings).toEqual([{ territory: 'AR', message: expect.stringMatching(/don't cover 2021 and a later year for AR and the base territory GB; priced with it anyway/) }]);
+          }
+        });
+
         it('refuses ratios when the stale territories have different data years, naming them; levels price them', () => {
           const targets = (cpi: object) => household({ territories: ['GB', 'AR', 'QA'], pppStaleness: { mode: 'inflate', maxAgeYears: 1, cpi } });
           let error: unknown;
