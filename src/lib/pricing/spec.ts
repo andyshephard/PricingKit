@@ -66,7 +66,7 @@
 // from a prices CSV ("pricesFile", read by the CLI, see prices-csv.ts).
 
 import { z } from 'zod';
-import { MAX_STRATEGY_TARGET, SPEC_ROUNDINGS, SPEC_STRATEGIES, STRATEGY_BASE_MESSAGE, STRATEGY_EXCHANGE_RATE_MESSAGE, strategyBaseInRange, strategyExchangeRateInRange, type SpecRounding, type SpecStrategy } from './strategy-options';
+import { SPEC_ROUNDINGS, SPEC_STRATEGIES, STRATEGY_BASE_MESSAGE, STRATEGY_EXCHANGE_RATE_MESSAGE, strategyBaseInRange, strategyExchangeRateInRange, type SpecRounding, type SpecStrategy } from './strategy-options';
 import { appRefSchema, productRefSchema, type PlanSkip } from './changeset';
 import { compareDecimal, decimalFromNumber, decimalToNumber, divideDecimal, isDecimalString, moneyToDecimal, multiplyDecimal, normalizeDecimal, roundDecimal, type Decimal } from './decimal';
 import { isCpiLevelsTable, pppCpiTableSchema, type PppCpiTable } from './ppp-cpi';
@@ -127,7 +127,7 @@ export type SpecTargets =
   /** One base price spread to each territory by a pricing strategy (strategies.ts) */
   | StrategyTargets;
 
-export { SPEC_STRATEGIES, SPEC_ROUNDINGS, type SpecStrategy, type SpecRounding } from './strategy-options';
+export { SPEC_STRATEGIES, SPEC_ROUNDINGS, MAX_STRATEGY_BASE, MAX_STRATEGY_TARGET, STRATEGY_EXCHANGE_RATE_RANGE, strategyExchangeRateInRange, type SpecStrategy, type SpecRounding } from './strategy-options';
 
 export interface StrategyTargets {
   type: 'strategy';
@@ -753,14 +753,14 @@ function strategyTargets(
     }
     const price = calculateRegionalPrice(baseAmount, territory, t.strategy, rounding, customMultiplier, dynamicPPP, { [territory]: currency }, rates, baseCurrency, t.base.territory, undefined, rateOptions);
     if (price.error === 'MISSING_EXCHANGE_RATE' && !storeRates) needsStoreRates.push(territory);
-    if (price.error || !Number.isFinite(price.rawPrice) || price.rawPrice <= 0) {
-      skip(territory, 'INVALID_TARGET', price.errorMessage ?? `the ${t.strategy} strategy gave no price`);
+    if (price.error === 'PRICE_TOO_LARGE') {
+      // Too large to be a price (calculateRegionalPrice checks before rounding): a spec problem, reported per
+      // territory instead of failing the plan (PRI-272)
+      skip(territory, 'INVALID_TARGET', `${price.errorMessage}; check base.amount and exchangeRates`);
       continue;
     }
-    if (price.rawPrice > MAX_STRATEGY_TARGET) {
-      // Too large for a float to hold its minor units (from 1e21 it can't even print as a decimal): a spec
-      // problem, reported per territory instead of failing the plan (PRI-272)
-      skip(territory, 'INVALID_TARGET', `the ${t.strategy} strategy gave ${currency} ${price.rawPrice.toPrecision(3)}, too large to be a price; check base.amount and exchangeRates`);
+    if (price.error || !Number.isFinite(price.rawPrice) || price.rawPrice <= 0) {
+      skip(territory, 'INVALID_TARGET', price.errorMessage ?? `the ${t.strategy} strategy gave no price`);
       continue;
     }
     targets[territory] = { currency, amount: normalizeDecimal(decimalFromNumber(price.rawPrice, currencyScale(currency))) };

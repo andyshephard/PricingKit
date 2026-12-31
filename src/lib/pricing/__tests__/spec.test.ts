@@ -112,6 +112,23 @@ describe('specTargets', () => {
       expect(result.skipped).toEqual([expect.objectContaining({ territory: 'JP', reason: 'INVALID_TARGET', detail: expect.stringMatching(/too large to be a price.*base\.amount.*exchangeRates/) })]);
     });
 
+    it('skips it before rounding, so the x9 roundings and local tax skip it too (PRI-272 review)', () => {
+      const huge = (extra: object) =>
+        ppp({ strategy: 'direct', base: { territory: 'GB', amount: '1000000000' }, territories: ['US', 'JP'], exchangeRates: { GBP: '0.000001', USD: '1', JPY: '1000000000' }, ...extra });
+      const tax = { store: 'app-store', regions: {}, taxFactors: { GB: 1.2, US: 1, JP: 1.1 } } as const;
+      for (const [label, targets, options] of [
+        ['nearest-x9', huge({ rounding: 'nearest-x9' }), {}],
+        ['round-up-x9', huge({ rounding: 'round-up-x9' }), {}],
+        ['includeLocalTax', huge({ includeLocalTax: true }), { storeRates: tax }],
+        ['includeLocalTax + round-up-x9', huge({ includeLocalTax: true, rounding: 'round-up-x9' }), { storeRates: tax }],
+      ] as const) {
+        const result = specTargets({ product: appleSub, targets }, state(appleSub), options);
+        expect(result.targets.JP, label).toBeUndefined();
+        expect(result.targets.US, label).toBeDefined();
+        expect(result.skipped, label).toEqual([expect.objectContaining({ territory: 'JP', reason: 'INVALID_TARGET', detail: expect.stringMatching(/too large to be a price.*base\.amount.*exchangeRates/) })]);
+      }
+    });
+
     it('bounds base.amount and exchangeRates, so a spec error comes before any maths (PRI-272)', () => {
       const entry = (extra: object) => spec([{ product: appleSub, targets: ppp(extra) }]);
       expect(problems(entry({ base: { territory: 'GB', amount: '10000000000000000000000' } })).join('\n')).toMatch(/^products\.0\.targets\.base\.amount: must be at most 1000000000/);

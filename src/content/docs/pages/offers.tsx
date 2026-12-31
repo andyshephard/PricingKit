@@ -173,7 +173,8 @@ pricingkit apply offers-plan.json --confirm <hash from diff>`}
             In the web app, the App Store promotional offer dialog and each phase of the Google Play offer edit have the same choice: pick the
             strategy, the base territory and the offer&apos;s price there, the rounding, and for <code>custom</code> type or paste the multiplier table
             (as in the bulk price modals). The server prices it like a plan made from a spec, with the operator&apos;s exchange rates (recorded in the
-            plan&apos;s warnings with their date) where it has them, else the built-in fallback rates, else the store&apos;s own conversion. The
+            plan&apos;s warnings with their date) where it has them (a rate outside 0.000001 to 1,000,000,000 per US dollar, such as
+            bitcoin&apos;s, is left out), else the built-in fallback rates, else the store&apos;s own conversion. The
             preview shows each territory&apos;s strategy price, multiplier and its source, a rate from the fallback table or the store, and marks PPP
             fills, which you can copy into the table to edit; the review lists the same for every price that changes.
           </p>
