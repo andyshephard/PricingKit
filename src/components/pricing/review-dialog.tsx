@@ -1,17 +1,34 @@
 'use client';
 
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
 import { changePercent, countChanges, planCsv, planFileName, type ReviewChange } from './review-summary';
+import { sortByStoreDifference } from './store-price-column';
 
 export type { ReviewChange } from './review-summary';
 
 export interface ReviewStat {
   label: string;
   value: number | string;
+}
+
+/**
+ * The "Store price" switch (PRI-267): off by default, and the caller reads
+ * the figures only once it is on, so a normal review sends no extra request.
+ * Rows carry their figure in `ReviewChange.store`.
+ */
+export interface StorePriceColumn {
+  on: boolean;
+  onToggle: (on: boolean) => void;
+  loading?: boolean;
+  /** Why there are no figures (a refused read, no base price): shown under the switch */
+  message?: string;
+  /** Which store, for the label: "App Store" / "Google Play" */
+  store: string;
 }
 
 export interface ReviewDialogProps {
@@ -41,6 +58,8 @@ export interface ReviewDialogProps {
   /** Disable Apply, e.g. while a plan hash is missing. */
   applyDisabled?: boolean;
   noun?: { one: string; other: string };
+  /** The optional "Store price" column (PRI-267) */
+  storePrice?: StorePriceColumn;
 }
 
 function downloadCsv(changes: readonly ReviewChange[], subject: string) {
@@ -75,8 +94,12 @@ export function ReviewDialog({
   applying = false,
   applyDisabled = false,
   noun = { one: 'price change', other: 'price changes' },
+  storePrice,
 }: ReviewDialogProps) {
   const counts = useMemo(() => countChanges(changes), [changes]);
+  const [sortByStore, setSortByStore] = useState(false);
+  const showStore = Boolean(storePrice?.on);
+  const rows = useMemo(() => (showStore && sortByStore ? sortByStoreDifference(changes) : changes), [changes, showStore, sortByStore]);
   const n = changes.length;
   const label = n === 1 ? noun.one : noun.other;
   const figures: ReviewStat[] = stats ?? [
@@ -111,6 +134,25 @@ export function ReviewDialog({
           ))}
         </div>
 
+        {storePrice && n > 0 && (
+          <div className="mx-6 mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] sm:mx-7">
+            <label className="flex items-center gap-2">
+              <Checkbox checked={storePrice.on} onCheckedChange={(checked) => storePrice.onToggle(checked === true)} />
+              <span>
+                Store price{' '}
+                <span className="text-muted-foreground">({storePrice.store}&apos;s own conversion of the current base price)</span>
+              </span>
+            </label>
+            {storePrice.on && storePrice.loading && <Loader2 className="size-4 animate-spin text-muted-foreground" aria-label="Reading store prices" />}
+            {storePrice.on && !storePrice.loading && !storePrice.message && (
+              <Button variant="link" size="sm" className="h-auto px-0" onClick={() => setSortByStore((v) => !v)} aria-pressed={sortByStore}>
+                {sortByStore ? 'Original order' : 'Sort by difference'}
+              </Button>
+            )}
+            {storePrice.on && storePrice.message && <span className="text-muted-foreground">{storePrice.message}</span>}
+          </div>
+        )}
+
         <div className="mx-6 min-h-0 flex-1 overflow-auto rounded-xl border border-line sm:mx-7 sm:max-h-[260px]">
           {n === 0 ? (
             <p className="p-4 text-sm text-muted-foreground">Nothing to change.</p>
@@ -124,10 +166,11 @@ export function ReviewDialog({
                     Before and after
                   </th>
                   <th scope="col">Change</th>
+                  {showStore && <th scope="col">Store price and difference</th>}
                 </tr>
               </thead>
               <tbody>
-                {changes.map((c) => {
+                {rows.map((c) => {
                   const pct = changePercent(c);
                   return (
                     <tr key={c.id} className="border-b border-line last:border-b-0">
@@ -150,6 +193,12 @@ export function ReviewDialog({
                       <td className={cn('px-3.5 py-2.5 text-right font-mono whitespace-nowrap', pct.startsWith('-') ? 'text-change' : 'text-soft')}>
                         {pct}
                       </td>
+                      {showStore && (
+                        <td className="px-3.5 py-2.5 text-right font-mono text-[13px] whitespace-nowrap text-muted-foreground" title={c.store?.reason}>
+                          <span className="block">Store {c.store?.text ?? '–'}</span>
+                          {c.store?.differenceText && <span className="block text-foreground">{c.store.differenceText}</span>}
+                        </td>
+                      )}
                     </tr>
                   );
                 })}

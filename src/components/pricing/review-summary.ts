@@ -3,6 +3,8 @@
  * percentage shown per row, and the plan file offered for download.
  */
 
+import type { StorePriceCell } from './store-price-column';
+
 export interface ReviewChange {
   /** Stable key, usually the region or territory code. */
   id: string;
@@ -18,6 +20,8 @@ export interface ReviewChange {
   note?: string;
   /** A muted line under the label, e.g. how a strategy priced the row (computed price, multiplier, source, warnings). */
   detail?: string;
+  /** The "Store price" column (PRI-267): the store's own conversion of the current base price, shown when switched on */
+  store?: StorePriceCell;
 }
 
 export interface ReviewCounts {

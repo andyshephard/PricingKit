@@ -89,6 +89,8 @@ import {
 import { useUpdateAppleSubscriptionPrices, useResolveAppleSubscriptionPricePoints } from '@/hooks/use-subscriptions';
 import { apiFetch } from '@/lib/web/client';
 import { useAppleStoreRates } from '@/hooks/use-apple-store-rates';
+import { useStorePriceColumn } from '@/hooks/use-store-prices';
+import { appleSubscriptionStorePricesPath, proposedDecimal, storePriceCell } from '@/components/pricing/store-price-column';
 
 // Format price with currency
 function formatPrice(price: string | number, currency: string): string {
@@ -403,6 +405,18 @@ export function AppleSubscriptionBulkPricingModal({
     [storeRateOptions, includeLocalTax, storeRates, baseRegion, storeRatesQuery.isLoading]
   );
   const rateOptions = localTax.rateOptions;
+
+  // "Store price" column of the review (PRI-267): Apple's equalizations of
+  // the base territory's current price point, read only once switched on
+  const storeBase = alpha3ToAlpha2(baseRegion) || null;
+  const storePrices = useStorePriceColumn(
+    appleSubscriptionStorePricesPath(subscription.id, storeBase),
+    bundleId,
+    'App Store',
+    `${baseRegion} is not a known App Store territory`
+  );
+  const storeCell = (territory: string, target: TierTarget | undefined) =>
+    storePriceCell(storePrices.table, territory, { currency: target?.currency ?? '', amount: target ? proposedDecimal(target.targetPrice, target.currency) : null });
 
   // Custom strategy: the table's multipliers, plus each territory it leaves out filled with its PPP multiplier
   const customPrices = useMemo(
@@ -1469,7 +1483,9 @@ export function AppleSubscriptionBulkPricingModal({
             afterAmount: item.newAmount,
             note: customPrices?.fillNote(item.regionCode),
             detail: localTaxDetail(previewPrices.find((p) => p.territoryCode === item.regionCode)),
+            ...(storePrices.column.on ? { store: storeCell(item.regionCode, updateSummary?.snapshot.prices[item.regionCode]) } : {}),
           }))}
+          storePrice={storePrices.column}
           unchangedCount={updateSummary?.staying.length}
           warning={
             reviewStale ? (

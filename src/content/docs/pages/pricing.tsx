@@ -381,6 +381,18 @@ export const plans: DocPage = {
             until you apply.
           </p>
           <p>
+            <strong>Store price.</strong> The strategy reviews (Google Play one-time products and base plans, App Store subscriptions and in-app
+            purchases) have a Store price switch, off by default. Switched on, each country shows the store&apos;s own conversion of the
+            product&apos;s current base price beside the proposed price, with the difference in percent, and the list can be sorted by that
+            difference. On the App Store the figure is Apple&apos;s equalization of the price point the base territory is on now (a subscription
+            uses the base territory chosen in the dialog; an in-app purchase its price schedule&apos;s base territory). On Google Play it is Google
+            Play&apos;s conversion of the base region&apos;s current price, tax included. Google Play takes the price to convert without tax, so
+            when the base region comes back at a different price (VAT added) PricingKit converts once more with the price scaled to match.
+            The figures are read only once you switch the column on (one read per product: a few requests on the App Store, one or two on Google
+            Play). A country with no figure, or whose figure is in another currency than its proposed price, shows &quot;–&quot;. Nothing is
+            converted, and the column never blocks a change: it is a reference, not a price that gets applied.
+          </p>
+          <p>
             Google Play bulk updates are two requests: a preview (<code>dryRun: true</code>) that writes nothing, then the update carrying the
             previewed prices (<code>expectedPrices</code>). No region is ever skipped for a changed price, and no price you haven&apos;t seen is
             written: an item with a region whose price changed in between, or that the preview didn&apos;t show, is held back with nothing written
