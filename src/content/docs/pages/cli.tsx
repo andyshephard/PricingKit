@@ -426,7 +426,7 @@ products:
             <code>pricingkit.workspace</code>: several apps. See <DocLink to="workspaces">Workspaces, parity and CSV</DocLink>.
           </li>
           <li>
-            Plans are written as schema version 4; versions 1 to 4 are read. A plan from a newer version is refused with &quot;written by a newer
+            Plans are written as schema version 5; versions 1 to 5 are read. A plan from a newer version is refused with &quot;written by a newer
             PricingKit; upgrade&quot;.
           </li>
         </ul>

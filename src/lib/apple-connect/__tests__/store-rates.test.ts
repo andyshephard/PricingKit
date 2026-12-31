@@ -38,6 +38,10 @@ describe('subscriptionStoreRates (PRI-197)', () => {
     expect(rates.regions.GB.unitsPerUsd).toBeCloseTo(20.99 / 24.49, 6);
     expect(rates.regions.DE.unitsPerUsd).toBeCloseTo(22.39 / 24.49, 6);
     expect(rates.regions.USA).toBeUndefined();
+    // The same two reads give the local tax factors (PRI-265): the fake takes no VAT out (proceeds 70% everywhere)
+    expect(rates.taxFactors?.US).toBe(1);
+    expect(rates.taxFactors?.GB).toBeCloseTo(1, 3);
+    expect(rates.taxFactors?.DE).toBeCloseTo(1, 3);
   });
 });
 

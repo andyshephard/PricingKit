@@ -11,6 +11,7 @@ import { alpha3ToAlpha2 } from '../apple-connect/territories';
 import { applyRounding, type GetTiersForCurrency, type RoundingMode } from './rounding';
 import { REFERENCE_DATA } from './freshness';
 import { formatRate } from './convert-fixed';
+import { localTaxAdjustment, type LocalTaxFactors, type LocalTaxSource } from './local-tax';
 
 export {
   applyRounding,
@@ -82,7 +83,12 @@ function getExchangeRate(
 export interface StoreExchangeRates {
   store: 'google-play' | 'app-store';
   /** The region's billing currency and units of it per US dollar, tax excluded */
-  regions: Record<string, { currency: string; unitsPerUsd: number }>;
+  regions: Record<string, { currency: string; unitsPerUsd: number }>;  /**
+   * The local tax factors read with the same figures (PRI-265, alpha-2 ->
+   * customer price over tax-exclusive price, US-relative): the opt-in
+   * local-tax adjustment. Absent when none could be read.
+   */
+  taxFactors?: Record<string, number>;
 }
 
 /** Where a price's exchange rate came from: the rates passed in, the store's conversion, or the built-in fallback table */
@@ -98,6 +104,13 @@ export interface ExchangeRateOptions {
   order?: readonly ('store' | 'fallback')[];
   /** What `dynamicExchangeRates` is, in warnings ("the live exchange rates" by default) */
   primaryLabel?: string;
+  /**
+   * Opt-in local-tax adjustment (PRI-265): the store's tax factors. The
+   * strategy price is multiplied by the territory's factor over the base
+   * territory's before rounding; a territory without one is priced without it,
+   * with a warning. Absent: no adjustment.
+   */
+  localTax?: LocalTaxFactors;
 }
 
 const STORE_RATE_LABEL: Record<StoreExchangeRates['store'], string> = {
@@ -253,6 +266,12 @@ export interface CalculatedPrice {
   exchangeRateSource?: ExchangeRateSource;
   /** Non-fatal issues (e.g. a suspect index figure, an exchange rate not from the live rates) */
   warnings?: string[];
+  /** The local-tax factor applied (territory over base), when the adjustment applied (PRI-265) */
+  localTaxFactor?: number;
+  /** Where `localTaxFactor` came from */
+  localTaxSource?: LocalTaxSource;
+  /** The price as it would be without the local-tax adjustment (rounded the same way) */
+  priceWithoutLocalTax?: Money;
 }
 
 export type CalculatedPriceError = 'MISSING_EXCHANGE_RATE';
@@ -502,8 +521,19 @@ export function calculateRegionalPrice(
       multiplierSource = 'direct';
   }
 
-  // Apply rounding (with optional tier ladder for nearest-tier mode)
+  // Opt-in local-tax adjustment (PRI-265): after the multiplier and exchange
+  // rate, before rounding, so rounding and snapping act on the final price
   const tiersForCurrency = getTiersForCurrency?.(currencyCode);
+  const localTax = rateOptions.localTax
+    ? localTaxAdjustment(rateOptions.localTax, [regionCode, alpha2Code], [baseRegion, alpha2BaseRegion])
+    : undefined;
+  let priceWithoutLocalTax: Money | undefined;
+  if (localTax?.factor !== undefined) {
+    priceWithoutLocalTax = parseMoney(applyRounding(calculatedPrice, rounding, currencyCode, tiersForCurrency), currencyCode);
+    calculatedPrice *= localTax.factor;
+  }
+
+  // Apply rounding (with optional tier ladder for nearest-tier mode)
   calculatedPrice = applyRounding(
     calculatedPrice,
     rounding,
@@ -519,6 +549,7 @@ export function calculateRegionalPrice(
   const baseRateWarning = baseCurrency === currencyCode ? undefined : rateWarning(regionCode, baseCurrency, baseRate!, rateOptions);
   if (baseRateWarning) warnings.push(baseRateWarning);
   warnings.push(...figureWarnings);
+  if (localTax) warnings.push(...localTax.warnings);
   if (usRelativeFigure !== undefined && (strategy === 'ppp' || strategy === 'ppp-household' || strategy === 'bigmac' || strategy === 'netflix')) {
     const suspect = suspectFigureWarning(regionCode, strategy, usRelativeFigure);
     if (suspect) warnings.push(suspect);
@@ -538,6 +569,9 @@ export function calculateRegionalPrice(
     exchangeRateSource: regionRate!.source,
     adjustedUsdPrice,
     ...(warnings.length > 0 ? { warnings } : {}),
+    ...(localTax?.factor !== undefined
+      ? { localTaxFactor: localTax.factor, localTaxSource: localTax.source, priceWithoutLocalTax }
+      : {}),
   };
 }
 

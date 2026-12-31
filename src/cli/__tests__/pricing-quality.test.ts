@@ -175,7 +175,7 @@ describe('plan schema versions', () => {
     writeSpec([{ product, targets: { type: 'fixed', prices: { US: '29.99' } } }]);
     expect((await plan()).code).toBe(2);
     const v3 = readPlan();
-    expect(v3.schemaVersion).toBe(4);
+    expect(v3.schemaVersion).toBe(5);
     const sha = JSON.parse((await run(['diff', 'plan.json', '--json'], { cwd: tmp.dir })).stdout).changeSetHash;
     expect(sha).toMatch(/^[0-9a-f]{32}$/);
     const fnv = fnv1a64(canonicalJson({ app: v3.app, ops: v3.ops }));
@@ -451,5 +451,51 @@ describe('reference data freshness', () => {
     writeSpec([{ product: sub, targets: { type: 'fixed', prices: { US: '34.99' } }, consent: { billingPeriod: 'P1Y' } }], {}, { packageName: 'com.example.app' });
     expect((await plan(googleEnv)).code).toBe(2);
     expect(readPlan().dataFreshness?.map((f) => f.id)).toEqual(['playPriceRanges']);
+  });
+});
+
+describe('includeLocalTax (PRI-265)', () => {
+  const playProduct = { platform: 'google', type: 'subscription', productId: 'pro', basePlanId: 'annual' };
+  const strategy = (extra: object = {}) => [
+    { product: playProduct, targets: { type: 'strategy', strategy: 'direct', base: { territory: 'US', amount: '29.99' }, rounding: 'none', exchangeRates: { GBP: '0.8' }, exchangeRatesAsOf: '2026-12-30', includeLocalTax: true, ...extra } },
+  ];
+
+  it("prices GB with Play's own tax factor, read with its conversion, and records it in the notes (not the hash)", async () => {
+    play.taxRates = { GB: 0.2 };
+    writeSpec(strategy(), {}, { packageName: 'com.example.app' });
+    expect((await plan(googleEnv)).code).toBe(2);
+    const changeSet = readPlan();
+    const gb = (changeSet.ops as BasePriceOp[]).find((op) => op.target.territory === 'GB')!;
+    // 29.99 USD at 0.8 = GBP 23.99 without; x 1.2 (GB tax over US's none) = GBP 28.79
+    expect(gb.after).toEqual({ currency: 'GBP', amount: '28.79' });
+    const note = changeSet.priceChanges?.find((n) => n.territory === 'GB');
+    expect(note?.inputs?.localTax).toEqual({ factor: '1.2', source: 'google-play', readAt: changeSet.createdAt, withoutLocalTax: '23.99' });
+    expect(play.writes()).toEqual([]);
+    const diff = await run(['diff', 'plan.json'], { cwd: tmp.dir });
+    expect(diff.stdout).toMatch(/GB: local tax x1\.2 \(Google Play's tax figures, read [^)]+\), GBP 23\.99 without it/);
+  });
+
+  it('a region Play gives no tax figure for is priced without it, with a warning', async () => {
+    writeSpec(strategy(), {}, { packageName: 'com.example.app' });
+    // Play leaves GB's tax out of its conversion
+    googlePlayFetch.mockImplementation(async (...args: Parameters<FakePlay['handle']>) => {
+      const r = (await play.handle(...args)) as { convertedRegionPrices?: Record<string, { taxAmount?: unknown }> };
+      if (r?.convertedRegionPrices?.GB) delete r.convertedRegionPrices.GB.taxAmount;
+      return r;
+    });
+    expect((await plan(googleEnv)).code).toBe(2);
+    const changeSet = readPlan();
+    const gb = (changeSet.ops as BasePriceOp[]).find((op) => op.target.territory === 'GB')!;
+    expect(gb.after).toEqual({ currency: 'GBP', amount: '23.99' });
+    expect(changeSet.warnings).toContainEqual({ opId: gb.id, message: expect.stringContaining('GB: no tax figure') });
+    expect(changeSet.priceChanges?.find((n) => n.territory === 'GB')?.inputs?.localTax).toBeUndefined();
+  });
+
+  it('refuses includeLocalTax with measure "proceeds" before reading anything', async () => {
+    writeSpec([{ ...strategy()[0], measure: 'proceeds' }], {}, { packageName: 'com.example.app' });
+    const r = await plan(googleEnv, ['--json']);
+    expect(r.code).toBe(1);
+    expect(r.stdout).toContain('LOCAL_TAX_WITH_PROCEEDS');
+    expect(play.calls).toEqual([]);
   });
 });

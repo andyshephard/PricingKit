@@ -72,7 +72,7 @@ describe('Google Play one-time product offers', () => {
     expect(planned.stdout).toMatch(/US +4\.99 USD +3\.74 USD +3\.74 USD +1\.25 USD/);
     expect(store.writes()).toEqual([]);
     const plan = readPlan('plan.json');
-    expect(plan.schemaVersion).toBe(4);
+    expect(plan.schemaVersion).toBe(5);
 
     const diff = await run(['diff', 'plan.json'], { env: {}, cwd: tmp.dir });
     expect(diff.code).toBe(2);

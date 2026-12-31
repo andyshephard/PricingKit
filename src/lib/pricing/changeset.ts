@@ -32,11 +32,12 @@ import {
  * for a hash nobody has; everything else is as in 1. Every version this
  * build reads is hashed the same way (`changeSetHash`). 4 adds offers on
  * in-app purchases (Play one-time product offers, App Store IAP offer codes:
- * inapp-offers.ts), which older builds can't read.
+ * inapp-offers.ts), which older builds can't read. 5 adds the local-tax
+ * adjustment's note inputs (priceChanges[].inputs.localTax, PRI-265).
  */
-export const CHANGESET_SCHEMA_VERSION = 4 as const;
+export const CHANGESET_SCHEMA_VERSION = 5 as const;
 /** Versions this build reads */
-export const CHANGESET_SCHEMA_VERSIONS_READ = [1, 2, 3, 4] as const;
+export const CHANGESET_SCHEMA_VERSIONS_READ = [1, 2, 3, 4, 5] as const;
 export type ChangeSetSchemaVersion = (typeof CHANGESET_SCHEMA_VERSIONS_READ)[number];
 export const CHANGESET_KIND = 'pricingkit.changeset' as const;
 
@@ -270,7 +271,7 @@ const skipSchema = z
 
 export const changeSetSchema = z
   .object({
-    schemaVersion: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
+    schemaVersion: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5)]),
     kind: z.literal(CHANGESET_KIND),
     id: z.string().min(1),
     createdAt: z.string().min(1),
@@ -313,7 +314,16 @@ export const changeSetSchema = z
             tax: z.string().optional(),
             target: z.object({ measure: z.enum(['customerPrice', 'proceeds']), amount: z.string() }).strict().optional(),
             inputs: z
-              .object({ effectiveDate: z.string(), billingPeriod: z.string().optional(), lastIncreaseAt: z.string().optional(), usdRate: z.string().optional() })
+              .object({
+                effectiveDate: z.string(),
+                billingPeriod: z.string().optional(),
+                lastIncreaseAt: z.string().optional(),
+                usdRate: z.string().optional(),
+                localTax: z
+                  .object({ factor: z.string(), source: z.enum(['app-store', 'google-play']), readAt: z.string(), withoutLocalTax: z.string() })
+                  .strict()
+                  .optional(),
+              })
               .strict()
               .optional(),
           })

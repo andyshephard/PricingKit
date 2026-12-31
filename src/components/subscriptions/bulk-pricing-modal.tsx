@@ -34,6 +34,8 @@ import { ReviewDialog } from '@/components/pricing/review-dialog';
 import { priceWarnings } from '@/components/pricing/price-warnings';
 import { playPriceRangeWarnings, raiseToPlayMinimum } from '@/components/pricing/play-price-range';
 import { RegionPriceWarnings } from '@/components/pricing/region-price-warnings';
+import { LocalTaxOption } from '@/components/pricing/local-tax-option';
+import { localTaxDetail, withLocalTax } from '@/components/pricing/local-tax';
 import { isReviewStale, selectedRegionPrices, STALE_REVIEW_MESSAGE, takeReviewSnapshot, type ReviewSnapshot } from '@/components/pricing/review-snapshot';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -122,6 +124,8 @@ export function SubscriptionBulkPricingModal({
   const custom = useCustomMultipliers();
   const [strategy, setStrategy] = useState<PricingStrategy>('ppp');
   const [rounding, setRounding] = useState<RoundingMode>('nearest-99');
+  // Opt-in, per run (PRI-265): include local tax so proceeds match
+  const [includeLocalTax, setIncludeLocalTax] = useState(false);
   const [selectedRegions, setSelectedRegions] = useState<Set<string>>(new Set());
 
   // PPP data from World Bank API
@@ -239,11 +243,25 @@ export function SubscriptionBulkPricingModal({
   // Google Play's billing currency per region now (live, shared with the base
   // plan page). A region Play moved to a new currency (AR: ARS -> USD) is
   // flagged and priced in the new one, never the stored price's.
-  const regionCurrencies = useRegionCurrencies().data;
+  const regionCurrenciesQuery = useRegionCurrencies();
+  const regionCurrencies = regionCurrenciesQuery.data;
   const liveCurrencies = regionCurrencies?.currencies;
   // Play's own USD conversion: the rate for a currency the live exchange rates lack, before the fallback table (PRI-197)
   const googleUsdRates = regionCurrencies?.usdRates;
-  const rateOptions = useMemo(() => (googleUsdRates ? { store: { store: 'google-play' as const, regions: googleUsdRates } } : {}), [googleUsdRates]);
+  const storeRateOptions = useMemo(() => (googleUsdRates ? { store: { store: 'google-play' as const, regions: googleUsdRates } } : {}), [googleUsdRates]);
+  // Include local tax (PRI-265): Play's tax per region from the same conversion, relative to the base region
+  const localTax = useMemo(
+    () =>
+      withLocalTax(storeRateOptions, {
+        include: includeLocalTax,
+        read: regionCurrencies ? { store: 'google-play', taxFactors: regionCurrencies.taxFactors } : undefined,
+        store: 'google-play',
+        baseRegion,
+        loading: Boolean(regionCurrenciesQuery.isLoading),
+      }),
+    [storeRateOptions, includeLocalTax, regionCurrencies, baseRegion, regionCurrenciesQuery.isLoading]
+  );
+  const rateOptions = localTax.rateOptions;
   const currencyChanges = useMemo(() => storedCurrencyChanges(normalizedPrices, liveCurrencies), [normalizedPrices, liveCurrencies]);
   const changedTo = useMemo(() => new Map(currencyChanges.map((c) => [c.region, c.to])), [currencyChanges]);
 
@@ -587,6 +605,7 @@ export function SubscriptionBulkPricingModal({
       setBasePrice(initialPrice);
       setStrategy('ppp');
       setRounding('nearest-99');
+      setIncludeLocalTax(false);
       setHasInitializedSelection(false);
     }
     onOpenChange(newOpen);
@@ -765,6 +784,7 @@ export function SubscriptionBulkPricingModal({
               </div>
             </TooltipProvider>
             {strategy === 'custom' && <CustomMultipliersInput custom={custom} baseRegion={baseRegion} pricing={customPrices} />}
+            <LocalTaxOption id="include-local-tax" checked={includeLocalTax} onCheckedChange={setIncludeLocalTax} store="google-play" state={localTax} />
             <ReferenceDataBadges entries={pppMetadata?.freshness} only={referenceDataFor(strategy, { pppFills: Object.keys(customPrices?.filled ?? {}).length > 0, appleTiers: false })} />
           </div>
 
@@ -1047,6 +1067,7 @@ export function SubscriptionBulkPricingModal({
                               </Tooltip>
                               )}
                               <RegionPriceWarnings warnings={[...priceWarnings(calculated), ...playPriceRangeWarnings(calculated)]} />
+                              {localTaxDetail(calculated) && <p className="mt-1 text-xs font-normal text-muted-foreground">{localTaxDetail(calculated)}</p>}
                             </TableCell>
                             <TableCell className="text-right">
                               {currentPrice && currentPrice.currencyCode !== calculated.currencyCode ? (
@@ -1086,7 +1107,7 @@ export function SubscriptionBulkPricingModal({
           </Button>
           <Button
             onClick={handleApplyClick}
-            disabled={selectedRegions.size === 0 || isApplying}
+            disabled={selectedRegions.size === 0 || isApplying || localTax.pending}
           >
             {isApplying ? (
               <>
@@ -1112,6 +1133,7 @@ export function SubscriptionBulkPricingModal({
             beforeAmount: item.oldAmount,
             afterAmount: item.newAmount,
             note: changedTo.has(item.regionCode) ? `Currency change: billing now in ${changedTo.get(item.regionCode)}` : customPrices?.fillNote(item.regionCode),
+            detail: localTaxDetail(previewPrices.find((p) => p.regionCode === item.regionCode)),
           }))}
           unchangedCount={updateSummary?.staying.length}
           note="Google Play keeps existing subscribers on their current price. New prices apply to new subscribers."

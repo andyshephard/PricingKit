@@ -114,3 +114,47 @@ describe('SubscriptionBulkPricingModal: a region Play moved to a new currency', 
     expect(basePriceInput(harness.tree).props.value).toBe('1200');
   });
 });
+
+const { LocalTaxOption } = await import('@/components/pricing/local-tax-option');
+
+describe('SubscriptionBulkPricingModal: include local tax (PRI-265)', () => {
+  const option = (tree: unknown) => find(tree, (el) => el.type === LocalTaxOption, 'local tax option');
+  type Change = { id: string; after: string; detail?: string };
+  const jpAfter = (harness: Awaited<ReturnType<typeof openModal>>) => {
+    harness.act(() => (applyButton(harness.tree).props.onClick as () => void)());
+    const dialog = review(harness.tree);
+    const change = (dialog.props.changes as Change[]).find((c) => c.id === 'JP')!;
+    harness.act(() => (dialog.props.onOpenChange as (open: boolean) => void)(false));
+    return change;
+  };
+
+  beforeEach(() => {
+    toast.error.mockReset();
+    apiFetch.mockReset();
+    apiFetch.mockResolvedValue({ ok: false, json: async () => ({ success: false }) });
+    regionCurrencies.mockReset();
+    regionCurrencies.mockReturnValue({ data: { currencies: { AR: 'USD' }, taxFactors: { US: 1, JP: 1.1 } } });
+  });
+
+  it("is off by default; ticked, JP is priced with Play's tax factor and the review row says so", async () => {
+    const harness = await openModal();
+    expect(option(harness.tree).props.checked).toBe(false);
+    const plain = jpAfter(harness);
+    expect(plain.detail).toBeUndefined();
+
+    harness.act(() => (option(harness.tree).props.onCheckedChange as (v: boolean) => void)(true));
+    expect(option(harness.tree).props.checked).toBe(true);
+    const taxed = jpAfter(harness);
+    expect(taxed.after).not.toBe(plain.after);
+    expect(taxed.detail).toMatch(/^Local tax ×1\.1000 \(Google Play's tax figures\); .+ without it$/);
+  });
+
+  it('a base region without a figure: one warning, prices unchanged', async () => {
+    regionCurrencies.mockReturnValue({ data: { currencies: { AR: 'USD' }, taxFactors: { JP: 1.1 } } });
+    const harness = await openModal();
+    const plain = jpAfter(harness);
+    harness.act(() => (option(harness.tree).props.onCheckedChange as (v: boolean) => void)(true));
+    expect((option(harness.tree).props.state as { baseWarning?: string }).baseWarning).toMatch(/^US: base territory, no tax figure/);
+    expect(jpAfter(harness).after).toBe(plain.after);
+  });
+});

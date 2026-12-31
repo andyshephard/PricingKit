@@ -90,7 +90,7 @@ function storeOffer(state: InAppOfferState, extra: Partial<StoreOffer> = {}): St
 describe('offers on in-app purchases in a change set (schema v4)', () => {
   it('reads Play one-time product offer ops and App Store IAP offer code ops, and tells them apart from subscription offer ops', () => {
     const play = parseChangeSet(plan({ packageName: 'com.example.app' }, [op('createOffer', null, playOffer())]));
-    expect(play.schemaVersion).toBe(4);
+    expect(play.schemaVersion).toBe(5);
     const [p] = play.ops;
     expect(isOfferOp(p) && isInAppOfferOp(p)).toBe(true);
     expect(isOfferOp(p) && isPlayOfferOp(p)).toBe(false);

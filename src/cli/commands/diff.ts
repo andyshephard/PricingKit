@@ -9,6 +9,7 @@ import {
   isInAppOfferOp,
   inAppOfferTimeChanges,
   isPlayOfferOp,
+  LOCAL_TAX_SOURCE_LABEL,
   changedInAppOfferRegions,
   describeInAppOfferChanges,
   describePlayOneTimeRegionPrice,
@@ -97,6 +98,8 @@ export interface PlanSummary {
       proceeds?: string;
       proceedsBefore?: string;
       proceedsEstimated?: boolean;
+      /** includeLocalTax (PRI-265): the factor applied, whose figures and when, and the target without it (planner note, not hashed) */
+      localTax?: NonNullable<NonNullable<PriceChangeNote['inputs']>['localTax']>;
       /** Google Play: tax included in the new price */
       tax?: string;
     }>;
@@ -190,6 +193,7 @@ export function summarizeChangeSet(changeSet: ChangeSet): PlanSummary {
       ...(note?.proceeds?.before !== undefined ? { proceedsBefore: note.proceeds.before } : {}),
       ...(note?.proceeds?.estimated ? { proceedsEstimated: true } : {}),
       ...(note?.tax !== undefined ? { tax: note.tax } : {}),
+      ...(note?.inputs?.localTax ? { localTax: note.inputs.localTax } : {}),
     });
   }
   const skipped = changeSet.skipped ?? [];
@@ -446,6 +450,16 @@ export function formatPlanSummary(summary: PlanSummary): string {
     }
     const assumptions = [...new Set(summary.priceChanges.flatMap((n) => n.assumptions ?? []))];
     if (assumptions.length > 0) lines.push('  Assumed (not checked):', ...assumptions.map((a) => `    - ${a}`));
+    const taxed = summary.products.flatMap((p) => p.ops).filter((o) => o.localTax);
+    if (taxed.length > 0) {
+      lines.push(
+        '  Local tax included (includeLocalTax: territory factor over base, from the store):',
+        ...taxed.map((o) => {
+          const t = o.localTax!;
+          return `    ${o.territory}: local tax x${t.factor} (${LOCAL_TAX_SOURCE_LABEL[t.source]}, read ${t.readAt}), ${o.after?.currency ?? ''} ${t.withoutLocalTax} without it`;
+        })
+      );
+    }
     if (summary.priceChanges.some((n) => n.proceeds?.estimated)) {
       const rates = [...new Set(summary.priceChanges.map((n) => n.proceeds?.commission).filter(Boolean))];
       lines.push(`  Google Play proceeds are estimates: (price - tax) x (1 - commission), commission ${rates.join(', ')}.`);

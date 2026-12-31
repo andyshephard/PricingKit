@@ -88,12 +88,14 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
     const state = await reader.fetchState(entry.product);
     states.push(state);
     let result = specTargets(entry, state, { now });
-    // A currency with no rate in the spec or the fallback table (a strategy's, or a moved territory's): ask the store's own conversion (read-only) and price again
-    if (result.needsStoreRates && reader.fetchStoreExchangeRates) {
+    // A currency with no rate in the spec or the fallback table (a strategy's, or a moved territory's), or includeLocalTax
+    // (PRI-265: the store's tax figures come with its conversion): ask the store's own conversion (read-only) and price
+    // again. Without it the targets stay priced without the adjustment, with a warning (board decision: never a skip)
+    if ((result.needsStoreRates || result.needsStoreTax) && reader.fetchStoreExchangeRates) {
       const storeRates = await reader.fetchStoreExchangeRates(state);
       if (storeRates) result = specTargets(entry, state, { now, storeRates });
     }
-    const { targets: raw, skipped, warnings, filled, pppPastLimit, referenceData } = result;
+    const { targets: raw, skipped, warnings, filled, pppPastLimit, referenceData, localTax } = result;
     if (pppPastLimit) {
       // ppp-household reads its own index: mark that entry, not the GDP one
       const list = entry.targets.type === 'strategy' && entry.targets.strategy === 'ppp-household' ? householdPastLimitByProduct : pppPastLimitByProduct;
@@ -188,6 +190,7 @@ export async function planFromSpec(spec: PricingSpec, reader: PriceReader, creat
       measure,
       ...(entry.commission ? { commission: entry.commission } : {}),
       resolved: resolved.resolved,
+      ...(localTax ? { localTax } : {}),
     });
   }
 

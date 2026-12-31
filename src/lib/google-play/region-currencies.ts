@@ -10,6 +10,7 @@ import { ApiError } from '../utils/api-error';
 import type { TokenSource } from '../token-source';
 import type { RequestContext } from '../utils/request-budget';
 import type { StoreExchangeRates } from '../pricing/strategies';
+import { playTaxFactor } from '../pricing/local-tax';
 
 /** Play's current regions version and each region's billing currency in it */
 export interface LiveRegions {
@@ -22,6 +23,12 @@ export interface LiveRegions {
    * exchange rate. Regions whose conversion can't be read get none.
    */
   usdRates?: StoreExchangeRates['regions'];
+  /**
+   * Each region's local tax factor from the same conversion (PRI-265):
+   * price / (price - taxAmount), tax in the price currency only. Regions
+   * without a usable figure get none.
+   */
+  taxFactors?: Record<string, number>;
 }
 
 /**
@@ -41,6 +48,7 @@ export const REGION_CURRENCY_CHANGED = 'REGION_CURRENCY_CHANGED';
 export function liveRegionsFrom(response: ConvertRegionPricesResponse | undefined, usdAmount?: number): LiveRegions {
   const currencies: Record<string, string> = {};
   const usdRates: NonNullable<LiveRegions['usdRates']> = {};
+  const taxFactors: Record<string, number> = {};
   for (const [key, converted] of Object.entries(response?.convertedRegionPrices ?? {})) {
     const region = typeof converted?.regionCode === 'string' && converted.regionCode ? converted.regionCode : key;
     const currency = converted?.price?.currencyCode;
@@ -52,10 +60,15 @@ export function liveRegionsFrom(response: ConvertRegionPricesResponse | undefine
         const unitsPerUsd = (moneyNumber(converted.price) - moneyNumber(tax)) / usdAmount;
         if (Number.isFinite(unitsPerUsd) && unitsPerUsd > 0) usdRates[region] = { currency, unitsPerUsd };
       }
+      // No taxAmount at all is no figure (unconfirmed whether Play omits a zero tax), never "no tax"
+      if (tax && tax.currencyCode === currency) {
+        const factor = playTaxFactor(moneyNumber(converted.price), moneyNumber(tax));
+        if (factor !== undefined) taxFactors[region] = factor;
+      }
     }
   }
   const version = response?.regionVersion?.version;
-  return { ...(typeof version === 'string' && version ? { version } : {}), currencies, ...(Object.keys(usdRates).length > 0 ? { usdRates } : {}) };
+  return { ...(typeof version === 'string' && version ? { version } : {}), currencies, ...(Object.keys(usdRates).length > 0 ? { usdRates } : {}), ...(Object.keys(taxFactors).length > 0 ? { taxFactors } : {}) };
 }
 
 /** One read-only price conversion (USD 100): Play's current regions version, every region's currency and Play's USD rate for it */

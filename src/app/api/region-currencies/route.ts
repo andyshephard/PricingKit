@@ -12,7 +12,9 @@ import { RequestBudget } from '@/lib/utils/request-budget';
 // currency (e.g. AR: ARS -> USD). Nothing is hard-coded or stored.
 // `usdRates`: Play's own conversion of USD 100 per region, tax taken out, as
 // units per USD: the bulk strategies' rate for a currency the live exchange
-// rates lack, before the built-in fallback rates (PRI-197).
+// rates lack, before the built-in fallback rates (PRI-197). `taxFactors`: each
+// region's price over its price before tax from the same conversion, for the
+// bulk modals' opt-in "include local tax" (PRI-265).
 export async function GET(request: NextRequest) {
   try {
     const auth = requireGoogleAuth(request);
@@ -22,6 +24,7 @@ export async function GET(request: NextRequest) {
       ...(live.version ? { regionsVersion: live.version } : {}),
       currencies: live.currencies,
       ...(live.usdRates ? { usdRates: live.usdRates } : {}),
+      ...(live.taxFactors ? { taxFactors: live.taxFactors } : {}),
     });
   } catch (error) {
     console.error('Error reading Google Play region currencies:', error);
