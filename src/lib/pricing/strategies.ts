@@ -9,6 +9,7 @@ import { getNetflixMultiplier } from './indexes/netflix';
 import { FALLBACK_EXCHANGE_RATES } from './indexes/exchange-rates';
 import { alpha3ToAlpha2 } from '../apple-connect/territories';
 import { applyRounding, type GetTiersForCurrency, type RoundingMode } from './rounding';
+import { MAX_STRATEGY_TARGET } from './strategy-options';
 import { REFERENCE_DATA } from './freshness';
 import { formatRate } from './convert-fixed';
 import { localTaxAdjustment, type LocalTaxFactors, type LocalTaxSource } from './local-tax';
@@ -274,7 +275,8 @@ export interface CalculatedPrice {
   priceWithoutLocalTax?: Money;
 }
 
-export type CalculatedPriceError = 'MISSING_EXCHANGE_RATE';
+/** MISSING_EXCHANGE_RATE: no rate anywhere; PRICE_TOO_LARGE: the figure is above MAX_STRATEGY_TARGET (PRI-272) */
+export type CalculatedPriceError = 'MISSING_EXCHANGE_RATE' | 'PRICE_TOO_LARGE';
 
 /** Drop regions whose price couldn't be calculated (never apply a 0 / parity price) */
 export function filterApplicablePrices<T extends Pick<CalculatedPrice, 'error'>>(prices: T[]): T[] {
@@ -527,6 +529,25 @@ export function calculateRegionalPrice(
   const localTax = rateOptions.localTax
     ? localTaxAdjustment(rateOptions.localTax, [regionCode, alpha2Code], [baseRegion, alpha2BaseRegion])
     : undefined;
+  // Too large to be a price (PRI-272): checked before rounding, which turns the
+  // float into a Decimal (x9 modes, local tax) and can't from 1e21 up; a float
+  // stops holding minor units long before that
+  const finalFigure = localTax?.factor !== undefined ? calculatedPrice * localTax.factor : calculatedPrice;
+  if (!(finalFigure <= MAX_STRATEGY_TARGET)) {
+    return {
+      regionCode,
+      currencyCode,
+      price: parseMoney(0, currencyCode),
+      rawPrice: 0,
+      multiplier: effectiveMultiplier,
+      multiplierSource,
+      exchangeRate,
+      exchangeRateSource: regionRate!.source,
+      adjustedUsdPrice: baseUsdPrice * effectiveMultiplier,
+      error: 'PRICE_TOO_LARGE',
+      errorMessage: `the ${strategy} strategy gave ${currencyCode} ${finalFigure.toPrecision(3)}, too large to be a price`,
+    };
+  }
   let priceWithoutLocalTax: Money | undefined;
   if (localTax?.factor !== undefined) {
     priceWithoutLocalTax = parseMoney(applyRounding(calculatedPrice, rounding, currencyCode, tiersForCurrency), currencyCode);

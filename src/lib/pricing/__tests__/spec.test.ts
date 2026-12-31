@@ -101,6 +101,43 @@ describe('specTargets', () => {
   describe('strategy', () => {
     const ppp = (extra: object = {}): PricingSpecProduct['targets'] => ({ type: 'strategy', strategy: 'ppp', base: { territory: 'GB', amount: '4.99' }, ...extra }) as PricingSpecProduct['targets'];
 
+    it('skips a territory whose result is too large to be a price, instead of throwing (PRI-272)', () => {
+      // Within the schema's bounds, the most extreme rate ratio (1e15) still overflows what a float prints as a decimal
+      const result = specTargets(
+        { product: appleSub, targets: ppp({ strategy: 'direct', base: { territory: 'GB', amount: '1000000000' }, territories: ['US', 'JP'], exchangeRates: { GBP: '0.000001', USD: '1', JPY: '1000000000' } }) },
+        state(appleSub)
+      );
+      expect(result.targets.US).toEqual({ currency: 'USD', amount: '1000000000000000' });
+      expect(result.targets.JP).toBeUndefined();
+      expect(result.skipped).toEqual([expect.objectContaining({ territory: 'JP', reason: 'INVALID_TARGET', detail: expect.stringMatching(/too large to be a price.*base\.amount.*exchangeRates/) })]);
+    });
+
+    it('skips it before rounding, so the x9 roundings and local tax skip it too (PRI-272 review)', () => {
+      const huge = (extra: object) =>
+        ppp({ strategy: 'direct', base: { territory: 'GB', amount: '1000000000' }, territories: ['US', 'JP'], exchangeRates: { GBP: '0.000001', USD: '1', JPY: '1000000000' }, ...extra });
+      const tax = { store: 'app-store', regions: {}, taxFactors: { GB: 1.2, US: 1, JP: 1.1 } } as const;
+      for (const [label, targets, options] of [
+        ['nearest-x9', huge({ rounding: 'nearest-x9' }), {}],
+        ['round-up-x9', huge({ rounding: 'round-up-x9' }), {}],
+        ['includeLocalTax', huge({ includeLocalTax: true }), { storeRates: tax }],
+        ['includeLocalTax + round-up-x9', huge({ includeLocalTax: true, rounding: 'round-up-x9' }), { storeRates: tax }],
+      ] as const) {
+        const result = specTargets({ product: appleSub, targets }, state(appleSub), options);
+        expect(result.targets.JP, label).toBeUndefined();
+        expect(result.targets.US, label).toBeDefined();
+        expect(result.skipped, label).toEqual([expect.objectContaining({ territory: 'JP', reason: 'INVALID_TARGET', detail: expect.stringMatching(/too large to be a price.*base\.amount.*exchangeRates/) })]);
+      }
+    });
+
+    it('bounds base.amount and exchangeRates, so a spec error comes before any maths (PRI-272)', () => {
+      const entry = (extra: object) => spec([{ product: appleSub, targets: ppp(extra) }]);
+      expect(problems(entry({ base: { territory: 'GB', amount: '10000000000000000000000' } })).join('\n')).toMatch(/^products\.0\.targets\.base\.amount: must be at most 1000000000/);
+      expect(problems(entry({ base: { territory: 'GB', amount: '1000000000' } }))).toEqual([]);
+      expect(problems(entry({ exchangeRates: { USD: '1', XAF: '1000000000', KWD: '0.000001' } }))).toEqual([]);
+      expect(problems(entry({ exchangeRates: { XAF: '1000000001' } })).join('\n')).toMatch(/exchangeRates\.XAF: must be from 0\.000001 to 1000000000/);
+      expect(problems(entry({ exchangeRates: { KWD: '0.0000009' } })).join('\n')).toMatch(/exchangeRates\.KWD: must be from 0\.000001 to 1000000000/);
+    });
+
     it('spreads the base price with the core strategy, in each territory current currency', () => {
       const result = specTargets({ product: appleSub, targets: ppp() }, state(appleSub));
       // Exactly what calculateRegionalPrice gives (rounding "none" on Apple: snapping picks the price point)

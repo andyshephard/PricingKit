@@ -148,7 +148,7 @@ pricingkit apply offers-plan.json --confirm <hash from diff>`}
             <li>
               <code>custom</code> takes <code>multipliers</code> (or, in the CLI, <code>multipliersFile</code>); a territory the table leaves out is
               priced with its PPP multiplier relative to the base territory, and the plan lists it as a PPP fill. <code>pppStaleness</code>,{' '}
-              <code>exchangeRates</code> and <code>exchangeRatesAsOf</code> work as in a spec.
+              <code>exchangeRates</code> and <code>exchangeRatesAsOf</code> work as in a spec (each rate from 0.000001 to 1,000,000,000).
             </li>
             <li>
               A territory no exchange rate covers (not yours, not the built-in table, not the store&apos;s conversion) isn&apos;t priced at a made-up rate: it is skipped with the reason. Sync from a rules file uses your rates and the built-in table only, and lists such a territory as a manual
@@ -173,7 +173,8 @@ pricingkit apply offers-plan.json --confirm <hash from diff>`}
             In the web app, the App Store promotional offer dialog and each phase of the Google Play offer edit have the same choice: pick the
             strategy, the base territory and the offer&apos;s price there, the rounding, and for <code>custom</code> type or paste the multiplier table
             (as in the bulk price modals). The server prices it like a plan made from a spec, with the operator&apos;s exchange rates (recorded in the
-            plan&apos;s warnings with their date) where it has them, else the built-in fallback rates, else the store&apos;s own conversion. The
+            plan&apos;s warnings with their date) where it has them (a rate outside 0.000001 to 1,000,000,000 per US dollar, such as
+            bitcoin&apos;s, is left out), else the built-in fallback rates, else the store&apos;s own conversion. The
             preview shows each territory&apos;s strategy price, multiplier and its source, a rate from the fallback table or the store, and marks PPP
             fills, which you can copy into the table to edit; the review lists the same for every price that changes.
           </p>

@@ -162,7 +162,8 @@ export const pricingStrategies: DocPage = {
             </li>
             <li>
               <code>base.territory</code> may be left out when the product gives its own <code>baseTerritory</code>. The base territory is per product:
-              there is no app-wide default. <code>base.currency</code> defaults to the base territory&apos;s current currency.
+              there is no app-wide default. <code>base.currency</code> defaults to the base territory&apos;s current currency.{' '}
+              <code>base.amount</code> is at most 1,000,000,000.
             </li>
             <li>
               <code>rounding</code>: <code>none</code> (the App Store default: snapping picks the price point), <code>nearest-99</code> (the Google Play
@@ -173,10 +174,12 @@ export const pricingStrategies: DocPage = {
             </li>
             <li>
               The built-in indexes and fallback exchange rates make a plan reproducible offline. <code>exchangeRates</code> (units per US dollar, for
-              example <code>{'{ "EUR": "0.92" }'}</code>) overrides rates, and <code>exchangeRatesAsOf</code> dates them. A currency missing from{' '}
+              example <code>{'{ "EUR": "0.92" }'}</code>, each from 0.000001 to 1,000,000,000) overrides rates, and <code>exchangeRatesAsOf</code> dates them. A currency missing from{' '}
               <code>exchangeRates</code> uses the fallback rate; one missing from both uses the store&apos;s own conversion, read at plan time
               (Google Play&apos;s price conversion, or the App Store&apos;s equalizations of the subscription&apos;s USA price point nearest USD 100, as in the bulk dialog). Each
-              such territory gets a plan warning naming the source and the rate. Only with no rate anywhere is it skipped, as needing a manual price.
+              such territory gets a plan warning naming the source and the rate. Only with no rate anywhere is it skipped, as needing a manual price. A
+              territory whose price comes out above 1,000,000,000,000,000 in its currency is skipped (<code>INVALID_TARGET</code>), asking you to check{' '}
+              <code>base.amount</code> and <code>exchangeRates</code>.
             </li>
             <li>
               <code>includeLocalTax: true</code> multiplies each territory&apos;s price by its tax factor over the base territory&apos;s, read from the

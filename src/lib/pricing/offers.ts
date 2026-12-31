@@ -10,7 +10,7 @@ import type { ProductRef } from './model';
 import { productRefSchema } from './refs';
 import { pppCpiTableSchema, type PppCpiTable } from './ppp-cpi';
 import type { SnapMode } from './snap';
-import { SPEC_ROUNDINGS, SPEC_STRATEGIES, type SpecRounding, type SpecStrategy } from './strategy-options';
+import { MAX_STRATEGY_BASE, SPEC_ROUNDINGS, SPEC_STRATEGIES, STRATEGY_BASE_MESSAGE, STRATEGY_EXCHANGE_RATE_MESSAGE, strategyBaseInRange, strategyExchangeRateInRange, type SpecRounding, type SpecStrategy } from './strategy-options';
 import {
   isRfc3339Timestamp,
   MAX_PLAY_OFFER_TAGS,
@@ -297,8 +297,10 @@ const positiveDecimal = decimalSchema.refine((v) => !isDecimalString(v) || compa
 const multiplierSchema = decimalSchema.refine((v) => !isDecimalString(v) || (compareDecimal(v, '0.01') >= 0 && compareDecimal(v, '10') <= 0), { message: 'must be from 0.01 to 10' });
 
 /** Largest strategy base amount (the bulk route's fixed-price limit): the strategy maths runs in floating point */
-export const MAX_STRATEGY_OFFER_BASE = '1000000000';
-const strategyBaseAmount = positiveDecimal.refine((v) => !isDecimalString(v) || compareDecimal(v, MAX_STRATEGY_OFFER_BASE) <= 0, { message: `must be at most ${MAX_STRATEGY_OFFER_BASE}` });
+export const MAX_STRATEGY_OFFER_BASE = MAX_STRATEGY_BASE;
+const strategyBaseAmount = positiveDecimal.refine(strategyBaseInRange, { message: STRATEGY_BASE_MESSAGE });
+/** Units per USD within a plausible range (PRI-272), so the floating-point strategy maths stays representable */
+const strategyExchangeRate = positiveDecimal.refine(strategyExchangeRateInRange, { message: STRATEGY_EXCHANGE_RATE_MESSAGE });
 
 /** The spec's strategy target rules (spec.ts targetsSchema), with the base territory required: an offer has no product baseTerritory */
 export const strategyOfferRuleSchema = z
@@ -317,7 +319,7 @@ export const strategyOfferRuleSchema = z
       })
       .strict()
       .optional(),
-    exchangeRates: z.record(currencySchema, positiveDecimal).optional(),
+    exchangeRates: z.record(currencySchema, strategyExchangeRate).optional(),
     exchangeRatesAsOf: dateSchema.optional(),
   })
   .strict()
