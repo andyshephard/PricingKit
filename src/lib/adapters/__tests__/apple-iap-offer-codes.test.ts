@@ -16,6 +16,12 @@ vi.mock('@/lib/apple-connect/client', async (importOriginal) => {
   };
 });
 
+const inAppPurchaseStoreRates = vi.fn();
+vi.mock('@/lib/apple-connect/store-rates', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/apple-connect/store-rates')>();
+  return { ...actual, inAppPurchaseStoreRates: (...args: unknown[]) => inAppPurchaseStoreRates(...args) };
+});
+
 import { AppleAdapter } from '../apple';
 import { FakeIapOfferCodes, IAP_ID, IAP_SKU, iapPointId } from './fake-apple-iap-offer-codes';
 import { iapOfferCodeActiveBody, iapOfferCodeCreateBody } from '@/lib/apple-connect/iap-offer-codes';
@@ -50,6 +56,7 @@ beforeEach(() => {
   store = new FakeIapOfferCodes().addInAppPurchase(IAP_ID, IAP_SKU, { USA: ['0.49', '0.99', '1.99'], GBR: ['0.49', '0.89', '1.79'] }, { USA: '1.99', GBR: '1.79' });
   appleApiRequest.mockReset();
   appleApiRequest.mockImplementation(store.handle);
+  inAppPurchaseStoreRates.mockReset();
 });
 
 const adapter = () => new AppleAdapter({ ...connection, budget: new RequestBudget() });
@@ -238,6 +245,43 @@ describe('planning offer codes from an offer plan spec', () => {
     const run = await applyChangeSet(plan.changeSet, { adapter: adapter(), confirm: plan.hash, verify: true });
     expect(run.status).toBe('completed');
     expect(store.codes).toHaveLength(1);
+  });
+});
+
+describe('strategy offer codes and the App Store conversion (PRI-197)', () => {
+  it("reads Apple's conversion for a later strategy offer that needs it, after an earlier one on the same in-app purchase didn't (PRI-274)", async () => {
+    // GB billed in a currency no offline table has: only Apple's conversion prices it
+    store.setCurrency('GBR', 'XQQ');
+    inAppPurchaseStoreRates.mockResolvedValue({ store: 'app-store', regions: { GB: { currency: 'XQQ', unitsPerUsd: 0.9 } } });
+    const strategy = { type: 'strategy', strategy: 'direct', base: { territory: 'US', amount: '0.99' } };
+    const spec = parseOfferPlanSpec({
+      kind: 'pricingkit.offerPlanSpec',
+      schemaVersion: 1,
+      app: { bundleId: 'com.example.app' },
+      inAppOffers: [
+        { id: 'USONLY', kind: 'apple.iapOfferCode', product: IAP_SKU, pricing: strategy, territories: ['US'], apple: { eligibilities: ['NON_SPENDER'] } },
+        { id: 'EVERYWHERE', kind: 'apple.iapOfferCode', product: IAP_SKU, pricing: strategy, apple: { eligibilities: ['NON_SPENDER'] } },
+      ],
+    });
+    const plan = await adapter().planOffers({ app: spec.app, offers: spec.offers, inAppOffers: spec.inAppOffers, createdAt: NOW });
+    expect(inAppPurchaseStoreRates).toHaveBeenCalledTimes(1);
+    expect(inAppPurchaseStoreRates.mock.calls[0][1]).toBe(IAP_ID);
+    const everywhere = plan.changeSet.ops.find((op) => (op as InAppOfferOp).target.offer.key === 'EVERYWHERE') as InAppOfferOp;
+    expect(Object.keys((everywhere.after as AppleIapOfferCodeState).prices).sort()).toEqual(['GB', 'US']);
+    expect((everywhere.after as AppleIapOfferCodeState).prices.GB).toMatchObject({ currency: 'XQQ', amount: '0.89' });
+  });
+
+  it("doesn't read Apple's conversion when no strategy offer needs it", async () => {
+    const spec = parseOfferPlanSpec({
+      kind: 'pricingkit.offerPlanSpec',
+      schemaVersion: 1,
+      app: { bundleId: 'com.example.app' },
+      inAppOffers: [
+        { id: 'EVERYWHERE', kind: 'apple.iapOfferCode', product: IAP_SKU, pricing: { type: 'strategy', strategy: 'direct', base: { territory: 'US', amount: '0.99' } }, apple: { eligibilities: ['NON_SPENDER'] } },
+      ],
+    });
+    await adapter().planOffers({ app: spec.app, offers: spec.offers, inAppOffers: spec.inAppOffers, createdAt: NOW });
+    expect(inAppPurchaseStoreRates).not.toHaveBeenCalled();
   });
 });
 

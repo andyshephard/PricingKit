@@ -4,6 +4,12 @@ All notable user-visible changes to PricingKit are recorded here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 PricingKit follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Each release is a `vX.Y.Z` tag with a GitHub release.
 
+## [Unreleased]
+
+### Fixed
+
+- App Store in-app purchase offer codes priced with a strategy: when several offers in one plan share an in-app purchase, Apple's own conversion is now read for the first one that needs it. Before, if the first offer didn't need it, a later offer's territories billed in a currency with no other rate were skipped instead of priced at Apple's conversion.
+
 ## [2.1.0] - 2026-12-31
 
 ### Upgrade notes
