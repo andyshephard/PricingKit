@@ -305,6 +305,46 @@ describe('GET /api/ppp household consumption PPP (ppp-household, PRI-260)', () =
     expect(inflated.body.metadata.householdPpp).toMatchObject({ staleRegions: expect.arrayContaining([{ region: 'IN', year: 2020, action: 'inflated', factorRatio: expect.any(Number) }]) });
   });
 
+  it('inflate never scales a static household entry (a ratio from its data year): flagged stale and used as it is (PRI-271)', async () => {
+    // Household down: every household entry is static. Even with CPI that would inflate GB 100x,
+    // GB keeps its static ratio, flagged, listed as used
+    getCpiSeries.mockResolvedValue({ GB: { 2025: 100, 2029: 10000 }, IN: { 2020: 100, 2029: 150 }, US: { 2020: 100, 2025: 100, 2029: 100 } });
+    const { HOUSEHOLD_PPP_INDEX } = await import('@/lib/pricing/indexes/ppp-household');
+    const { body } = await get('?pppStale=inflate');
+    expect(householdOf(body, 'GB')).toMatchObject({ source: 'static', pppYear: 2025, pppStale: true });
+    expect(householdOf(body, 'GB')!.pppMultiplier).toBe(HOUSEHOLD_PPP_INDEX.GB.pppMultiplier);
+    expect(body.metadata.householdPpp).toMatchObject({ staleRegions: expect.arrayContaining([{ region: 'GB', year: 2025, action: 'used' }]) });
+    expect((body.metadata.householdPpp as { staleRegions: Array<{ action: string }> }).staleRegions.every((r) => r.action === 'used')).toBe(true);
+    // CPI is fetched for the GDP figure (IN 2020) only, from that year
+    expect(getCpiSeries).toHaveBeenCalledWith(2020, NOW);
+  });
+
+  it('inflate with only static household entries stale: no CPI request at all', async () => {
+    getPPPMultipliers.mockResolvedValue(live({ US: 1, GB: 0.7, IN: 20 }, { US: 2029, GB: 2029, IN: 2029 }));
+    const { body } = await get('?pppStale=inflate');
+    expect(getCpiSeries).not.toHaveBeenCalled();
+    expect(householdOf(body, 'GB')).toMatchObject({ source: 'static', pppStale: true });
+    expect(body.metadata.pppStaleness).not.toHaveProperty('error');
+    expect(body.metadata.householdPpp).not.toHaveProperty('cpiError');
+  });
+
+  it('a CPI failure is reported only on the block that had a stale figure to inflate (PRI-271)', async () => {
+    getCpiSeries.mockRejectedValue(new Error('down'));
+    // Every GDP figure fresh, a household live figure stale: the error is household's only
+    getPPPMultipliers.mockResolvedValue(live({ US: 1, GB: 0.7, IN: 20 }, { US: 2029, GB: 2029, IN: 2029 }));
+    getHouseholdPPPMultipliers.mockResolvedValue(live({ US: 1, IN: 22 }, { US: 2029, IN: 2020 }));
+    const householdOnly = await get('?pppStale=inflate');
+    expect(householdOnly.body.metadata.pppStaleness).not.toHaveProperty('error');
+    expect(householdOnly.body.metadata.householdPpp).toMatchObject({ cpiError: expect.stringMatching(/CPI data unavailable/) });
+
+    // A stale GDP figure, every household live figure fresh: the error is GDP's only
+    getPPPMultipliers.mockResolvedValue(live({ US: 1, GB: 0.7, IN: 20 }, { US: 2029, GB: 2029, IN: 2020 }));
+    getHouseholdPPPMultipliers.mockResolvedValue(live({ US: 1, IN: 22 }, { US: 2029, IN: 2029 }));
+    const gdpOnly = await get('?pppStale=inflate');
+    expect(gdpOnly.body.metadata.pppStaleness).toMatchObject({ error: expect.stringMatching(/CPI data unavailable/) });
+    expect(gdpOnly.body.metadata.householdPpp).not.toHaveProperty('cpiError');
+  });
+
   it('still answers household PPP when both GDP sources fail, and passes a forced refresh to it', async () => {
     getPPPMultipliers.mockRejectedValue(new Error('World Bank down'));
     getHouseholdPPPMultipliers.mockResolvedValue(live({ US: 1, GB: 0.76 }, { US: 2029, GB: 2029 }));

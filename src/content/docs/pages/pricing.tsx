@@ -854,7 +854,8 @@ export const referenceData: DocPage = {
             The web app&apos;s <code>/api/ppp</code> applies the same policy per country to whichever live figure it uses, by that figure&apos;s year (
             <code>?pppStale=cap|inflate&amp;pppMaxAge=3</code>): capped countries keep their old figure, flagged <code>pppStale</code>, and inflate
             uses World Bank CPI (FP.CPI.TOTL) relative to the US (without CPI data, the old figure as under cap). Household PPP figures, live or
-            built-in, are judged the same way by their own year. The bulk pricing dialogs price those countries and show a note on each.
+            built-in, are judged by their own year; inflate applies only to live figures: a built-in household entry is a ratio from its data year,
+            so a stale one is used as it is and flagged, as under cap. The bulk pricing dialogs price those countries and show a note on each.
           </p>
         </>
       ),
