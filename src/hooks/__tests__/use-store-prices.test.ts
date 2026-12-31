@@ -11,7 +11,7 @@ vi.mock('@tanstack/react-query', () => ({ useQuery: (options: unknown) => useQue
 const apiFetch = vi.fn();
 vi.mock('@/lib/web/client', () => ({ apiFetch: (...args: unknown[]) => apiFetch(...args) }));
 
-const { useStorePriceColumn } = await import('../use-store-prices');
+const { useStorePriceColumn, staleAnchorReason } = await import('../use-store-prices');
 
 const PATH = '/api/region-currencies?price=USD%204.99&region=US';
 
@@ -25,7 +25,7 @@ beforeEach(() => {
 describe('useStorePriceColumn (PRI-267)', () => {
   it('switched off: the read is not enabled, so a normal review sends no request', () => {
     const { column, table } = useStorePriceColumn(PATH, 'com.example.app', 'Google Play', 'none');
-    expect(useQuery.mock.calls[0][0]).toMatchObject({ enabled: false, queryKey: ['store-prices', 'com.example.app', PATH] });
+    expect(useQuery.mock.calls[0][0]).toMatchObject({ enabled: false, queryKey: ['store-prices', 'com.example.app', PATH, ''] });
     expect(column).toMatchObject({ on: false, loading: false, store: 'Google Play' });
     expect(column.message).toBeUndefined();
     expect(table).toBeNull();
@@ -62,5 +62,32 @@ describe('useStorePriceColumn (PRI-267)', () => {
     const options = useQuery.mock.calls.at(-1)![0] as { queryFn: () => Promise<unknown> };
     apiFetch.mockResolvedValue({ ok: false, json: async () => ({ error: 'slow down' }) });
     await expect(options.queryFn()).rejects.toThrow('slow down');
+  });
+
+  it("App Store (PRI-282): the current base price is part of the cache key, so a changed base price reads again", () => {
+    const APPLE = '/api/apple/products/coins_100/store-rates?anchor=base';
+    useStorePriceColumn(APPLE, 'com.example.app', 'App Store', 'x', { territory: 'US', currency: 'USD', price: '4.99' });
+    useStorePriceColumn(APPLE, 'com.example.app', 'App Store', 'x', { territory: 'US', currency: 'USD', price: '5.99' });
+    const keys = useQuery.mock.calls.map((c) => (c[0] as { queryKey: unknown[] }).queryKey);
+    expect(keys[0]).toEqual(['store-prices', 'com.example.app', APPLE, 'US:USD 4.99']);
+    expect(keys[1]).toEqual(['store-prices', 'com.example.app', APPLE, 'US:USD 5.99']);
+  });
+
+  it('App Store (PRI-282): a table converted from another base price than the current one is not shown', () => {
+    switchedOn = true;
+    const storePrices = { store: 'app-store', anchor: { territory: 'US', currency: 'USD', price: '4.99' }, readAt: 'x', prices: { GB: { currency: 'GBP', price: '3.99' } } };
+    useQuery.mockReturnValue({ data: { storePrices }, error: null, isFetching: false });
+    const fresh = useStorePriceColumn('/p', 'a', 'App Store', 'x', { territory: 'US', currency: 'USD', price: '4.990' });
+    expect(fresh.table).toBe(storePrices);
+    const stale = useStorePriceColumn('/p', 'a', 'App Store', 'x', { territory: 'US', currency: 'USD', price: '5.99' });
+    expect(stale.table).toBeNull();
+    expect(stale.column.message).toBe('No store figures: the store converted US USD 4.99, not the current USD 5.99; try again shortly');
+  });
+
+  it('staleAnchorReason: compared only for the same territory, never without an anchor', () => {
+    const table = { store: 'app-store' as const, anchor: { territory: 'US', currency: 'USD', price: '4.99' }, readAt: 'x', prices: {} };
+    expect(staleAnchorReason(table, null)).toBeNull();
+    expect(staleAnchorReason(table, { territory: 'GB', currency: 'GBP', price: '3.99' })).toBeNull();
+    expect(staleAnchorReason(table, { territory: 'US', currency: 'EUR', price: '4.99' })).toMatch(/not the current EUR 4.99/);
   });
 });

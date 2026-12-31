@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/web/client';
-import type { StorePriceResult, StorePriceTable } from '@/lib/pricing';
+import { decimalEquals, isDecimalString, type Decimal, type StorePriceResult, type StorePriceTable } from '@/lib/pricing';
 import type { StorePriceColumn } from '@/components/pricing/review-dialog';
 
 /**
@@ -9,10 +9,12 @@ import type { StorePriceColumn } from '@/components/pricing/review-dialog';
  * "Store price" column of the bulk reviews). `path` comes from
  * `components/pricing/store-price-column.ts`; null (or `enabled` false: the
  * column switched off) sends nothing. Read-only, cached for ten minutes.
+ * `anchorKey` is the base price the review shows now: it is part of the cache
+ * key, so a changed base price (e.g. after an apply) always reads again.
  */
-export function useStorePrices(path: string | null, enabled: boolean, app: string | null | undefined) {
+export function useStorePrices(path: string | null, enabled: boolean, app: string | null | undefined, anchorKey = '') {
   return useQuery<StorePriceResult>({
-    queryKey: ['store-prices', app ?? '', path ?? ''],
+    queryKey: ['store-prices', app ?? '', path ?? '', anchorKey],
     queryFn: async () => {
       const response = await apiFetch(path!);
       if (!response.ok) {
@@ -27,22 +29,61 @@ export function useStorePrices(path: string | null, enabled: boolean, app: strin
   });
 }
 
+/** The base price the review shows for the base territory (alpha-2), when it knows one */
+export interface StorePriceAnchor {
+  territory: string;
+  currency: string;
+  price: Decimal;
+}
+
+function anchorKeyOf(anchor: StorePriceAnchor | null | undefined): string {
+  return anchor ? `${anchor.territory}:${anchor.currency} ${anchor.price}` : '';
+}
+
+/**
+ * Why a table read for another base price than the review's own is not shown
+ * (the store answered before it caught up with a price change), else null.
+ * Only compared when both name the same territory.
+ */
+export function staleAnchorReason(table: StorePriceTable, anchor: StorePriceAnchor | null | undefined): string | null {
+  if (!anchor || table.anchor.territory !== anchor.territory) return null;
+  const same =
+    table.anchor.currency === anchor.currency &&
+    isDecimalString(table.anchor.price) &&
+    isDecimalString(anchor.price) &&
+    decimalEquals(table.anchor.price, anchor.price);
+  return same
+    ? null
+    : `the store converted ${table.anchor.territory} ${table.anchor.currency} ${table.anchor.price}, not the current ${anchor.currency} ${anchor.price}; try again shortly`;
+}
+
 /**
  * State for a review's "Store price" column: off until switched on, then one
  * read (`path`). `missing` explains a null path (e.g. no current base price).
+ * `anchor` (App Store reads, whose path doesn't carry the price) keys the
+ * cache by the current base price and drops a table read for another one.
  */
-export function useStorePriceColumn(path: string | null, app: string | null | undefined, store: string, missing: string) {
+export function useStorePriceColumn(
+  path: string | null,
+  app: string | null | undefined,
+  store: string,
+  missing: string,
+  anchor?: StorePriceAnchor | null
+) {
   const [on, setOn] = useState(false);
-  const query = useStorePrices(path, on, app);
+  const query = useStorePrices(path, on, app, anchorKeyOf(anchor));
   const data = query.data;
-  const table: StorePriceTable | null = data?.storePrices ?? null;
+  const stale = data?.storePrices ? staleAnchorReason(data.storePrices, anchor) : null;
+  const table: StorePriceTable | null = stale ? null : (data?.storePrices ?? null);
   const message = !path
     ? missing
     : query.error
       ? query.error.message
       : data && data.storePrices === null
         ? `No store figures: ${data.reason}`
-        : undefined;
+        : stale
+          ? `No store figures: ${stale}`
+          : undefined;
   const column: StorePriceColumn = { on, onToggle: setOn, loading: on && query.isFetching, message, store };
   return { table, column };
 }

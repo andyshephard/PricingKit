@@ -80,7 +80,7 @@ import { apiFetch } from '@/lib/web/client';
 import { useRegionCurrencies } from '@/hooks/use-region-currencies';
 import { useAppleInAppPurchaseStoreRates } from '@/hooks/use-apple-store-rates';
 import { useStorePriceColumn } from '@/hooks/use-store-prices';
-import { appleInAppStorePricesPath, playStorePricesPath, storePriceCell } from '@/components/pricing/store-price-column';
+import { appleInAppStorePricesPath, playStorePricesPath, storeAnchor, storePriceCell } from '@/components/pricing/store-price-column';
 import { useAuthStore } from '@/store/auth-store';
 import { RegionCurrencyBadge, RegionCurrencyNotice } from '@/components/pricing/region-currency-notice';
 import { billingCurrencies, describeStoredCurrencyChange, storedCurrencyChanges, unpricedCurrencyChanges } from '@/components/pricing/region-currency';
@@ -515,7 +515,8 @@ export function BulkPricingModal({
     platform === 'apple' ? appleInAppStorePricesPath(product.sku) : playStorePricesPath(baseRegion, getCurrentPrice(baseRegion)),
     storeApp,
     platform === 'apple' ? 'App Store' : 'Google Play',
-    `${baseRegion} has no current price to convert`
+    `${baseRegion} has no current price to convert`,
+    platform === 'apple' ? storeAnchor(alpha3ToAlpha2(baseRegion) ?? baseRegion, getCurrentPrice(baseRegion)) : null
   );
   const storeCell = (regionCode: string, price: Money | undefined) => {
     const territory = platform === 'apple' ? alpha3ToAlpha2(regionCode) ?? regionCode : regionCode;

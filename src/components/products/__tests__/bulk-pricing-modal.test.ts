@@ -244,7 +244,7 @@ describe('BulkPricingModal (App Store in-app purchase): no live rate -> the App 
     };
     storePriceColumn.mockReturnValue({ table, column: { on: true, onToggle: vi.fn(), store: 'App Store' } });
     const harness = await openApple();
-    expect(storePriceColumn).toHaveBeenCalledWith('/api/apple/products/coins_100/store-rates?anchor=base', 'com.example.app', 'App Store', expect.any(String));
+    expect(storePriceColumn).toHaveBeenCalledWith('/api/apple/products/coins_100/store-rates?anchor=base', 'com.example.app', 'App Store', expect.any(String), { territory: 'US', currency: 'USD', price: '4.99' });
     harness.act(() => (applyButton(harness.tree).props.onClick as () => void)());
     const changes = review(harness.tree).props.changes as Array<{ id: string; store?: { text: string } }>;
     const gbr = changes.find((c) => c.id === 'GBR');
@@ -275,7 +275,7 @@ describe('BulkPricingModal: the review\'s "Store price" column (PRI-267)', () =>
     const column = { on: false, onToggle: vi.fn(), store: 'Google Play' };
     storePriceColumn.mockReturnValue({ table: null, column });
     const harness = await openModal();
-    expect(storePriceColumn).toHaveBeenCalledWith('/api/region-currencies?price=USD%204.99&region=US', 'com.example.app', 'Google Play', 'US has no current price to convert');
+    expect(storePriceColumn).toHaveBeenCalledWith('/api/region-currencies?price=USD%204.99&region=US', 'com.example.app', 'Google Play', 'US has no current price to convert', null);
     harness.act(() => (applyButton(harness.tree).props.onClick as () => void)());
     const dialog = review(harness.tree);
     expect(dialog.props.storePrice).toBe(column);

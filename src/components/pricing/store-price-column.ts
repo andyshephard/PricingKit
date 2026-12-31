@@ -56,6 +56,34 @@ export function playStorePricesPath(region: string, current: { currencyCode: str
   return `/api/region-currencies?price=${encodeURIComponent(`${current.currencyCode} ${amount}`)}&region=${region}`;
 }
 
+/**
+ * The base price a review shows now, as the anchor `useStorePriceColumn` keys
+ * its cache by (App Store reads, whose path doesn't carry the price): from a
+ * stored Money (in-app purchases) or an App Store customer price string
+ * (subscriptions). Null when there is no usable price.
+ */
+export function storeAnchor(
+  territory: string | null | undefined,
+  current: { currencyCode: string; units?: string; nanos?: number } | { currency: string; customerPrice: string } | null | undefined
+): { territory: string; currency: string; price: Decimal } | null {
+  if (!territory || !/^[A-Z]{2}$/.test(territory) || !current) return null;
+  let currency: string;
+  let price: string;
+  try {
+    if ('currencyCode' in current) {
+      currency = current.currencyCode;
+      price = moneyToDecimal(current.units, current.nanos);
+    } else {
+      currency = current.currency;
+      price = current.customerPrice;
+    }
+  } catch {
+    return null;
+  }
+  if (!/^[A-Z]{3}$/.test(currency) || !isDecimalString(price)) return null;
+  return { territory, currency, price: normalizeDecimal(price) };
+}
+
 /** A proposed tier price held as a number (App Store subscription review) as a Decimal at the currency's scale */
 export function proposedDecimal(amount: number, currency: string): Decimal | null {
   if (!Number.isFinite(amount) || amount < 0) return null;

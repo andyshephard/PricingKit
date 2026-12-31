@@ -6,6 +6,7 @@ import {
   proposedDecimal,
   sortByStoreDifference,
   storePriceCell,
+  storeAnchor,
 } from '../store-price-column';
 import type { StorePriceTable } from '@/lib/pricing';
 
@@ -78,5 +79,16 @@ describe('proposedDecimal and sorting (PRI-267)', () => {
       { id: 'e', store: cell('5') },
     ];
     expect(sortByStoreDifference(rows).map((r) => r.id)).toEqual(['c', 'a', 'e', 'b', 'd']);
+  });
+});
+
+describe('storeAnchor (PRI-282)', () => {
+  it('from a stored Money or an App Store customer price, canonical; null without a usable price', () => {
+    expect(storeAnchor('US', { currencyCode: 'USD', units: '4', nanos: 990000000 })).toEqual({ territory: 'US', currency: 'USD', price: '4.99' });
+    expect(storeAnchor('GB', { currency: 'GBP', customerPrice: '3.990' })).toEqual({ territory: 'GB', currency: 'GBP', price: '3.99' });
+    expect(storeAnchor('USA', { currency: 'USD', customerPrice: '4.99' })).toBeNull();
+    expect(storeAnchor('US', null)).toBeNull();
+    expect(storeAnchor(null, { currency: 'USD', customerPrice: '4.99' })).toBeNull();
+    expect(storeAnchor('US', { currency: 'USD', customerPrice: 'n/a' })).toBeNull();
   });
 });
