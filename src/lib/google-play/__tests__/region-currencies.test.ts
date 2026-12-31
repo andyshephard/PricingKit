@@ -80,6 +80,22 @@ describe('liveRegionsFrom', () => {
     expect(liveRegionsFrom(LIVE)).toEqual({ version: '2025/03', currencies: { US: 'USD', AR: 'USD', DE: 'EUR' } });
     expect(liveRegionsFrom(undefined)).toEqual({ currencies: {} });
   });
+
+  it("reads each region's local tax factor, price / (price - tax), from the same conversion (PRI-265)", () => {
+    const live = liveRegionsFrom({
+      convertedRegionPrices: {
+        US: { regionCode: 'US', price: { currencyCode: 'USD', units: '100' }, taxAmount: { currencyCode: 'USD', units: '0' } },
+        DE: { regionCode: 'DE', price: { currencyCode: 'EUR', units: '109', nanos: 990000000 }, taxAmount: { currencyCode: 'EUR', units: '17', nanos: 560000000 } },
+        GB: { regionCode: 'GB', price: { currencyCode: 'GBP', units: '95', nanos: 990000000 } },
+        FR: { regionCode: 'FR', price: { currencyCode: 'EUR', units: '110' }, taxAmount: { currencyCode: 'USD', units: '20' } },
+      },
+    } as never, 100);
+    expect(live.taxFactors?.US).toBe(1);
+    expect(live.taxFactors?.DE).toBeCloseTo(109.99 / 92.43, 10);
+    // no taxAmount is no figure (never "no tax"); a tax in another currency isn't used
+    expect(live.taxFactors).not.toHaveProperty('GB');
+    expect(live.taxFactors).not.toHaveProperty('FR');
+  });
 });
 
 describe('base plan edits after a region billing currency change (AR ARS -> USD)', () => {

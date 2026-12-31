@@ -4,6 +4,7 @@
 // lack (PRI-197; in-app purchases PRI-213).
 
 import { ratesFromEqualizedProceeds, type StoreExchangeRates } from '../pricing/store-rates';
+import { taxFactorsFromEqualizedPrices } from '../pricing/local-tax';
 import {
   getInAppPurchasePricePointEqualizations,
   getSubscriptionPricePointEqualizations,
@@ -31,13 +32,15 @@ function rateAnchor(ladder: readonly TerritoryPricePoint[]): TerritoryPricePoint
 
 function ratesFromAnchor(anchor: TerritoryPricePoint, equalized: readonly TerritoryPricePoint[]): StoreExchangeRates {
   const points = [
-    { territory: 'US', currency: 'USD', proceeds: anchor.proceeds },
+    { territory: 'US', currency: 'USD', customerPrice: anchor.customerPrice, proceeds: anchor.proceeds },
     ...equalized.flatMap((p) => {
       const territory = alpha3ToAlpha2(p.territory);
-      return territory && territory !== 'US' ? [{ territory, currency: p.currency, proceeds: p.proceeds }] : [];
+      return territory && territory !== 'US' ? [{ territory, currency: p.currency, customerPrice: p.customerPrice, proceeds: p.proceeds }] : [];
     }),
   ];
-  return { store: 'app-store', regions: ratesFromEqualizedProceeds(points) };
+  // The same figures give the local tax factors (PRI-265): customer price over proceeds, US-relative
+  const taxFactors = taxFactorsFromEqualizedPrices(points);
+  return { store: 'app-store', regions: ratesFromEqualizedProceeds(points), ...(Object.keys(taxFactors).length > 0 ? { taxFactors } : {}) };
 }
 
 /** Rates keyed by alpha-2 territory; no USA ladder -> no rates. Two reads (the USA ladder, one equalizations list). */
