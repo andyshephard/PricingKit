@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { compareDecimal, isDecimalString, normalizeDecimal, type Decimal } from './decimal';
 import type { ProductRef } from './model';
 import { productRefSchema } from './refs';
+import { pppCpiTableSchema, type PppCpiTable } from './ppp-cpi';
 import type { SnapMode } from './snap';
 import { SPEC_ROUNDINGS, SPEC_STRATEGIES, type SpecRounding, type SpecStrategy } from './strategy-options';
 import {
@@ -145,7 +146,7 @@ export interface StrategyOfferRule {
   /** custom strategy: multiplier per territory relative to the base territory (the CLI inlines multipliersFile) */
   multipliers?: Record<string, Decimal>;
   /** ppp strategy (and custom's PPP fills): what to do with PPP data older than maxAgeYears */
-  pppStaleness?: { mode?: 'cap' | 'inflate'; maxAgeYears?: number; cpi?: Record<string, Decimal> };
+  pppStaleness?: { mode?: 'cap' | 'inflate'; maxAgeYears?: number; cpi?: PppCpiTable };
   /** Units of each currency per US dollar; overrides the built-in fallback rates for those currencies */
   exchangeRates?: Record<string, Decimal>;
   /** The date of `exchangeRates` (YYYY-MM-DD), for the freshness check */
@@ -312,7 +313,7 @@ export const strategyOfferRuleSchema = z
       .object({
         mode: z.enum(['cap', 'inflate']).optional(),
         maxAgeYears: z.number().int().min(0).max(50).optional(),
-        cpi: z.record(territorySchema, positiveDecimal).optional(),
+        cpi: pppCpiTableSchema(territorySchema, positiveDecimal).optional(),
       })
       .strict()
       .optional(),
