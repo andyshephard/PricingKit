@@ -41,4 +41,5 @@ export * from './workspace';
 export * from './convert-fixed';
 export * from './store-rates';
 export * from './local-tax';
+export * from './store-prices';
 export * from './inapp-offer-plan';

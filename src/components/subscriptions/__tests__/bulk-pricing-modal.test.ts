@@ -15,6 +15,18 @@ vi.mock('sonner', () => ({ toast }));
 const apiFetch = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/web/client', () => ({ apiFetch }));
 
+// The review's "Store price" column (PRI-267): its own read, switched off by default
+const storePriceColumn = vi.hoisted(() =>
+  vi.fn((..._args: unknown[]): { table: unknown; column: { on: boolean; onToggle: (on: boolean) => void; store: string; message?: string } } => ({
+    table: null,
+    column: { on: false, onToggle: () => {}, store: 'Google Play' },
+  }))
+);
+vi.mock('@/hooks/use-store-prices', () => ({ useStorePriceColumn: storePriceColumn }));
+vi.mock('@/store/auth-store', () => ({
+  useAuthStore: (select: (state: Record<string, unknown>) => unknown) => select({ bundleId: 'com.example.app', packageName: 'com.example.app' }),
+}));
+
 // Google Play bills AR in USD now; the stored base plan price is still ARS
 const regionCurrencies = vi.hoisted(() => vi.fn());
 vi.mock('@/hooks/use-region-currencies', () => ({ useRegionCurrencies: regionCurrencies }));
@@ -156,5 +168,37 @@ describe('SubscriptionBulkPricingModal: include local tax (PRI-265)', () => {
     harness.act(() => (option(harness.tree).props.onCheckedChange as (v: boolean) => void)(true));
     expect((option(harness.tree).props.state as { baseWarning?: string }).baseWarning).toMatch(/^US: base territory, no tax figure/);
     expect(jpAfter(harness).after).toBe(plain.after);
+  });
+});
+
+describe('SubscriptionBulkPricingModal: the review\'s "Store price" column (PRI-267)', () => {
+  beforeEach(() => {
+    apiFetch.mockReset();
+    apiFetch.mockResolvedValue({ ok: false, json: async () => ({ success: false }) });
+    regionCurrencies.mockReset();
+    regionCurrencies.mockReturnValue({ data: { currencies: { AR: 'USD' } } });
+    storePriceColumn.mockReset();
+  });
+
+  it("asks for Play's conversion of the base region's current base-plan price, following the base region; JP's figure shows on its row", async () => {
+    const table = {
+      store: 'google-play',
+      anchor: { territory: 'US', currency: 'USD', price: '9.99' },
+      readAt: '2026-12-31T00:00:00.000Z',
+      prices: { JP: { currency: 'JPY', price: '1500' } },
+    };
+    const column = { on: true, onToggle: vi.fn(), store: 'Google Play' };
+    storePriceColumn.mockReturnValue({ table, column });
+    const harness = await openModal();
+    expect(storePriceColumn).toHaveBeenLastCalledWith('/api/region-currencies?price=USD%209.99&region=US', 'com.example.app', 'Google Play', 'US has no current price to convert');
+    harness.act(() => (baseRegionSelect(harness.tree).props.onValueChange as (v: string) => void)('JP'));
+    expect(storePriceColumn).toHaveBeenLastCalledWith('/api/region-currencies?price=JPY%201200&region=JP', 'com.example.app', 'Google Play', 'JP has no current price to convert');
+    harness.act(() => (baseRegionSelect(harness.tree).props.onValueChange as (v: string) => void)('US'));
+    harness.act(() => (applyButton(harness.tree).props.onClick as () => void)());
+    const dialog = review(harness.tree);
+    expect(dialog.props.storePrice).toBe(column);
+    const jp = (dialog.props.changes as Array<{ id: string; store?: { text: string; difference: string | null } }>).find((c) => c.id === 'JP')!;
+    expect(jp.store?.text).toBe('JPY 1500');
+    expect(jp.store?.difference).not.toBeNull();
   });
 });

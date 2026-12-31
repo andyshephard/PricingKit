@@ -67,10 +67,14 @@ import {
   type DynamicPPPData,
   type DynamicExchangeRates,
   pppFillMultiplier,
+  moneyToDecimal,
 } from '@/lib/pricing';
 import { useUpdateBasePlanPrices } from '@/hooks/use-subscriptions';
 import { apiFetch } from '@/lib/web/client';
 import { useRegionCurrencies } from '@/hooks/use-region-currencies';
+import { useStorePriceColumn } from '@/hooks/use-store-prices';
+import { playStorePricesPath, storePriceCell } from '@/components/pricing/store-price-column';
+import { useAuthStore } from '@/store/auth-store';
 import { RegionCurrencyBadge, RegionCurrencyNotice } from '@/components/pricing/region-currency-notice';
 import { billingCurrencies, describeStoredCurrencyChange, storedCurrencyChanges, unpricedCurrencyChanges } from '@/components/pricing/region-currency';
 
@@ -318,6 +322,20 @@ export function SubscriptionBulkPricingModal({
   const getCurrentPrice = useCallback((regionCode: string): Money | null => {
     return normalizedPrices[regionCode] || null;
   }, [normalizedPrices]);
+
+  // "Store price" column of the review (PRI-267): Play's conversion of the
+  // base region's current price, read only once switched on
+  const packageName = useAuthStore((state) => state.packageName);
+  const storePrices = useStorePriceColumn(playStorePricesPath(baseRegion, getCurrentPrice(baseRegion)), packageName, 'Google Play', `${baseRegion} has no current price to convert`);
+  const storeCell = (regionCode: string, price: Money | undefined) => {
+    let amount: string | null = null;
+    try {
+      amount = price ? moneyToDecimal(price.units, price.nanos) : null;
+    } catch {
+      amount = null;
+    }
+    return storePriceCell(storePrices.table, regionCode, { currency: price?.currencyCode ?? '', amount });
+  };
 
   const sortedPreviewPrices = useMemo(() => {
     const items = [...previewPrices].map(item => {
@@ -1134,7 +1152,9 @@ export function SubscriptionBulkPricingModal({
             afterAmount: item.newAmount,
             note: changedTo.has(item.regionCode) ? `Currency change: billing now in ${changedTo.get(item.regionCode)}` : customPrices?.fillNote(item.regionCode),
             detail: localTaxDetail(previewPrices.find((p) => p.regionCode === item.regionCode)),
+            ...(storePrices.column.on ? { store: storeCell(item.regionCode, updateSummary?.snapshot.prices[item.regionCode]) } : {}),
           }))}
+          storePrice={storePrices.column}
           unchangedCount={updateSummary?.staying.length}
           note="Google Play keeps existing subscribers on their current price. New prices apply to new subscribers."
           warning={reviewStale ? STALE_REVIEW_MESSAGE : undefined}

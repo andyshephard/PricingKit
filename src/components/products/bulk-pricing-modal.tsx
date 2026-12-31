@@ -52,7 +52,7 @@ import {
   moneyToNumber,
   parseMoney,
 } from '@/lib/google-play/types';
-import { getSupportedAppleTerritories, getTerritoryByAlpha3, alpha2ToAlpha3 } from '@/lib/apple-connect/territories';
+import { getSupportedAppleTerritories, getTerritoryByAlpha3, alpha2ToAlpha3, alpha3ToAlpha2 } from '@/lib/apple-connect/territories';
 import { inAppBaseTerritory } from '@/lib/base-territory';
 import { findClosestTierForCurrency, getPriceTiersForCurrency } from '@/lib/apple-connect/price-tier-data';
 import { getCurrencySymbol as sharedGetCurrencySymbol } from '@/lib/utils/currency';
@@ -73,11 +73,15 @@ import {
   type DynamicPPPData,
   type DynamicExchangeRates,
   pppFillMultiplier,
+  moneyToDecimal,
 } from '@/lib/pricing';
 import { useUpdateProductPrices } from '@/hooks/use-products';
 import { apiFetch } from '@/lib/web/client';
 import { useRegionCurrencies } from '@/hooks/use-region-currencies';
 import { useAppleInAppPurchaseStoreRates } from '@/hooks/use-apple-store-rates';
+import { useStorePriceColumn } from '@/hooks/use-store-prices';
+import { appleInAppStorePricesPath, playStorePricesPath, storeAnchor, storePriceCell } from '@/components/pricing/store-price-column';
+import { useAuthStore } from '@/store/auth-store';
 import { RegionCurrencyBadge, RegionCurrencyNotice } from '@/components/pricing/region-currency-notice';
 import { billingCurrencies, describeStoredCurrencyChange, storedCurrencyChanges, unpricedCurrencyChanges } from '@/components/pricing/region-currency';
 
@@ -502,6 +506,28 @@ export function BulkPricingModal({
   const getCurrentPrice = useCallback((regionCode: string): Money | null => {
     return normalizedPrices[regionCode] || null;
   }, [normalizedPrices]);
+
+  // "Store price" column of the review (PRI-267): read only once switched on.
+  // App Store: equalizations of the schedule base territory's current point;
+  // Google Play: Play's conversion of the base region's current price.
+  const storeApp = useAuthStore((state) => (platform === 'apple' ? state.bundleId : state.packageName));
+  const storePrices = useStorePriceColumn(
+    platform === 'apple' ? appleInAppStorePricesPath(product.sku, alpha3ToAlpha2(baseRegion)) : playStorePricesPath(baseRegion, getCurrentPrice(baseRegion)),
+    storeApp,
+    platform === 'apple' ? 'App Store' : 'Google Play',
+    `${baseRegion} has no current price to convert`,
+    platform === 'apple' ? storeAnchor(alpha3ToAlpha2(baseRegion), getCurrentPrice(baseRegion)) : null
+  );
+  const storeCell = (regionCode: string, price: Money | undefined) => {
+    const territory = platform === 'apple' ? alpha3ToAlpha2(regionCode) ?? regionCode : regionCode;
+    let amount: string | null = null;
+    try {
+      amount = price ? moneyToDecimal(price.units, price.nanos) : null;
+    } catch {
+      amount = null;
+    }
+    return storePriceCell(storePrices.table, territory, { currency: price?.currencyCode ?? '', amount });
+  };
 
   const sortedPreviewPrices = useMemo(() => {
     const items = [...previewPrices].map(item => {
@@ -1466,7 +1492,9 @@ export function BulkPricingModal({
             afterAmount: item.newAmount,
             note: item.isRequired ? 'Base region' : changedTo.has(item.regionCode) ? `Currency change: billing now in ${changedTo.get(item.regionCode)}` : customPrices?.fillNote(item.regionCode),
             detail: localTaxDetail(previewPrices.find((p) => p.regionCode === item.regionCode)),
+            ...(storePrices.column.on ? { store: storeCell(item.regionCode, updateSummary?.snapshot.prices[item.regionCode]) } : {}),
           }))}
+          storePrice={storePrices.column}
           unchangedCount={updateSummary?.staying.length}
           warning={reviewStale ? STALE_REVIEW_MESSAGE : undefined}
           note={platform === 'apple' ? 'Regions you did not select keep their current prices.' : undefined}
